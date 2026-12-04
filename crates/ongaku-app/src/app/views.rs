@@ -74,7 +74,22 @@ impl App {
                 (View::Playlists, View::Playlist(_) | View::Liked) => true,
                 (a, b) => a == b,
             };
-            if self.nav_item(ui, r, y, label, icon, n, current) {
+            if self.nav_item(ui, r, y, label, icon, n, current, false) {
+                self.search.clear();
+                self.go(view);
+            }
+            y += 36.0;
+        }
+        y += 16.0;
+        w::overline(&p, &t, "Audiobooks", x + 8.0, y + 7.0);
+        y += 18.0;
+        let marks = self.bookmarks.iter().filter(|m| self.lib.books.iter().any(|b| b.id == m.book)).count();
+        for (label, icon, view, n) in [("Shelf", "book", View::Shelf, self.lib.books.len()), ("Bookmarks", "bookmark", View::Bookmarks, marks)] {
+            let current = match (view, self.view) {
+                (View::Shelf, View::Book(_)) => true,
+                (a, b) => a == b,
+            };
+            if self.nav_item(ui, r, y, label, icon, Some(n), current, true) {
                 self.search.clear();
                 self.go(view);
             }
@@ -93,13 +108,13 @@ impl App {
         }
 
         let mut by = r.bottom() - 16.0 - 34.0;
-        if self.nav_item(ui, r, by, "Add folder", "plus", None, false)
+        if self.nav_item(ui, r, by, "Add folder", "plus", None, false, false)
             && let Some(dir) = rfd::FileDialog::new().set_title("Add a music folder").pick_folder()
         {
             self.add_folders(ui.ctx(), vec![dir]);
         }
         by -= 36.0;
-        if self.nav_item(ui, r, by, "Themes", "palette", None, self.view == View::Themes) {
+        if self.nav_item(ui, r, by, "Themes", "palette", None, self.view == View::Themes, false) {
             self.go(View::Themes);
         }
     }
@@ -134,21 +149,23 @@ impl App {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn nav_item(&mut self, ui: &mut Ui, side: Rect, y: f32, label: &str, icon: &'static str, count: Option<usize>, current: bool) -> bool {
+    /// A sidebar item; `book` gives the current one the book tone.
+    fn nav_item(&mut self, ui: &mut Ui, side: Rect, y: f32, label: &str, icon: &'static str, count: Option<usize>, current: bool, book: bool) -> bool {
         let t = self.t;
         let r = Rect::from_min_size(pos2(side.left() + 12.0, y), vec2(side.width() - 24.0, 34.0));
         let resp = ui.interact(r, ui.scope_id().with(("nav", label)), Sense::click());
         w::hover_cursor(ui, &resp);
         let p = ui.painter();
+        let (soft, tone, ink) = if book { (t.p.book_soft, t.p.book, t.p.book_ink) } else { (t.p.accent_soft, t.p.accent, t.p.accent_ink) };
         if current {
-            w::fill(p, r, &t, t.c.corner_sm, t.p.accent_soft);
+            w::fill(p, r, &t, t.c.corner_sm, soft);
             if t.c.chamfer > 0.0 || t.c.glow.is_some() {
-                p.rect_filled(Rect::from_min_size(r.min, vec2(2.0, r.height())), 0.0, t.p.accent);
+                p.rect_filled(Rect::from_min_size(r.min, vec2(2.0, r.height())), 0.0, tone);
             }
         } else if resp.hovered() {
             w::fill(p, r, &t, t.c.corner_sm, alpha(t.p.ink, 0.05));
         }
-        let ic = if current { t.p.accent_ink } else if resp.hovered() { t.p.ink } else { t.p.ink_muted };
+        let ic = if current { ink } else if resp.hovered() { t.p.ink } else { t.p.ink_muted };
         self.icons.paint(ui.ctx(), p, icon, Rect::from_center_size(pos2(r.left() + 8.0 + 9.0, r.center().y), vec2(18.0, 18.0)), 18.0, ic);
         let font = if current { w::font_sb(14.0) } else { w::font(14.0) };
         let g = w::line(p, label, font, if current || resp.hovered() { t.p.ink } else { t.p.ink_muted }, r.width() - 80.0);
@@ -179,7 +196,8 @@ impl App {
 
     fn main_view(&mut self, ui: &mut Ui, r: Rect, src: GlassSource) {
         let inner = r.shrink(SPACE_5);
-        if self.lib.tracks.is_empty() && !matches!(self.view, View::Themes) {
+        let book_view = matches!(self.view, View::Shelf | View::Book(_) | View::Bookmarks);
+        if self.lib.tracks.is_empty() && !matches!(self.view, View::Themes) && !(book_view && self.loaded) {
             if self.loaded || self.scanning.is_some() {
                 self.empty_state(ui, inner, src);
             }
@@ -234,11 +252,14 @@ impl App {
             }
             View::Search => self.search_page(ui, inner, src),
             View::Themes => self.themes(ui, inner),
+            View::Shelf => self.books_page(ui, inner, src, None),
+            View::Book(b) => self.books_page(ui, inner, src, Some(b)),
+            View::Bookmarks => self.bookmarks_page(ui, inner, src),
         }
     }
 
     /// Overline, display title, subline, and the visualizer at the right. Returns the bottom.
-    fn header(&mut self, ui: &mut Ui, r: Rect, over: &str, title: &str, sub: &str, viz: bool) -> f32 {
+    pub(crate) fn header(&mut self, ui: &mut Ui, r: Rect, over: &str, title: &str, sub: &str, viz: bool) -> f32 {
         let t = self.t;
         let p = ui.painter().clone();
         w::overline(&p, &t, over, r.left(), r.top() + 7.0);
@@ -301,8 +322,15 @@ impl App {
         let playlists: Vec<(i64, String)> = self.playlists.iter().map(|p| (p.id, p.name.clone())).collect();
         let mut pick: Option<u8> = None;
         let mut to_playlist: Option<i64> = None;
+        let album_key = match self.view {
+            View::Album(a) if id == "hero" => self.lib.albums.get(a).map(|al| al.key),
+            _ => None,
+        };
         egui::Popup::menu(&more).show(|ui| {
             ui.set_min_width(200.0);
+            if album_key.is_some() && ui.button("This is an audiobook").clicked() {
+                pick = Some(3);
+            }
             if ui.button("Play next").clicked() {
                 pick = Some(0);
             }
@@ -329,6 +357,11 @@ impl App {
                 let id = self.new_playlist(tracks);
                 self.go(View::Playlist(id));
                 self.start_rename(id);
+            }
+            Some(3) => {
+                if let Some(k) = album_key {
+                    self.set_book_album(ui.ctx(), k, true);
+                }
             }
             _ => {}
         }
@@ -812,7 +845,10 @@ impl App {
         let right = Rect::from_min_max(pos2(center.right() + gap, r.top()), inner.max);
         let cy = r.center().y;
 
-        if let Some(cur) = self.current() {
+        let book = self.book_index();
+        if let Some(b) = book {
+            self.book_bar_left(ui, left, cy, b);
+        } else if let Some(cur) = self.current() {
             let (title, artist, album, ai, path) = {
                 let tr = &self.lib.tracks[cur];
                 (tr.title.clone(), tr.artist.clone(), tr.album.clone(), tr.album_index, tr.path.clone())
@@ -839,15 +875,19 @@ impl App {
         self.transport(ui, pos2(center.center().x, r.top() + 8.0 + 20.0), false);
 
         let sy = r.bottom() - 8.0 - 10.0;
-        let dur = self.status.duration.unwrap_or(0.0);
-        let pos = self.seek_drag.map(|f| f as f64 * dur).unwrap_or(self.status.position);
-        let tl = w::line(&p, &clock(pos), w::mono(12.0), t.p.ink_faint, 60.0);
-        let tlw = tl.size().x.max(34.0);
-        w::put_right(&p, tl, center.left() + tlw, sy);
-        let tr_ = w::line(&p, &clock(dur), w::mono(12.0), t.p.ink_faint, 60.0);
-        w::put(&p, tr_, center.right() - tlw, sy);
-        let seek = Rect::from_min_max(pos2(center.left() + tlw + 12.0, sy - 10.0), pos2(center.right() - tlw - 12.0, sy + 10.0));
-        self.seek_bar(ui, seek, pos, dur);
+        if let Some(b) = book {
+            self.book_bar_seek(ui, center, sy, b, "bar");
+        } else {
+            let dur = self.status.duration.unwrap_or(0.0);
+            let pos = self.seek_drag.map(|f| f as f64 * dur).unwrap_or(self.status.position);
+            let tl = w::line(&p, &clock(pos), w::mono(12.0), t.p.ink_faint, 60.0);
+            let tlw = tl.size().x.max(34.0);
+            w::put_right(&p, tl, center.left() + tlw, sy);
+            let tr_ = w::line(&p, &clock(dur), w::mono(12.0), t.p.ink_faint, 60.0);
+            w::put(&p, tr_, center.right() - tlw, sy);
+            let seek = Rect::from_min_max(pos2(center.left() + tlw + 12.0, sy - 10.0), pos2(center.right() - tlw - 12.0, sy + 10.0));
+            self.seek_bar(ui, seek, pos, dur);
+        }
 
         // Right: format, queue, output mode, volume.
         let vol = Rect::from_min_max(pos2(right.right() - 150.0, cy - 16.0), pos2(right.right(), cy + 16.0));
@@ -855,6 +895,18 @@ impl App {
         let ex = Rect::from_min_size(pos2(vol.left() - 4.0 - 32.0, cy - 16.0), vec2(32.0, 32.0));
         self.output_button(ui, ex);
         let qr = ex.translate(vec2(-36.0, 0.0));
+        if let Some(b) = book {
+            // Chapters instead of the queue.
+            let here = self.view == View::Book(b) || (self.view == View::Shelf);
+            if w::icon_button(ui, &mut self.icons, &t, "bar-chapters", qr, "list", 18.0, here).on_hover_text("Chapters").clicked() {
+                if here {
+                    self.back();
+                } else {
+                    self.go(View::Book(b));
+                }
+            }
+            return;
+        }
         if w::icon_button(ui, &mut self.icons, &t, "bar-queue", qr, "queue", 18.0, self.view == View::Queue).on_hover_text("Queue").clicked() {
             if self.view == View::Queue {
                 self.back();
@@ -875,6 +927,9 @@ impl App {
 
     /// Shuffle, previous, play, next, repeat around `c`; `big` is the Deck's size.
     pub(crate) fn transport(&mut self, ui: &mut Ui, c: Pos2, big: bool) -> Rect {
+        if let Some(b) = self.book_index() {
+            return self.book_transport(ui, c, big, b);
+        }
         let t = self.t;
         let playing = self.status.state == State::Playing;
         let (play, step, small) = if big { (64.0, 44.0, 36.0) } else { (40.0, 36.0, 32.0) };

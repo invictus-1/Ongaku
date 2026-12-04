@@ -10,7 +10,7 @@ Most desktop music players feel decades old. Ongaku aims to be quick and smooth 
 - **Audiobooks**: a separate shelf that remembers your place in every book, plus chapters, bookmarks with notes, speed control with pitch kept, and a sleep timer.
 - **Sound left alone**: gapless playback, optional crossfade, ReplayGain, and bit-perfect WASAPI exclusive output.
 
-> **Status:** early. Done so far: the design system, the audio engine, all eight themes, both layouts (Modern and Deck), and the library: a SQLite store with quick rescans, albums, artists, folders, playlists, liked songs, search as you type, keyboard navigation, and the session restored at launch. Audiobooks and settings come next.
+> **Status:** early. Done so far: the design system, the audio engine, all eight themes, both layouts (Modern and Deck), the library (a SQLite store with quick rescans, albums, artists, folders, playlists, liked songs, search as you type, keyboard navigation, and the session restored at launch), and audiobooks (a shelf that keeps your place, chapters, bookmarks with notes, speed with pitch kept, and a sleep timer). Settings come next.
 
 ## Repository
 
@@ -30,7 +30,7 @@ To run the player (Rust 1.88+):
 cargo run --release -p ongaku-app -- <music folder>
 ```
 
-Or start it with no folder and use *Add folder*, or drop a folder on the window.
+Or start it with no folder and use *Add folder*, or drop a folder on the window. For audiobooks, open *Audiobooks → Shelf* and choose *Add audiobook folder*; any `.m4b` is a book wherever it is, and an album's menu has *This is an audiobook*.
 
 To work on the design system you need Node 20+:
 

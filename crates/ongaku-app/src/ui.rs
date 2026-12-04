@@ -186,6 +186,12 @@ pub fn icon_button(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, rect: Re
 
 /// `.og-iconbtn-play`: the round accent button, with the theme's glow.
 pub fn play_button(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, rect: Rect, playing: bool) -> Response {
+    play_button_tone(ui, icons, t, id, rect, playing, t.p.accent, t.p.on_accent)
+}
+
+/// The play button in another tone (`book`).
+#[allow(clippy::too_many_arguments)]
+pub fn play_button_tone(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, rect: Rect, playing: bool, tone: Color32, on: Color32) -> Response {
     let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
     hover_cursor(ui, &resp);
     let p = ui.painter();
@@ -196,7 +202,7 @@ pub fn play_button(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, rect: Re
             p.circle_filled(c, r * k, alpha(g, a));
         }
     }
-    let fillc = if resp.hovered() { crate::theme::lerp_color(t.p.accent, Color32::WHITE, 0.08) } else { t.p.accent };
+    let fillc = if resp.hovered() { crate::theme::lerp_color(tone, Color32::WHITE, 0.08) } else { tone };
     if t.c.chamfer > 0.0 {
         fill(p, rect, t, 0.0, fillc);
     } else {
@@ -204,7 +210,7 @@ pub fn play_button(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, rect: Re
     }
     let size = (rect.width() * 0.45).round();
     let offset = if playing { 0.0 } else { size * 0.06 };
-    icons.paint(ui.ctx(), p, if playing { "pause" } else { "play" }, rect.translate(vec2(offset, 0.0)), size, t.p.on_accent);
+    icons.paint(ui.ctx(), p, if playing { "pause" } else { "play" }, rect.translate(vec2(offset, 0.0)), size, on);
     resp
 }
 

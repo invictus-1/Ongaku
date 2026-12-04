@@ -151,3 +151,32 @@ fn a_restored_queue_waits_then_plays_what_was_added() {
     assert!(out == sig, "the added track did not follow gaplessly");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn speed_shortens_playback_and_keeps_book_time() {
+    let sig = signal(RATE as usize * 4);
+    let dir = temp_dir("speed");
+    let paths = split(&dir, &sig, &[RATE as usize * 3]);
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let player = Player::with_backend(Backend::Capture(tx)).unwrap();
+    player.set_speed(1.5);
+    player.set_queue(paths, 0);
+    let mut changes = Vec::new();
+    loop {
+        match player.events().recv_timeout(Duration::from_secs(10)).expect("playback stalled") {
+            Event::QueueEnded => break,
+            Event::TrackChanged(i) => changes.push(i),
+            _ => {}
+        }
+    }
+    // Position is in the source's time, not the listener's: the 1 s second track ends at 1 s.
+    let st = player.status();
+    assert_eq!(st.track, Some(1));
+    assert!((st.position - 1.0).abs() < 0.03, "ended at {:.3} s", st.position);
+    drop(player);
+    let out: Vec<f32> = rx.try_iter().flatten().collect();
+    let secs = out.len() as f64 / 2.0 / RATE as f64;
+    assert!((secs - 4.0 / 1.5).abs() < 0.08, "played {secs:.3} s at 1.5x");
+    assert_eq!(changes, [0, 1]);
+    let _ = std::fs::remove_dir_all(dir);
+}

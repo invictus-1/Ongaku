@@ -54,7 +54,19 @@ impl App {
         y += 28.0 + SPACE_3;
         let art = Rect::from_min_size(pos2(x, y), vec2(ART.min(panel.width() - 2.0 * pad), ART.min(panel.width() - 2.0 * pad)));
         let cur = self.current();
+        let book = self.book_index();
         match cur {
+            _ if book.is_some() => {
+                let b = book.unwrap_or(0);
+                self.paint_book_art(ui.ctx(), &p, b, art, t.c.corner);
+                let resp = ui.interact(art, ui.scope_id().with("deck-art"), Sense::click());
+                w::hover_cursor(ui, &resp);
+                if resp.on_hover_text("Go to the book").clicked() {
+                    self.settings.deck = false;
+                    self.go(super::View::Book(b));
+                    self.save_settings();
+                }
+            }
             Some(c) => {
                 let a = self.lib.tracks[c].album_index;
                 self.paint_art(ui.ctx(), &p, a, art, t.c.corner);
@@ -75,6 +87,11 @@ impl App {
         y = art.bottom() + SPACE_3;
         let width = panel.width() - 2.0 * pad;
         let (title, artist, album, codec, detail, lossless) = match cur {
+            _ if book.is_some() => {
+                let bk = &self.lib.books[book.unwrap_or(0)];
+                let c = bk.chapter_at(self.book_pos());
+                (bk.title.to_string(), bk.author.to_string(), format!("Ch. {} {}", c + 1, bk.chapters[c].title), "", None, false)
+            }
             Some(c) => {
                 let tr = &self.lib.tracks[c];
                 (tr.title.to_string(), tr.artist.to_string(), tr.album.to_string(), tr.codec, tr.detail(), tr.lossless())
@@ -84,7 +101,8 @@ impl App {
         // The title swaps in with the theme's face, in accent ink.
         let tr = w::display(&p, &t, &title, 22.0, x, y, width, t.p.accent_ink);
         y = tr.bottom() + SPACE_3;
-        for (icon, text) in [("mic", artist.as_str()), ("disc", album.as_str())] {
+        let second = if book.is_some() { "book" } else { "disc" };
+        for (icon, text) in [("mic", artist.as_str()), (second, album.as_str())] {
             if !text.is_empty() {
                 self.icons.paint(ui.ctx(), &p, icon, Rect::from_center_size(pos2(x + 8.0, y + 10.0), vec2(16.0, 16.0)), 16.0, t.p.ink_muted);
                 w::put(&p, w::line(&p, text, w::font(14.0), t.p.ink_muted, width - 28.0), x + 24.0, y + 10.0);
@@ -153,6 +171,20 @@ impl App {
         closed.push(closed[0]);
         p.add(egui::Shape::line(closed, egui::Stroke::new(1.0, t.p.line)));
         let inner = r.shrink(SPACE_3);
+        if self.tab == Tab::Queue
+            && let Some(b) = self.book_index()
+        {
+            let pos = self.book_pos();
+            let (n, dur) = (self.lib.books[b].chapters.len(), self.lib.books[b].duration);
+            w::overline(&p, &t, "Chapters", inner.left() + 4.0, inner.top() + 18.0);
+            let total = format!("{} · {}", count(n, "chapter", "chapters"), clock(dur));
+            w::put_right(&p, w::line(&p, &total, w::mono(12.0), t.p.ink_faint, 240.0), inner.right(), inner.top() + 18.0);
+            let body = Rect::from_min_max(pos2(inner.left(), inner.top() + 36.0 + SPACE_2), inner.max);
+            if let Some(s) = self.chapter_list(ui, body, b, pos, "deck") {
+                self.book_seek(b, s, true);
+            }
+            return;
+        }
         if self.lib.tracks.is_empty() {
             if self.loaded || self.scanning.is_some() {
                 self.empty_state_deck(ui, inner);
@@ -230,7 +262,8 @@ impl App {
     /// `.og-deck-tabs`: the queue, all songs, liked songs and every playlist.
     fn deck_tabs(&mut self, ui: &mut Ui, r: Rect, src: GlassSource) {
         let t = self.t;
-        let mut tabs: Vec<(Tab, String)> = vec![(Tab::Queue, "Now playing".into()), (Tab::Songs, "All songs".into()), (Tab::Liked, "Liked songs".into())];
+        let first = if self.book.is_some() { "Now reading" } else { "Now playing" };
+        let mut tabs: Vec<(Tab, String)> = vec![(Tab::Queue, first.into()), (Tab::Songs, "All songs".into()), (Tab::Liked, "Liked songs".into())];
         tabs.extend(self.playlists.iter().map(|p| (Tab::Playlist(p.id), p.name.clone())));
         let mut y = r.top();
         let mut pick = None;
@@ -281,16 +314,20 @@ impl App {
         let menu = Rect::from_min_size(pos2(r.right() - SPACE_3 - 36.0, cy - 18.0), vec2(36.0, 36.0));
         let out = menu.translate(vec2(-36.0 - SPACE_2, 0.0));
         let wave = Rect::from_min_max(pos2(used.right() + SPACE_4, cy - 22.0), pos2(r.right() - SPACE_3 - right_w - SPACE_4, cy + 22.0));
-        let dur = self.status.duration.unwrap_or(0.0);
-        let pos = self.seek_drag.map(|f| f as f64 * dur).unwrap_or(self.status.position);
-        let p = ui.painter().clone();
-        let tl = w::line(&p, &clock(pos), w::mono(12.0), t.p.ink_faint, 60.0);
-        let tw = tl.size().x.max(34.0);
-        w::put(&p, tl, wave.left(), cy);
-        w::put_right(&p, w::line(&p, &clock(dur), w::mono(12.0), t.p.ink_faint, 60.0), wave.right(), cy);
-        let seek = Rect::from_min_max(pos2(wave.left() + tw + 12.0, wave.top()), pos2(wave.right() - tw - 12.0, wave.bottom()));
-        if seek.width() > 60.0 {
-            self.seek_bar(ui, seek, pos, dur);
+        if let Some(b) = self.book_index() {
+            self.book_bar_seek(ui, wave, cy, b, "deck");
+        } else {
+            let dur = self.status.duration.unwrap_or(0.0);
+            let pos = self.seek_drag.map(|f| f as f64 * dur).unwrap_or(self.status.position);
+            let p = ui.painter().clone();
+            let tl = w::line(&p, &clock(pos), w::mono(12.0), t.p.ink_faint, 60.0);
+            let tw = tl.size().x.max(34.0);
+            w::put(&p, tl, wave.left(), cy);
+            w::put_right(&p, w::line(&p, &clock(dur), w::mono(12.0), t.p.ink_faint, 60.0), wave.right(), cy);
+            let seek = Rect::from_min_max(pos2(wave.left() + tw + 12.0, wave.top()), pos2(wave.right() - tw - 12.0, wave.bottom()));
+            if seek.width() > 60.0 {
+                self.seek_bar(ui, seek, pos, dur);
+            }
         }
         self.output_button(ui, out);
         let resp = w::icon_button(ui, &mut self.icons, &t, "deck-themes", menu, "palette", 18.0, false).on_hover_text("Themes and layout");

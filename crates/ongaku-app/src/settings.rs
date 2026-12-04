@@ -10,11 +10,13 @@ pub struct Settings {
     /// The Deck layout instead of Modern.
     pub deck: bool,
     pub roots: Vec<PathBuf>,
+    /// Folders whose contents are audiobooks.
+    pub book_roots: Vec<PathBuf>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "studio".into(), volume: 0.8, exclusive: false, deck: false, roots: Vec::new() }
+        Self { theme: "studio".into(), volume: 0.8, exclusive: false, deck: false, roots: Vec::new(), book_roots: Vec::new() }
     }
 }
 
@@ -37,6 +39,7 @@ impl Settings {
                 "exclusive" => s.exclusive = v == "true",
                 "layout" => s.deck = v == "deck",
                 "folder" => s.roots.push(PathBuf::from(v)),
+                "book_folder" => s.book_roots.push(PathBuf::from(v)),
                 _ => {}
             }
         }
@@ -49,6 +52,9 @@ impl Settings {
         let mut out = format!("theme = {}\nvolume = {:.3}\nexclusive = {}\nlayout = {layout}\n", self.theme, self.volume, self.exclusive);
         for r in &self.roots {
             out += &format!("folder = {}\n", r.display());
+        }
+        for r in &self.book_roots {
+            out += &format!("book_folder = {}\n", r.display());
         }
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);

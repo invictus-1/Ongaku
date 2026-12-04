@@ -7,6 +7,7 @@
 mod output;
 mod player;
 mod source;
+mod stretch;
 
 pub use output::{OutputDevice, output_devices};
 pub use player::{Backend, Event, OutputConfig, OutputInfo, Player, State, Status};

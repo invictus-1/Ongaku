@@ -12,6 +12,7 @@ use anyhow::Result;
 use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded, unbounded};
 
 use crate::source::{Format, Source};
+use crate::stretch::Stretcher;
 
 /// Frames per chunk sent from the decoder to the output (about 46 ms at 44.1 kHz).
 const CHUNK_FRAMES: usize = 2048;
@@ -103,6 +104,8 @@ pub(crate) struct Chunk {
     pub(crate) data: Vec<f32>,
     /// The queue ends after this chunk.
     pub(crate) last: bool,
+    /// Source frames per frame of `data`: 1 unless the audio was sped up or slowed down.
+    pub(crate) speed: f64,
 }
 
 struct Shared {
@@ -113,6 +116,8 @@ struct Shared {
     config: Mutex<OutputConfig>,
     paused: AtomicBool,
     volume: AtomicU32,
+    /// Playback speed (f32 bits); pitch is kept.
+    speed: Arc<AtomicU32>,
     status: Mutex<Status>,
     tap: Mutex<Tap>,
 }
@@ -180,6 +185,7 @@ impl Player {
             config: Mutex::new(OutputConfig::default()),
             paused: AtomicBool::new(false),
             volume: AtomicU32::new(1.0f32.to_bits()),
+            speed: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             status: Mutex::new(Status::default()),
             tap: Mutex::new(Tap::new()),
         });
@@ -190,9 +196,10 @@ impl Player {
 
         let dec = {
             let ev = ev_tx.clone();
+            let speed = shared.speed.clone();
             thread::Builder::new()
                 .name("ongaku-decode".into())
-                .spawn(move || decode_thread(cmd_rx, chunk_tx, recycle_rx, ev))?
+                .spawn(move || decode_thread(cmd_rx, chunk_tx, recycle_rx, ev, speed))?
         };
         let out = {
             let shared = shared.clone();
@@ -322,6 +329,25 @@ impl Player {
         f32::from_bits(self.shared.volume.load(Ordering::SeqCst))
     }
 
+    /// Playback speed, 0.5× to 3×, with the pitch kept. Takes effect at once; at exactly 1× the
+    /// samples pass through untouched.
+    pub fn set_speed(&self, speed: f32) {
+        let speed = if (speed - 1.0).abs() < 0.001 { 1.0 } else { speed.clamp(0.5, 3.0) };
+        let old = self.shared.speed.swap(speed.to_bits(), Ordering::SeqCst);
+        if f32::from_bits(old) == speed {
+            return;
+        }
+        // Audio already decoded at the old speed is dropped by seeking to where the listener is.
+        let st = self.status();
+        if st.track.is_some() && st.state != State::Stopped {
+            self.seek(st.position);
+        }
+    }
+
+    pub fn speed(&self) -> f32 {
+        f32::from_bits(self.shared.speed.load(Ordering::SeqCst))
+    }
+
     /// Changes the output device or mode. Playback continues from what you were hearing.
     pub fn set_output(&self, config: OutputConfig) {
         {
@@ -382,10 +408,14 @@ impl Drop for Player {
 
 // ---------- decoder thread ----------
 
-fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f32>>, ev: Sender<Event>) {
+fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f32>>, ev: Sender<Event>, speed: Arc<AtomicU32>) {
     let mut queue: Vec<PathBuf> = Vec::new();
     let mut generation = 0u64;
     let mut current: Option<(usize, Source)> = None;
+    // Speed: a stretcher for the track being decoded, the source frame it started at, and the
+    // frames it has produced. Any jump in the source starts a new one.
+    let mut stretch: Option<(usize, Stretcher, u64, u64)> = None;
+    let mut stretched: Vec<f32> = Vec::with_capacity(CHUNK_FRAMES * 8);
 
     // Opens `index`, skipping tracks that fail. Returns None at the end of the queue.
     let open = |queue: &[PathBuf], mut index: usize, ev: &Sender<Event>| -> Option<(usize, Source)> {
@@ -416,6 +446,9 @@ fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f
             }
         };
         if let Some(c) = next {
+            if !matches!(c, Cmd::Edit { .. }) {
+                stretch = None;
+            }
             match c {
                 Cmd::Quit => return,
                 Cmd::Queue { paths, start, generation: g } => {
@@ -454,7 +487,7 @@ fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f
         let Some((index, src)) = current.as_mut() else { continue };
         let mut data = recycle.try_recv().unwrap_or_else(|_| Vec::with_capacity(CHUNK_FRAMES * 8));
         data.clear();
-        let first_frame = src.position;
+        let mut first_frame = src.position;
         let (format, duration) = (src.format, src.duration());
         let more = match src.read(&mut data, CHUNK_FRAMES) {
             Ok(m) => m,
@@ -464,6 +497,25 @@ fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f
             }
         };
         let track = *index;
+        let rate = f32::from_bits(speed.load(Ordering::Relaxed)) as f64;
+        let mut chunk_speed = 1.0;
+        if rate != 1.0 {
+            if stretch.as_ref().is_none_or(|s| s.0 != track || s.1.speed() != rate) {
+                stretch = Some((track, Stretcher::new(format.channels as usize, format.rate, rate), first_frame, 0));
+            }
+            let (_, st, from, made) = stretch.as_mut().unwrap();
+            stretched.clear();
+            st.push(&data, &mut stretched);
+            if !more {
+                st.finish(&mut stretched);
+            }
+            first_frame = *from + (*made as f64 * rate).round() as u64;
+            *made += (stretched.len() / format.channels as usize) as u64;
+            std::mem::swap(&mut data, &mut stretched);
+            chunk_speed = rate;
+        } else {
+            stretch = None;
+        }
         let mut last = false;
         if !more {
             // Gapless: open the next track now so its first samples follow this chunk directly.
@@ -473,7 +525,7 @@ fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f
         if data.is_empty() && !last {
             continue;
         }
-        let mut chunk = Chunk { generation, track, first_frame, format, duration, data, last };
+        let mut chunk = Chunk { generation, track, first_frame, format, duration, data, last, speed: chunk_speed };
         // Send, but keep answering commands while the output is full.
         loop {
             match out.send_timeout(chunk, Duration::from_millis(15)) {
@@ -512,7 +564,7 @@ fn capture_thread(chunks: Receiver<Chunk>, recycle: Sender<Vec<f32>>, shared: Ar
             st.track = Some(c.track);
             st.format = Some(c.format);
             st.duration = c.duration;
-            st.position = (c.first_frame as f64 + (c.data.len() / c.format.channels as usize) as f64) / c.format.rate as f64;
+            st.position = (c.first_frame as f64 + (c.data.len() / c.format.channels as usize) as f64 * c.speed) / c.format.rate as f64;
         }
         {
             let mut t = shared.tap.lock().unwrap();

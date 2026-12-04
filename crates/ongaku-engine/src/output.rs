@@ -269,6 +269,8 @@ struct Segment {
     first_frame: u64,
     rate: u32,
     duration: Option<f64>,
+    /// Source frames per device frame.
+    speed: f64,
 }
 
 pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: SharedView, ev: Sender<Event>) -> Result<()> {
@@ -505,9 +507,9 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
                 break; // reopen after this audio plays out
             }
             if offset == 0 {
-                let continues = segments.back().is_some_and(|s| s.track == c.track);
+                let continues = segments.back().is_some_and(|s| s.track == c.track && s.speed == c.speed);
                 if !continues {
-                    segments.push_back(Segment { start: written + frames_out as u64, track: c.track, first_frame: c.first_frame, rate: c.format.rate, duration: c.duration });
+                    segments.push_back(Segment { start: written + frames_out as u64, track: c.track, first_frame: c.first_frame, rate: c.format.rate, duration: c.duration, speed: c.speed });
                 }
             }
             let take = ((c.data.len() - offset) / ch).min(free - frames_out);
@@ -564,7 +566,7 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
             segments.pop_front();
         }
         if let Some(s) = segments.front() {
-            let pos = (s.first_frame + audible.saturating_sub(s.start)) as f64 / s.rate as f64;
+            let pos = (s.first_frame as f64 + audible.saturating_sub(s.start) as f64 * s.speed) / s.rate as f64;
             if heard != Some(s.track) {
                 heard = Some(s.track);
                 let _ = ev.send(Event::TrackChanged(s.track));

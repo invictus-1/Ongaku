@@ -8,6 +8,7 @@
 
 mod app;
 mod art;
+mod chapters;
 mod icons;
 mod library;
 mod scene;

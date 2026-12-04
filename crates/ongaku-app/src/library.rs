@@ -33,6 +33,10 @@ pub struct Track {
     pub codec: &'static str,
     pub bits: Option<u8>,
     pub rate: Option<u32>,
+    /// Audiobooks keep the narrator here.
+    pub composer: Text,
+    /// Chapters embedded in the file (audiobooks).
+    pub chapters: Vec<crate::chapters::Chapter>,
     pub plays: u32,
     pub album_index: usize,
     pub folder_index: usize,
@@ -104,6 +108,67 @@ pub struct Library {
     pub index: Index,
     by_path: HashMap<u64, usize>,
     pub build_ms: f64,
+    /// Audiobooks: kept apart from the music above.
+    pub books: Vec<Book>,
+}
+
+/// What makes a book: folders marked as audiobook folders, albums moved in by hand, and any .m4b.
+#[derive(Clone, Debug, Default)]
+pub struct BookSpec {
+    pub roots: Vec<PathBuf>,
+    pub albums: std::collections::HashSet<u64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct BookFile {
+    pub path: PathBuf,
+    /// Book seconds where this file starts.
+    pub start: f64,
+    pub duration: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct BookChapter {
+    pub title: String,
+    /// Book seconds.
+    pub start: f64,
+    pub duration: f64,
+}
+
+/// One audiobook, however many files it has.
+#[derive(Clone, Debug)]
+pub struct Book {
+    /// The progress key: title, author, chapter count and length, so moving or renaming the
+    /// folder keeps the listener's place.
+    pub id: String,
+    /// The album key it was grouped under (for art and for "This is an audiobook").
+    pub key: u64,
+    pub title: Text,
+    pub author: Text,
+    pub narrator: Text,
+    pub files: Vec<BookFile>,
+    pub chapters: Vec<BookChapter>,
+    pub duration: f64,
+    pub mtime: i64,
+    /// Moved in from the music library by hand.
+    pub moved: bool,
+}
+
+impl Book {
+    /// The chapter playing at book second `pos`.
+    pub fn chapter_at(&self, pos: f64) -> usize {
+        self.chapters.iter().rposition(|c| c.start <= pos + 0.001).unwrap_or(0)
+    }
+
+    /// The file holding book second `pos`, and the seconds into it.
+    pub fn file_at(&self, pos: f64) -> (usize, f64) {
+        let i = self.files.iter().rposition(|f| f.start <= pos + 0.001).unwrap_or(0);
+        (i, (pos - self.files[i].start).clamp(0.0, self.files[i].duration.max(0.0)))
+    }
+
+    pub fn cover(&self) -> crate::art::CoverRef<'_> {
+        crate::art::CoverRef { key: self.key, file: &self.files[0].path, stamp: self.mtime, title: &self.title }
+    }
 }
 
 impl Library {
@@ -145,14 +210,14 @@ impl Drop for Loader {
     }
 }
 
-pub fn load(roots: Vec<PathBuf>, ctx: egui::Context) -> Loader {
+pub fn load(roots: Vec<PathBuf>, spec: BookSpec, ctx: egui::Context) -> Loader {
     let (tx, rx) = crossbeam_channel::unbounded();
     let stop = Arc::new(AtomicBool::new(false));
     let stop2 = stop.clone();
     std::thread::Builder::new()
         .name("ongaku-library".into())
         .spawn(move || {
-            if let Err(e) = run(roots, &tx, &ctx, &stop2) {
+            if let Err(e) = run(roots, spec, &tx, &ctx, &stop2) {
                 log::error!("library: {e:#}");
             }
             ctx.request_repaint();
@@ -161,19 +226,23 @@ pub fn load(roots: Vec<PathBuf>, ctx: egui::Context) -> Loader {
     Loader { rx, stop }
 }
 
-fn run(roots: Vec<PathBuf>, tx: &crossbeam_channel::Sender<LibMsg>, ctx: &egui::Context, stop: &AtomicBool) -> anyhow::Result<()> {
+fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMsg>, ctx: &egui::Context, stop: &AtomicBool) -> anyhow::Result<()> {
     let mut store = Store::open()?;
     let plays: HashMap<PathBuf, u32> = store.plays()?.into_iter().collect();
     let stored = store.tracks()?;
     let had = !stored.is_empty();
     // A self-test can add invented songs on top of the scan, to time a big library.
     let fake = fake_count();
-    let with_fake = |mut roots: Vec<PathBuf>, mut tracks: Vec<Track>| {
+    // Book files get no waveform: a twelve-hour book would take minutes to measure.
+    let mut book_files: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let mut with_fake = |mut roots: Vec<PathBuf>, mut tracks: Vec<Track>| {
         if fake > 0 {
             roots.push(PathBuf::from(FAKE_ROOT));
             tracks.extend(synthetic(fake));
         }
-        build(roots, tracks, &plays)
+        let lib = build(roots, tracks, &plays, &spec);
+        book_files = lib.books.iter().flat_map(|b| b.files.iter().map(|f| f.path.clone())).collect();
+        lib
     };
     if had {
         let _ = tx.send(LibMsg::Loaded(Box::new(with_fake(roots.clone(), stored))));
@@ -184,7 +253,9 @@ fn run(roots: Vec<PathBuf>, tx: &crossbeam_channel::Sender<LibMsg>, ctx: &egui::
     let t0 = Instant::now();
     let seen = store.seen()?;
     let mut files: Vec<(PathBuf, i64, u64)> = Vec::new();
-    for r in &roots {
+    let mut all_roots = roots.clone();
+    all_roots.extend(spec.roots.iter().filter(|r| !roots.iter().any(|m| r.starts_with(m))).cloned());
+    for r in &all_roots {
         walk(r, &mut files);
     }
     files.sort_by(|a, b| a.0.cmp(&b.0));
@@ -192,10 +263,10 @@ fn run(roots: Vec<PathBuf>, tx: &crossbeam_channel::Sender<LibMsg>, ctx: &egui::
     let todo: Vec<&(PathBuf, i64, u64)> = files.iter().filter(|(p, m, s)| seen.get(p).is_none_or(|x| x.mtime != *m || x.size != *s)).collect();
     // Gone: stored tracks not found, unless their root is offline (an unplugged drive keeps its music).
     let found: std::collections::HashSet<&Path> = files.iter().map(|f| f.0.as_path()).collect();
-    let online: Vec<&PathBuf> = roots.iter().filter(|r| r.is_dir()).collect();
+    let online: Vec<&PathBuf> = all_roots.iter().filter(|r| r.is_dir()).collect();
     let removed: Vec<i64> = seen
         .iter()
-        .filter(|(p, _)| !found.contains(p.as_path()) && (online.iter().any(|r| p.starts_with(r)) || !roots.iter().any(|r| p.starts_with(r))))
+        .filter(|(p, _)| !found.contains(p.as_path()) && (online.iter().any(|r| p.starts_with(r)) || !all_roots.iter().any(|r| p.starts_with(r))))
         .map(|(_, s)| s.id)
         .collect();
     let total = todo.len();
@@ -247,6 +318,9 @@ fn run(roots: Vec<PathBuf>, tx: &crossbeam_channel::Sender<LibMsg>, ctx: &egui::
     for path in store.missing_peaks()? {
         if stop.load(Ordering::Relaxed) {
             break;
+        }
+        if book_files.contains(&path) {
+            continue;
         }
         if let Some(p) = crate::viz::peaks(&path) {
             let _ = store.set_peaks(&path, &crate::viz::quantize(&p));
@@ -332,7 +406,9 @@ fn read_track(path: &Path) -> Track {
         t.number = tag.track().unwrap_or(0);
         t.disc = tag.disk().unwrap_or(1);
         t.year = tag.year();
+        t.composer = tag.get_string(&ItemKey::Composer).map(str::trim).unwrap_or_default().into();
     }
+    t.chapters = crate::chapters::read(path);
     t
 }
 
@@ -370,7 +446,7 @@ impl Interner {
 }
 
 /// Where invented songs live: a drive letter nothing is mounted on.
-const FAKE_ROOT: &str = r"Q:\Invented library";
+pub(crate) const FAKE_ROOT: &str = r"Q:\Invented library";
 
 /// `ONGAKU_FAKE=<n>` with `ONGAKU_SELFTEST`: how many invented songs to add.
 fn fake_count() -> usize {
@@ -435,7 +511,7 @@ pub fn synthetic(n: usize) -> Vec<Track> {
     out
 }
 
-pub fn build(roots: Vec<PathBuf>, mut tracks: Vec<Track>, plays: &HashMap<PathBuf, u32>) -> Library {
+pub fn build(roots: Vec<PathBuf>, mut tracks: Vec<Track>, plays: &HashMap<PathBuf, u32>, spec: &BookSpec) -> Library {
     let t0 = Instant::now();
     let mut names = Interner(HashMap::new());
     for t in &mut tracks {
@@ -471,8 +547,15 @@ pub fn build(roots: Vec<PathBuf>, mut tracks: Vec<Track>, plays: &HashMap<PathBu
     }
     drop(by_key);
     let mut albums: Vec<Album> = Vec::with_capacity(groups.len());
+    let mut books: Vec<Book> = Vec::new();
+    let in_book_root = |p: &Path| spec.roots.iter().any(|r| p.starts_with(r)) || p.extension().is_some_and(|e| e.eq_ignore_ascii_case("m4b"));
     for (key, mut members) in groups {
         members.sort_by(|&a, &b| (tracks[a].disc, tracks[a].number).cmp(&(tracks[b].disc, tracks[b].number)).then_with(|| tracks[a].path.cmp(&tracks[b].path)));
+        let moved = spec.albums.contains(&key);
+        if moved || members.iter().any(|&i| in_book_root(&tracks[i].path)) {
+            books.push(make_book(key, &members, &tracks, moved));
+            continue;
+        }
         let first = &tracks[members[0]];
         let mut al = Album { title: first.album.clone(), artist: first.credited().clone(), year: first.year, key, ..Default::default() };
         for &i in &members {
@@ -615,7 +698,51 @@ pub fn build(roots: Vec<PathBuf>, mut tracks: Vec<Track>, plays: &HashMap<PathBu
 
     let by_path = tracks.iter().enumerate().map(|(i, t)| (hash_path(&t.path), i)).collect();
     let index = Index::new(&tracks, &albums, &artists);
-    Library { roots, tracks, albums, artists, folders, top, index, by_path, build_ms: t0.elapsed().as_secs_f64() * 1000.0 }
+    books.sort_by_cached_key(|b| (sort_name(&b.title), b.id.clone()));
+    Library { roots, tracks, albums, artists, folders, top, index, by_path, build_ms: t0.elapsed().as_secs_f64() * 1000.0, books }
+}
+
+/// One book from an album group: its files in order, and chapters from the files' own chapter
+/// lists or, without them, one chapter per file.
+fn make_book(key: u64, members: &[usize], tracks: &[Track], moved: bool) -> Book {
+    let first = &tracks[members[0]];
+    let title: Text = if first.album.is_empty() { first.title.clone() } else { first.album.clone() };
+    let author = first.credited().clone();
+    let mut files = Vec::with_capacity(members.len());
+    let mut chapters: Vec<BookChapter> = Vec::new();
+    let mut start = 0.0;
+    for &i in members {
+        let t = &tracks[i];
+        files.push(BookFile { path: t.path.clone(), start, duration: t.duration });
+        let own: Vec<&crate::chapters::Chapter> = t.chapters.iter().filter(|c| c.start < t.duration).collect();
+        if own.is_empty() {
+            let name = if members.len() == 1 { title.to_string() } else if t.title.is_empty() { stem(&t.path) } else { t.title.to_string() };
+            chapters.push(BookChapter { title: name, start, duration: t.duration });
+        } else {
+            for (k, c) in own.iter().enumerate() {
+                // Audio before the first marked chapter belongs to it.
+                let at = if k == 0 { 0.0 } else { c.start };
+                let end = own.get(k + 1).map_or(t.duration, |n| n.start.min(t.duration));
+                let name = if c.title.trim().is_empty() { format!("Chapter {}", chapters.len() + 1) } else { c.title.trim().to_string() };
+                chapters.push(BookChapter { title: name, start: start + at, duration: (end - at).max(0.0) });
+            }
+        }
+        start += t.duration;
+    }
+    // Lengths are rounded to 5 s: tag readers disagree by a fraction of a second.
+    let id_src = format!("{}\0{}\0{}\0{}", title.to_lowercase(), author.to_lowercase(), chapters.len(), (start / 5.0).round() as u64);
+    Book {
+        id: format!("{:016x}", fnv(id_src.as_bytes())),
+        key,
+        title,
+        author,
+        narrator: first.composer.clone(),
+        files,
+        chapters,
+        duration: start,
+        mtime: first.mtime,
+        moved,
+    }
 }
 
 // ---------- search ----------
@@ -821,7 +948,41 @@ mod tests {
             track(r"C:\m\Mix\2.flac", "Café Neon", "Mira Sol feat. Hana Kurose", "Late Drive", "Various artists", 2),
             track(r"C:\m\夜\1.flac", "ヨルの音", "Ame", "夜の音", "", 1),
         ];
-        build(vec![PathBuf::from(r"C:\m")], tracks, &HashMap::new())
+        build(vec![PathBuf::from(r"C:\m")], tracks, &HashMap::new(), &BookSpec::default())
+    }
+
+    #[test]
+    fn books_are_kept_apart_with_their_chapters() {
+        use crate::chapters::Chapter;
+        let mut tracks = vec![
+            track(r"C:\m\Kurose\Lanterns\1.flac", "Lanterns on the Water", "Hana Kurose", "Paper Lanterns", "", 1),
+            // A folder book: one chapter per file.
+            track(r"C:\Books\Arden\Rain\02.mp3", "The First Storm", "Tomas Arden", "A Short History of Rain", "", 2),
+            track(r"C:\Books\Arden\Rain\01.mp3", "Before the Clouds", "Tomas Arden", "A Short History of Rain", "", 1),
+            // An .m4b in the music folder is a book too, with its own chapters.
+            track(r"C:\m\Hollis\Daughter.m4b", "The Cartographer's Daughter", "E. M. Hollis", "The Cartographer's Daughter", "", 1),
+        ];
+        tracks[3].duration = 300.0;
+        tracks[3].composer = "June Okafor".into();
+        tracks[3].chapters = vec![Chapter { start: 2.0, title: "Coast".into() }, Chapter { start: 120.0, title: "Ink".into() }];
+        let spec = BookSpec { roots: vec![PathBuf::from(r"C:\Books")], ..Default::default() };
+        let l = build(vec![PathBuf::from(r"C:\m")], tracks, &HashMap::new(), &spec);
+        assert_eq!(l.tracks.len(), 1, "books stay out of the music");
+        assert_eq!(l.books.len(), 2);
+        let rain = l.books.iter().find(|b| &*b.title == "A Short History of Rain").unwrap();
+        let names: Vec<&str> = rain.chapters.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(names, ["Before the Clouds", "The First Storm"]);
+        assert_eq!((rain.duration, rain.chapters[1].start), (200.0, 100.0));
+        assert_eq!(rain.file_at(150.0), (1, 50.0));
+        let d = l.books.iter().find(|b| b.title.starts_with("The Cart")).unwrap();
+        assert_eq!(&*d.narrator, "June Okafor");
+        assert_eq!((d.chapters[0].start, d.chapters[0].duration), (0.0, 120.0), "audio before the first mark is chapter one");
+        assert_eq!(d.chapter_at(119.0), 0);
+        assert_eq!(d.chapter_at(120.0), 1);
+        // The same book found in another folder keeps its id, so its progress follows it.
+        let mut moved = d.clone();
+        moved.files[0].path = PathBuf::from(r"D:\Elsewhere\x.m4b");
+        assert_eq!(moved.id, d.id);
     }
 
     #[test]
@@ -888,7 +1049,7 @@ mod tests {
         let seen = store.seen().unwrap();
         let stat = t3.elapsed();
         assert_eq!(seen.len(), n);
-        let l = build(vec![PathBuf::from(FAKE_ROOT)], back, &HashMap::new());
+        let l = build(vec![PathBuf::from(FAKE_ROOT)], back, &HashMap::new(), &BookSpec::default());
         println!(
             "100k: invented in {made:.0?}, stored in {wrote:.0?}, read in {read:.0?}, rescan map in {stat:.0?}, built in {:.0} ms",
             l.build_ms

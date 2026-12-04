@@ -10,9 +10,9 @@ Ongaku is a native Windows 11 app written in Rust, with no webview. The design s
 | Decoding | `symphonia` (FLAC, MP3, AAC/M4A/M4B, ALAC, WAV, AIFF, Vorbis) + `libopus` binding for Opus | Pure Rust for most formats, and fast |
 | Output | `wasapi` (shared and exclusive, event-driven) | Bit-perfect exclusive mode, low latency, and device change handling |
 | Resampling | `rubato` | Only when shared mode needs it. Exclusive mode never resamples. |
-| Speed with pitch kept | `signalsmith-stretch` | Audiobook speeds from 0.5× to 3× without chipmunk voices |
+| Speed with pitch kept | own WSOLA stretcher (`stretch.rs`) | Audiobook speeds from 0.5× to 3× without chipmunk voices. `signalsmith-stretch` needs libclang to build; WSOLA is small and suits speech, and at 1× it is skipped, so music stays bit-perfect. |
 | DSP | own biquads (10-band EQ), ReplayGain, crossfade, a small radix-2 FFT for the visualizer | Small and predictable |
-| Tags + art | `lofty` | Reads everything common, including chapters in M4B |
+| Tags + art | `lofty`, plus our own chapter readers (`chapters.rs`) | `lofty` reads tags and art; chapters come from the MP4 chapter track, Nero `chpl` and ID3 `CHAP` frames |
 | Library | `rusqlite` (bundled SQLite, WAL) + an in-memory search index | Fast to start, instant search |
 | Scene | `resvg` (SVG on the CPU, `tiny-skia`) | The still part of each theme's scene is built as SVG from the theme's colours and rendered off the UI thread |
 | Windows integration | `windows` crate: SMTC (media overlay and media keys), taskbar thumbnail buttons, tray, global hotkeys, single instance | Native behaviour |
@@ -26,12 +26,12 @@ ongaku.exe
 ├─ analysis         FFT levels for the visualizer (sent to UI ~60 Hz while visible)
 ├─ library worker   store load, rescan, tags, then waveform peaks at background priority (600 B per track)
 ├─ art loader       covers decoded once and cached as JPEG thumbnails in %LOCALAPPDATA%\Ongaku\art
-└─ store            SQLite in %LOCALAPPDATA%\Ongaku\library.db: tracks, peaks, likes, plays, playlists, session
+└─ store            SQLite in %LOCALAPPDATA%\Ongaku\library.db: tracks (with chapters), peaks, likes, plays, playlists, session, book places, bookmarks
 ```
 
 - **Themes** are generated at build time: `build.rs` reads `design/project/tokens.json` and emits a Rust table for the eight built-in themes. Custom theme files (`%APPDATA%\Ongaku\themes\*.json`) are read at runtime, contrast-checked and hot-reloaded.
 - **Scenes and motion**: the still part of each scene (sky, glows, sun, the Netrunner city and its signs, the theme's texture, scan lines) is built as SVG from the theme's colours, the same generator and seed as the design, and rendered by `resvg` on a worker thread, with a blurred, saturated quarter-size copy for the glass to show through. It is redrawn only when the theme, the window size or the cover colour changes (30–140 ms at 1.5× on this machine, off the UI thread; the old scene stays up and cross-fades). Textures and scan lines are computed per pixel, because SVG masks and filters cost up to a second. The moving part (rain, the grid floor, laser beams, tape reels, steam, the Hi-Fi sweep) is painted each frame with the egui painter and only moves while music plays. The UI requests frames only while something moves: 60 fps while playing, none when paused once the bars settle, one a second when minimized.
-- **Audiobook progress** is saved every 5 s while playing, and on pause, seek, quit and Windows sleep. Writes are atomic (`.tmp`, then rename). A book is matched by its duration, chapter count and tags, not by path.
+- **Audiobook progress** is saved every 5 s while playing, and on pause, seek, switching books and quit. Each save is one SQLite statement in WAL mode, so a crash keeps the last complete save and loses at most 5 s. Windows sleep is covered by the 5-second save; there is no separate sleep hook yet. A book is matched by its title, author, chapter count and length (rounded to 5 s), not by path, so moving or renaming its folder keeps the place.
 - **Budgets** (see `design/project/performance.md`): ≤ 600 ms cold start, ≤ 50 ms to first sound, 0 ms gaps, ≤ 16 ms search, < 1% CPU when minimized, < 150 MB with 100k songs.
 
 ## Milestones
@@ -66,5 +66,25 @@ ongaku.exe
    - **At 100,000 songs** (`cargo test --release -p ongaku-app -- --ignored --nocapture hundred_thousand`, and `ONGAKU_FAKE=100000` with `ONGAKU_SELFTEST` for the real window): written to the store in 0.7 s, read back in 0.14 s, built in 0.19 s; search takes 0.2–2.8 ms per keystroke; UI work stays at 0.16 ms per frame on average. Memory rises by about 45 MB (working set about 200 MB against about 155 MB for the demo library).
    Still open: the 150 MB memory budget is missed, mostly by the scene and GL driver rather than the library. Sorting by column, multi-select, smart playlists and watching folders for changes (a rescan happens at launch and on Add folder) are not done. The demo library has no cover art, so its screenshots show placeholders; a unit test covers folder art, the JPEG cache and the no-art marker, and embedded art goes through the same path after `lofty` reads it.
 4. **Audiobooks**: shelf, book player, chapters, bookmarks, speed, sleep timer.
+   *Done* (first pass):
+   - **What a book is**: files under a folder marked as an audiobook folder (*Add audiobook folder* on the Audiobooks page, kept as `book_folder` lines in the settings), any `.m4b`, and any album moved over with *This is an audiobook* in its menu (a book's menu moves it back). One album group is one book, its files in disc and track order. Chapters come from the files; without them each file is a chapter, named by its title tag. The narrator is the composer tag. Books stay out of Songs, Albums, Artists, Folders and search, and get no waveform pass.
+   - **Speed**: `stretch.rs` is a WSOLA time stretcher (25 ms Hann windows at 50% overlap, a ±10 ms similarity search) in the engine's decode thread, so the pitch stays put from 0.5× to 3×. Positions stay in book time. Speed is kept per book, and music always plays at 1×. Tested: 4 s of audio at 1.5× plays in 2.67 s and reports the right position across a track change; the self-test measures 1.99× at 2×.
+   - **Audiobooks page** (the design's AudiobookScreen):
+     - The book player: art, title, author and narrator, the chapter, and the time left at the current speed. A seek bar follows the chapter or the whole book, with bookmark and chapter ticks. Then back 30, play and forward 30, Bookmark, speed chips with ±0.05 steps, and sleep chips.
+     - The shelf below it: Continue listening (latest first), New, and Finished (folded).
+     - The panel on the right: the chapters (done ones checked, the current one with its time left and progress), then the book's bookmarks.
+   - **Bookmarks**: B or the Bookmark button adds one at the current time and opens its note field. Enter saves; Escape leaves it with no note. Each has Edit note, Copy time and Delete (with Undo). The Bookmarks page lists them all, grouped by book, with a search over notes, chapters and titles.
+   - **Book mode** in the player bar and the Deck:
+     - The bookmark button replaces the heart, and sleep and speed replace shuffle and repeat.
+     - ±30 s replace previous and next, the seek bar follows the chapter, and the queue button opens the chapters.
+     - The Deck shows the book in its now-playing panel and the chapters under "Now reading".
+     - Arrows move 5 s, Ctrl+arrows move by chapter, and media keys skip 30 s.
+   - **Place**: Resume starts 5 s back. A book that was playing comes back paused at the next launch. A jump of more than a minute offers "Back to h:mm:ss" for 10 s. A book that ends goes to Finished and starts over next time.
+   - **Sleep timer**: 15, 30, 45 or 60 minutes, or the end of the chapter. The last 10 s fade out; moving the mouse or pressing a key in the last minute adds 5 minutes.
+   - **Checks**: the self-test, given `ONGAKU_BOOKS=<folder>`, screenshots four book screens: the Audiobooks page, a book in Liner notes, the Bookmarks page and the Deck in book mode. It then plays the demo books through the real engine: a jump across files, 2× speed, a bookmark, the sleep timer's fade and pause, and a book running to its end. Unit tests cover the three chapter formats, grouping books and their chapters, and the store.
+   - **Still open**:
+     - The rewind and skip amounts are fixed (5 s and 30 s) until the settings milestone.
+     - The stretcher is tuned for speech, not music.
+     - Chapters in Vorbis comments (Ogg, Opus, FLAC) and cue sheets are not read.
 5. **Make it yours**: settings, custom themes, hotkeys, mini-player, EQ.
 6. **Ship**: the animated installer (a small native `ongaku-setup.exe` that shares the theme and scene code; the app payload is appended zstd-compressed and streamed out while the UI animates; per-user install, no admin prompt, ≤ 2 s), uninstaller, signed self-update (as in Dōga), portable mode, CI.

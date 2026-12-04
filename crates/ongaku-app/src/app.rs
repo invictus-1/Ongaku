@@ -1,5 +1,6 @@
 //! The window: the Modern layout (sidebar, view, player bar) or the Deck, over the theme's scene.
 
+mod books;
 mod deck;
 mod lists;
 mod views;
@@ -18,7 +19,7 @@ use crate::icons::Icons;
 use crate::library::{Hits, LibMsg, Library, Loader};
 use crate::scene::{self, Scene, Spec};
 use crate::settings::Settings;
-use crate::store::{Playlist, Store};
+use crate::store::{BookState, Bookmark, Playlist, Store};
 use crate::theme::{self, Theme};
 use crate::ui::{self as w, GlassSource};
 use crate::viz::{Spectrum, Waveform};
@@ -39,6 +40,11 @@ pub(crate) enum View {
     Queue,
     Search,
     Themes,
+    /// The Audiobooks page, showing the book playing or last heard.
+    Shelf,
+    /// The Audiobooks page showing this book.
+    Book(usize),
+    Bookmarks,
 }
 
 impl View {
@@ -52,6 +58,8 @@ impl View {
             View::Playlist(id) => format!("playlist:{id}"),
             View::Liked => "liked".into(),
             View::Queue => "queue".into(),
+            View::Shelf | View::Book(_) => "shelf".into(),
+            View::Bookmarks => "bookmarks".into(),
             View::Search | View::Themes => "songs".into(),
         }
     }
@@ -64,6 +72,8 @@ impl View {
             "playlists" => View::Playlists,
             "liked" => View::Liked,
             "queue" => View::Queue,
+            "shelf" => View::Shelf,
+            "bookmarks" => View::Bookmarks,
             _ => s.strip_prefix("playlist:").and_then(|i| i.parse().ok()).map_or(View::Songs, View::Playlist),
         }
     }
@@ -91,6 +101,9 @@ enum Undo {
     Items(i64, Vec<PathBuf>),
     Queue(Vec<usize>, Option<usize>),
     Liked(PathBuf),
+    Bookmark(Bookmark),
+    /// "Back to …" after a long jump in a book.
+    Seek(f64),
 }
 
 struct Toast {
@@ -109,6 +122,8 @@ struct SelfTest {
     started: bool,
     finished: bool,
     soak: Option<(usize, Instant, u64)>,
+    /// The book checks: step, when it began, a place noted along the way.
+    check: Option<(usize, Instant, f64)>,
 }
 
 #[derive(Default)]
@@ -176,6 +191,21 @@ pub struct App {
     perf: Perf,
     t0: Instant,
     first_frame: Option<f64>,
+    // Audiobooks (see books.rs).
+    book_states: std::collections::HashMap<String, BookState>,
+    bookmarks: Vec<Bookmark>,
+    book: Option<books::BookNow>,
+    book_saved: Instant,
+    sleep: Option<books::Sleep>,
+    /// The book player's seek bar follows the whole book, not the chapter.
+    book_scope: bool,
+    /// The bookmark whose note is being written, the text, and whether to take focus.
+    mark_edit: Option<(i64, String, bool)>,
+    mark_search: String,
+    finished_open: bool,
+    book_drag: Option<(&'static str, f32)>,
+    /// The chapter list was last scrolled to this book and chapter.
+    chapters_shown: Option<(String, usize)>,
 }
 
 pub fn window_icon() -> egui::IconData {
@@ -202,7 +232,13 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, folders: Vec<PathBuf>, selftest: Option<PathBuf>, t0: Instant) -> Self {
         let ctx = cc.egui_ctx.clone();
         theme::install_fonts(&ctx);
-        let mut settings = if selftest.is_some() { Settings::default() } else { Settings::load() };
+        let mut settings = if selftest.is_some() { Settings { volume: 0.0, ..Settings::default() } } else { Settings::load() };
+        // A self-test reads audiobooks from ONGAKU_BOOKS (never saved).
+        if selftest.is_some()
+            && let Some(b) = std::env::var_os("ONGAKU_BOOKS")
+        {
+            settings.book_roots = std::env::split_paths(&b).collect();
+        }
         if let Some(id) = std::env::var("ONGAKU_THEME").ok().filter(|_| selftest.is_none()) {
             settings.theme = id;
         }
@@ -230,7 +266,12 @@ impl App {
         if selftest.is_none() && !roots.is_empty() {
             settings.roots = roots.clone();
         }
-        let loader = Some(crate::library::load(roots, ctx.clone()));
+        let spec = crate::library::BookSpec { roots: settings.book_roots.clone(), albums: store.as_ref().and_then(|s| s.book_albums().ok()).unwrap_or_default() };
+        let loader = Some(crate::library::load(roots, spec, ctx.clone()));
+        let (book_states, bookmarks) = match &store {
+            Some(s) => (s.book_states().unwrap_or_default(), s.bookmarks().unwrap_or_default()),
+            None => Default::default(),
+        };
         let view = store.as_ref().and_then(|s| s.get("view")).map_or(View::Songs, |v| View::parse(&v));
         let tab = match store.as_ref().and_then(|s| s.get("tab")).as_deref() {
             Some("songs") => Tab::Songs,
@@ -287,11 +328,22 @@ impl App {
             rows_cache: Default::default(),
             selftest: selftest.map(|dir| {
                 let _ = std::fs::create_dir_all(&dir);
-                SelfTest { dir, step: 0, frames: 0, shots: Default::default(), asked: 0, log: String::new(), started: false, finished: false, soak: None }
+                SelfTest { dir, step: 0, frames: 0, shots: Default::default(), asked: 0, log: String::new(), started: false, finished: false, soak: None, check: None }
             }),
             perf: Perf::default(),
             t0,
             first_frame: None,
+            book_states,
+            bookmarks,
+            book: None,
+            book_saved: Instant::now(),
+            sleep: None,
+            book_scope: false,
+            mark_edit: None,
+            mark_search: String::new(),
+            finished_open: false,
+            book_drag: None,
+            chapters_shown: None,
             settings,
         }
     }
@@ -359,6 +411,7 @@ impl App {
         if list.is_empty() {
             return;
         }
+        self.leave_book();
         let mut list = list;
         let mut start = start.min(list.len() - 1);
         if self.shuffle {
@@ -415,8 +468,8 @@ impl App {
         self.toast("Removed from queue", Some(Undo::Queue(before, self.qpos)));
     }
 
-    fn on_track(&mut self, i: usize) {
-        // The track that just ended counts as a play if it was mostly heard.
+    /// The track that just ended counts as a play if it was mostly heard.
+    fn count_heard(&mut self) {
         if let Some((prev, furthest)) = self.heard.take()
             && let Some(tr) = self.lib.tracks.get(prev)
             && furthest >= (tr.duration * 0.5).min(30.0)
@@ -425,6 +478,15 @@ impl App {
                 let _ = s.add_play(&tr.path);
             }
         }
+    }
+
+    fn on_track(&mut self, i: usize) {
+        if let Some(now) = &mut self.book {
+            now.file = i;
+            self.book_media();
+            return;
+        }
+        self.count_heard();
         self.qpos = Some(i);
         let Some(cur) = self.current() else { return };
         self.heard = Some((cur, 0.0));
@@ -439,6 +501,14 @@ impl App {
     }
 
     pub(crate) fn toggle(&mut self) {
+        if let Some(b) = self.book_index() {
+            if self.status.state == State::Stopped {
+                self.play_book(b, None, true);
+            } else {
+                self.player.toggle();
+            }
+            return;
+        }
         if self.status.state == State::Stopped && self.current().is_none() {
             let list: Vec<usize> = (0..self.lib.tracks.len()).collect();
             self.play_list(list, 0);
@@ -601,6 +671,12 @@ impl App {
                 self.player.edit_queue(self.queue_paths());
             }
             Undo::Liked(path) => self.toggle_like(&path),
+            Undo::Bookmark(m) => self.restore_bookmark(m),
+            Undo::Seek(to) => {
+                if let Some(b) = self.book_index() {
+                    self.book_seek(b, to, false);
+                }
+            }
         }
     }
 
@@ -633,6 +709,7 @@ impl App {
         while let Ok(e) = self.player.events().try_recv() {
             match e {
                 Event::TrackChanged(i) => self.on_track(i),
+                Event::QueueEnded if self.book.is_some() => self.book_finished(),
                 Event::QueueEnded => {
                     let next = self.qpos.map(|q| q + 1).filter(|&n| n < self.queue.len());
                     match (next, self.repeat) {
@@ -657,7 +734,8 @@ impl App {
                     }
                 }
                 Event::TrackFailed { index, error } => {
-                    let name = self.queue.get(index).map(|&i| self.lib.tracks[i].title.to_string()).unwrap_or_default();
+                    let name = if let Some(b) = self.book_index() { self.lib.books[b].title.to_string() } else { String::new() };
+                    let name = if !name.is_empty() { name } else { self.queue.get(index).map(|&i| self.lib.tracks[i].title.to_string()).unwrap_or_default() };
                     self.toast(&format!("Couldn't play {name}: {error}"), None);
                 }
                 Event::OutputError(e) => self.toast(&format!("Audio output: {e}"), None),
@@ -670,6 +748,17 @@ impl App {
             }
         }
         while let Ok(c) = self.media_rx.try_recv() {
+            if let Some(b) = self.book_index() {
+                match c {
+                    Command::Play => self.player.play(),
+                    Command::Pause | Command::Stop => self.player.pause(),
+                    Command::Toggle => self.toggle(),
+                    Command::Next => self.book_skip(30.0),
+                    Command::Previous => self.book_skip(-30.0),
+                    Command::Seek(s) => self.book_seek(b, s, false),
+                }
+                continue;
+            }
             match c {
                 Command::Play => self.player.play(),
                 Command::Pause | Command::Stop => self.player.pause(),
@@ -681,6 +770,14 @@ impl App {
         }
         let prev_state = self.status.state;
         self.status = self.player.status();
+        // A book's place: every few seconds while playing, and at once on pause.
+        if self.book.is_some() {
+            let playing = self.status.state == State::Playing;
+            if (prev_state == State::Playing && !playing) || (playing && self.book_saved.elapsed() > books::SAVE_EVERY) {
+                self.save_book();
+            }
+            self.sleep_tick(ctx);
+        }
         if let Some((_, furthest)) = &mut self.heard {
             *furthest = furthest.max(self.status.position);
         }
@@ -692,9 +789,14 @@ impl App {
                     State::Stopped => Playback::Stopped,
                 });
             }
-            if self.current().is_some() && self.last_timeline.elapsed() > Duration::from_secs(5) {
-                self.last_timeline = Instant::now();
-                let _ = m.set_timeline(self.status.position, self.status.duration.unwrap_or(0.0));
+            if self.last_timeline.elapsed() > Duration::from_secs(5) {
+                if let Some(b) = self.book_index() {
+                    self.last_timeline = Instant::now();
+                    let _ = m.set_timeline(self.book_pos(), self.lib.books[b].duration);
+                } else if self.current().is_some() {
+                    self.last_timeline = Instant::now();
+                    let _ = m.set_timeline(self.status.position, self.status.duration.unwrap_or(0.0));
+                }
             }
         }
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
@@ -728,6 +830,7 @@ impl App {
                     View::Album(a) => old.albums.get(a).and_then(|al| self.lib.album_by_key(al.key)).map_or(View::Albums, View::Album),
                     View::Artist(a) => old.artists.get(a).and_then(|ar| self.lib.artist_by_name(&ar.name)).map_or(View::Artists, View::Artist),
                     View::Folders(Some(f)) => View::Folders(old.folders.get(f).and_then(|fo| self.lib.folder_by_path(&fo.path))),
+                    View::Book(b) => old.books.get(b).and_then(|ob| self.lib.books.iter().position(|nb| nb.id == ob.id)).map_or(View::Shelf, View::Book),
                     v => v,
                 }
             };
@@ -761,7 +864,7 @@ impl App {
         }
         self.settings.roots = roots.clone();
         self.save_settings();
-        self.loader = Some(crate::library::load(roots, ctx.clone()));
+        self.loader = Some(crate::library::load(roots, self.book_spec(), ctx.clone()));
         self.scanning = Some((0, 0));
     }
 
@@ -786,11 +889,22 @@ impl App {
             Tab::Playlist(id) => format!("playlist:{id}"),
         };
         let _ = s.set("tab", &tab);
+        let book = self.book.as_ref().map_or(String::new(), |b| b.id.clone());
+        let _ = s.set("book", &book);
     }
 
     fn restore_session(&mut self) {
         self.rev += 1;
         if self.testing {
+            return;
+        }
+        let Some(s) = &self.store else { return };
+        // A book that was playing comes back paused at its place.
+        if let Some(id) = s.get("book").filter(|id| !id.is_empty())
+            && let Some(b) = self.lib.books.iter().position(|bk| bk.id == id)
+        {
+            let at = self.book_state(b).position;
+            self.play_book(b, Some(at), false);
             return;
         }
         let Some(s) = &self.store else { return };
@@ -868,15 +982,32 @@ impl App {
         if pressed(Key::Space) {
             self.toggle();
         }
-        if ctrl && pressed(Key::ArrowRight) {
+        if self.book.is_some() {
+            // In a book: B bookmarks, arrows move 5 s, Ctrl+arrows move by chapter.
+            if pressed(Key::B) {
+                self.add_bookmark();
+            }
+            if ctrl && pressed(Key::ArrowRight) {
+                self.book_chapter_step(1);
+            } else if pressed(Key::ArrowRight) && !alt {
+                self.book_skip(5.0);
+            }
+            if ctrl && pressed(Key::ArrowLeft) {
+                self.book_chapter_step(-1);
+            } else if pressed(Key::ArrowLeft) && !alt {
+                self.book_skip(-5.0);
+            }
+        } else if ctrl && pressed(Key::ArrowRight) {
             self.player.next();
         } else if pressed(Key::ArrowRight) && !alt {
             self.player.seek(self.status.position + 5.0);
         }
-        if ctrl && pressed(Key::ArrowLeft) {
-            self.player.prev();
-        } else if pressed(Key::ArrowLeft) && !alt {
-            self.player.seek((self.status.position - 5.0).max(0.0));
+        if self.book.is_none() {
+            if ctrl && pressed(Key::ArrowLeft) {
+                self.player.prev();
+            } else if pressed(Key::ArrowLeft) && !alt {
+                self.player.seek((self.status.position - 5.0).max(0.0));
+            }
         }
         if ctrl {
             for (k, i) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8].into_iter().zip(0..) {
@@ -910,13 +1041,24 @@ impl App {
     fn toast_ui(&mut self, ui: &mut Ui, anchor: egui::Pos2) {
         let t = self.t;
         let Some(toast) = &self.toast else { return };
-        if toast.at.elapsed() > Duration::from_secs(if toast.undo.is_some() { 8 } else { 5 }) {
+        let life = match toast.undo {
+            Some(Undo::Seek(_)) => 10,
+            Some(_) => 8,
+            None => 5,
+        };
+        if toast.at.elapsed() > Duration::from_secs(life) {
             self.toast = None;
             return;
         }
         let p = ui.painter().clone();
         let g = w::line(&p, &toast.msg, w::font(13.0), t.p.ink, 520.0);
-        let undo_w = if toast.undo.is_some() { 64.0 } else { 0.0 };
+        let label = match &toast.undo {
+            Some(Undo::Seek(to)) => format!("Back to {}", crate::library::clock(*to)),
+            Some(_) => "Undo".to_string(),
+            None => String::new(),
+        };
+        let lg = w::line(&p, &label, w::font_sb(13.0), t.p.accent_ink, 200.0);
+        let undo_w = if toast.undo.is_some() { lg.size().x + 24.0 } else { 0.0 };
         let r = Rect::from_center_size(anchor, g.size() + vec2(24.0 + undo_w, 16.0));
         w::fill(&p, r, &t, t.c.corner_sm, t.p.surface_raised);
         p.rect_stroke(r, t.c.corner_sm, egui::Stroke::new(1.0, t.p.line_strong), egui::StrokeKind::Inside);
@@ -925,7 +1067,7 @@ impl App {
             let ur = Rect::from_min_max(pos2(r.right() - undo_w, r.top()), r.max);
             let resp = ui.interact(ur, egui::Id::unique("toast-undo"), egui::Sense::click());
             w::hover_cursor(ui, &resp);
-            let g = w::line(&p, "Undo", w::font_sb(13.0), if resp.hovered() { t.p.ink } else { t.p.accent_ink }, 60.0);
+            let g = w::line(&p, &label, w::font_sb(13.0), if resp.hovered() { t.p.ink } else { t.p.accent_ink }, 200.0);
             w::put(&p, g, ur.left() + 8.0, ur.center().y);
             if resp.clicked()
                 && let Some(Toast { undo: Some(u), .. }) = self.toast.take()
@@ -979,7 +1121,11 @@ impl eframe::App for App {
         let deck = self.settings.deck;
 
         // Scene, tinted by the cover that's playing.
-        let tint = match self.current() {
+        let book_tint = self.book_index().map(|b| {
+            let bk = &self.lib.books[b];
+            self.art.tint(bk.key, &bk.title, &t)
+        });
+        let tint = if let Some(c) = book_tint { c } else { match self.current() {
             Some(c) => {
                 let a = self.lib.tracks[c].album_index;
                 match self.lib.albums.get(a) {
@@ -988,7 +1134,7 @@ impl eframe::App for App {
                 }
             }
             None => t.p.accent,
-        };
+        } };
         let spec = Spec { theme: t.index, w: win.width().round() as u32, h: win.height().round() as u32, scale: ctx.pixels_per_point(), tint, deck };
         self.scene.want(&ctx, spec);
         let painter = ui.painter().clone();
@@ -1036,6 +1182,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_book();
         self.save_session();
         self.save_settings();
     }
@@ -1044,6 +1191,118 @@ impl eframe::App for App {
 // ---------- self-test ----------
 
 impl App {
+    /// Plays the demo books through the real engine: a jump across files, 2× speed, a bookmark,
+    /// the sleep timer's fade, and a book running to its end. True when done.
+    fn book_checks(&mut self, st: &mut SelfTest) -> bool {
+        let find = |s: &App, prefix: &str| s.lib.books.iter().position(|b| b.title.starts_with(prefix));
+        let (Some(rain), Some(lan)) = (find(self, "A Short"), find(self, "Lanterns")) else { return true };
+        let (k, at, noted) = st.check.unwrap_or((0, Instant::now(), 0.0));
+        let waited = at.elapsed().as_secs_f64();
+        let now = Instant::now();
+        let target = self.lib.books[rain].files.get(5).map_or(0.0, |f| f.start) + 2.0;
+        match k {
+            0 => {
+                self.play_book(rain, Some(0.0), true);
+                st.check = Some((1, now, 0.0));
+            }
+            1 if waited > 1.0 => {
+                self.book_seek(rain, target, true);
+                let back = matches!(self.toast, Some(Toast { undo: Some(Undo::Seek(_)), .. }));
+                st.log += &format!("book check: far jump offers the way back: {back}\n");
+                st.check = Some((2, now, 0.0));
+            }
+            2 if waited > 1.0 => {
+                let pos = self.book_pos();
+                st.log += &format!("book check: jump across files: file {:?}, at {pos:.2} s (wanted {:.2} to {:.2})\n", self.status.track, target, target + 1.2);
+                self.set_book_speed(rain, 2.0);
+                st.check = Some((3, now, pos));
+            }
+            3 if waited > 3.0 => {
+                let moved = self.book_pos() - noted;
+                st.log += &format!("book check: 2x speed: {moved:.2} s of book in {waited:.2} s ({:.2}x)\n", moved / waited);
+                let before = self.bookmarks.len();
+                self.add_bookmark();
+                st.log += &format!("book check: B adds a bookmark: {}\n", self.bookmarks.len() == before + 1);
+                self.set_book_speed(rain, 1.0);
+                // A volume too low to hear, so the fade has something to fade.
+                self.settings.volume = 0.01;
+                self.sleep_in(3.0);
+                st.check = Some((4, now, 0.0));
+            }
+            4 if waited > 2.5 && noted == 0.0 => {
+                let faded = self.player.volume() < self.settings.volume;
+                st.check = Some((4, at, if faded { 1.0 } else { -1.0 }));
+            }
+            4 if waited > 4.0 => {
+                st.log += &format!(
+                    "book check: sleep timer fades ({}) and pauses: {:?}, volume back to {:.2}\n",
+                    noted > 0.0,
+                    self.status.state,
+                    self.player.volume()
+                );
+                self.settings.volume = 0.0;
+                self.player.set_volume(0.0);
+                let end = self.lib.books[lan].duration - 1.5;
+                self.play_book(lan, Some(end), true);
+                st.check = Some((5, now, 0.0));
+            }
+            5 if self.book_state(lan).finished || waited > 8.0 => {
+                st.log += &format!("book check: a book that ends is finished: {} after {waited:.1} s\n", self.book_state(lan).finished);
+                st.check = Some((6, now, 0.0));
+                return true;
+            }
+            6.. => return true,
+            _ => {}
+        }
+        false
+    }
+
+    /// Places, speeds and bookmarks for the demo books (in the self-test's own store), and a
+    /// check of each book's chapters.
+    fn selftest_books(&mut self) -> String {
+        let mut log = String::new();
+        let now = books::now_secs();
+        for b in 0..self.lib.books.len() {
+            let (title, files, chapters, dur) = {
+                let bk = &self.lib.books[b];
+                (bk.title.to_string(), bk.files.len(), bk.chapters.len(), bk.duration)
+            };
+            log += &format!("book: {title}: {files} files, {chapters} chapters, {}\n", crate::library::clock(dur));
+            let starts: Vec<f64> = self.lib.books[b].chapters.iter().map(|c| c.start).collect();
+            let ch = |k: usize| starts.get(k).copied().unwrap_or(0.0);
+            if title.starts_with("The Cart") {
+                let at = ch(6) + 9.0;
+                self.put_state(b, |s| {
+                    s.position = at;
+                    s.speed = 1.25;
+                    s.last = now;
+                });
+                let id = self.lib.books[b].id.clone();
+                for (time, note, ago) in [(ch(6) + 4.0, "The map is read aloud before the river takes it.", 86_400), (ch(3) + 2.0, "", 3 * 86_400), (ch(1) + 7.0, "Ink, tide and the second survey: come back to this.", 9 * 86_400)] {
+                    self.restore_bookmark(Bookmark { id: 0, book: id.clone(), time, note: note.into(), at: now - ago });
+                }
+            } else if title.starts_with("Salt") {
+                let at = ch(4) + 3.0;
+                self.put_state(b, |s| {
+                    s.position = at;
+                    s.last = now - 86_400;
+                });
+                let id = self.lib.books[b].id.clone();
+                self.restore_bookmark(Bookmark { id: 0, book: id, time: ch(2) + 5.0, note: "Night shift, the first message.".into(), at: now - 2 * 86_400 });
+            } else if title.starts_with("Lanterns") {
+                self.put_state(b, |s| {
+                    s.finished = true;
+                    s.last = now - 20 * 86_400;
+                });
+            }
+        }
+        // Bookmarks restored with id 0 were stored as new: read them back with their ids.
+        if let Some(s) = &self.store {
+            self.bookmarks = s.bookmarks().unwrap_or_default();
+        }
+        log
+    }
+
     /// `ONGAKU_SELFTEST=<dir>`: screenshots every theme on an album page, then every view and the
     /// Deck in three themes, with timings; `ONGAKU_SELFTEST_SOAK=<s>` adds a playing and a paused
     /// phase. The library store lives in `<dir>/data` so a run never touches yours.
@@ -1086,9 +1345,12 @@ impl App {
                 let h = self.lib.index.search(query);
                 st.log += &format!("search \"{query}\": {} songs in {:.2} ms\n", h.songs.len(), h.ms);
             }
+            st.log += &self.selftest_books();
         }
         // Steps: one shot per theme on the album page, then views, then the Deck.
-        let views: [(&str, View, bool, Option<usize>); 12] = [
+        let find = |s: &App, prefix: &str| s.lib.books.iter().position(|b| b.title.starts_with(prefix));
+        let salt = find(self, "Salt").unwrap_or(0);
+        let views: [(&str, View, bool, Option<usize>); 16] = [
             ("songs", View::Songs, false, None),
             ("albums", View::Albums, false, None),
             ("artists", View::Artists, false, None),
@@ -1101,6 +1363,10 @@ impl App {
             ("deck-synthwave", View::Songs, true, Some(7)),
             ("deck-netrunner", View::Songs, true, Some(6)),
             ("deck-studio", View::Songs, true, Some(0)),
+            ("shelf", View::Shelf, false, Some(0)),
+            ("book-liner", View::Book(salt), false, Some(1)),
+            ("bookmarks", View::Bookmarks, false, Some(6)),
+            ("deck-book", View::Shelf, true, Some(5)),
         ];
         let total = n + views.len();
         let shots_done = st.shots.load(std::sync::atomic::Ordering::Relaxed);
@@ -1117,6 +1383,13 @@ impl App {
                 let (name, v, deck, th) = views[st.step - n];
                 let want_search = if v == View::Search { "la" } else { "" };
                 if self.view != v || self.settings.deck != deck || th.is_some_and(|i| self.t.index != i) || self.search != want_search {
+                    // The book views: a book playing at 1.25×, with its chapters and bookmarks.
+                    if name == "shelf"
+                        && self.book.is_none()
+                        && let Some(b) = find(self, "The Cart")
+                    {
+                        self.play_book(b, None, true);
+                    }
                     self.view = v;
                     self.settings.deck = deck;
                     self.search = want_search.into();
@@ -1176,6 +1449,11 @@ impl App {
                 }
                 return;
             }
+        }
+        if st.step >= total && shots_done == st.asked && !st.finished && !self.book_checks(&mut st) {
+            self.selftest = Some(st);
+            ctx.request_repaint();
+            return;
         }
         if st.step >= total && shots_done == st.asked && !st.finished {
             st.finished = true;

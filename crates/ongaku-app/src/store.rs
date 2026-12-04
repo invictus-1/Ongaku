@@ -9,6 +9,34 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::library::Track;
 
+/// Where a book is: book seconds, its speed, and whether it was finished.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BookState {
+    pub position: f64,
+    pub speed: f32,
+    pub finished: bool,
+    /// When it was last played (Unix seconds); 0 for never.
+    pub last: i64,
+}
+
+impl Default for BookState {
+    fn default() -> Self {
+        Self { position: 0.0, speed: 1.0, finished: false, last: 0 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bookmark {
+    pub id: i64,
+    /// The book's id (see `library::Book::id`).
+    pub book: String,
+    /// Book seconds.
+    pub time: f64,
+    pub note: String,
+    /// When it was made (Unix seconds).
+    pub at: i64,
+}
+
 /// `%LOCALAPPDATA%\Ongaku`, or `ONGAKU_DATA` (the self-test points it at its own folder).
 pub fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("ONGAKU_DATA") {
@@ -58,7 +86,24 @@ CREATE TABLE IF NOT EXISTS liked (path TEXT PRIMARY KEY, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS plays (path TEXT PRIMARY KEY, count INTEGER NOT NULL, last INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS playlists (id INTEGER PRIMARY KEY, name TEXT NOT NULL, position INTEGER NOT NULL, items TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS books (id TEXT PRIMARY KEY, position REAL NOT NULL, speed REAL NOT NULL, finished INTEGER NOT NULL, last INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS bookmarks (id INTEGER PRIMARY KEY, book TEXT NOT NULL, time REAL NOT NULL, note TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS book_albums (key INTEGER PRIMARY KEY);
 ";
+
+/// Schema 2 added the narrator (composer tag) and embedded chapters to tracks. Stored files are
+/// marked unseen so the next scan reads their tags again.
+fn migrate(db: &Connection) -> Result<()> {
+    let v: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if v < 2 {
+        let cols: Vec<String> = db.prepare("PRAGMA table_info(tracks)")?.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<_>>()?;
+        if !cols.iter().any(|c| c == "composer") {
+            db.execute_batch("ALTER TABLE tracks ADD COLUMN composer TEXT NOT NULL DEFAULT ''; ALTER TABLE tracks ADD COLUMN chapters TEXT NOT NULL DEFAULT '';")?;
+        }
+        db.execute_batch("UPDATE tracks SET mtime = 0; PRAGMA user_version = 2;")?;
+    }
+    Ok(())
+}
 
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
@@ -81,6 +126,7 @@ impl Store {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.execute_batch(SCHEMA)?;
+        migrate(&db)?;
         Ok(Self { db })
     }
 
@@ -89,7 +135,7 @@ impl Store {
     /// Every track, as stored. Peaks are not loaded: they stay on disk until a track plays.
     pub fn tracks(&self) -> Result<Vec<Track>> {
         let mut st = self.db.prepare_cached(
-            "SELECT id, path, mtime, size, title, artist, album, album_artist, number, disc, year, duration, codec, bits, rate FROM tracks",
+            "SELECT id, path, mtime, size, title, artist, album, album_artist, number, disc, year, duration, codec, bits, rate, composer, chapters FROM tracks",
         )?;
         let rows = st.query_map([], |r| {
             let codec: String = r.get(12)?;
@@ -109,6 +155,8 @@ impl Store {
                 codec: crate::library::codec_name(&codec),
                 bits: r.get(13)?,
                 rate: r.get(14)?,
+                composer: r.get::<_, String>(15)?.into(),
+                chapters: crate::chapters::decode(&r.get::<_, String>(16)?),
                 ..Default::default()
             })
         })?;
@@ -127,10 +175,10 @@ impl Store {
         let tx = self.db.transaction()?;
         {
             let mut up = tx.prepare_cached(
-                "INSERT INTO tracks (path, mtime, size, title, artist, album, album_artist, number, disc, year, duration, codec, bits, rate, peaks)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL)
+                "INSERT INTO tracks (path, mtime, size, title, artist, album, album_artist, number, disc, year, duration, codec, bits, rate, composer, chapters, peaks)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, NULL)
                  ON CONFLICT(path) DO UPDATE SET mtime = ?2, size = ?3, title = ?4, artist = ?5, album = ?6, album_artist = ?7,
-                   number = ?8, disc = ?9, year = ?10, duration = ?11, codec = ?12, bits = ?13, rate = ?14, peaks = NULL",
+                   number = ?8, disc = ?9, year = ?10, duration = ?11, codec = ?12, bits = ?13, rate = ?14, composer = ?15, chapters = ?16, peaks = NULL",
             )?;
             for t in upsert {
                 up.execute(params![
@@ -147,7 +195,9 @@ impl Store {
                     t.duration,
                     t.codec,
                     t.bits,
-                    t.rate
+                    t.rate,
+                    &*t.composer,
+                    crate::chapters::encode(&t.chapters)
                 ])?;
             }
             let mut del = tx.prepare_cached("DELETE FROM tracks WHERE id = ?1")?;
@@ -173,6 +223,67 @@ impl Store {
         let mut st = self.db.prepare("SELECT path FROM tracks WHERE peaks IS NULL ORDER BY path")?;
         let rows = st.query_map([], |r| Ok(PathBuf::from(r.get::<_, String>(0)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // ---------- books ----------
+
+    pub fn book_states(&self) -> Result<std::collections::HashMap<String, BookState>> {
+        let mut st = self.db.prepare("SELECT id, position, speed, finished, last FROM books")?;
+        let rows = st.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, BookState { position: r.get(1)?, speed: r.get::<_, f64>(2)? as f32, finished: r.get::<_, i64>(3)? != 0, last: r.get(4)? }))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// One transaction, so a crash mid-write keeps the previous place, never half a record.
+    pub fn set_book_state(&self, id: &str, s: &BookState) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO books (id, position, speed, finished, last) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET position = ?2, speed = ?3, finished = ?4, last = ?5",
+            params![id, s.position, s.speed as f64, s.finished as i64, s.last],
+        )?;
+        Ok(())
+    }
+
+    pub fn bookmarks(&self) -> Result<Vec<Bookmark>> {
+        let mut st = self.db.prepare("SELECT id, book, time, note, at FROM bookmarks ORDER BY book, time")?;
+        let rows = st.query_map([], |r| Ok(Bookmark { id: r.get(0)?, book: r.get(1)?, time: r.get(2)?, note: r.get(3)?, at: r.get(4)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Saves a bookmark; id 0 means a new one. Returns its id.
+    pub fn save_bookmark(&self, b: &Bookmark) -> Result<i64> {
+        if b.id == 0 {
+            self.db.execute("INSERT INTO bookmarks (book, time, note, at) VALUES (?1, ?2, ?3, ?4)", params![b.book, b.time, b.note, b.at])?;
+            Ok(self.db.last_insert_rowid())
+        } else {
+            self.db.execute(
+                "INSERT OR REPLACE INTO bookmarks (id, book, time, note, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![b.id, b.book, b.time, b.note, b.at],
+            )?;
+            Ok(b.id)
+        }
+    }
+
+    pub fn delete_bookmark(&self, id: i64) -> Result<()> {
+        self.db.execute("DELETE FROM bookmarks WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Albums the listener moved into Audiobooks ("This is an audiobook").
+    pub fn book_albums(&self) -> Result<std::collections::HashSet<u64>> {
+        let mut st = self.db.prepare("SELECT key FROM book_albums")?;
+        let rows = st.query_map([], |r| Ok(r.get::<_, i64>(0)? as u64))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_book_album(&self, key: u64, book: bool) -> Result<()> {
+        if book {
+            self.db.execute("INSERT OR IGNORE INTO book_albums (key) VALUES (?1)", [key as i64])?;
+        } else {
+            self.db.execute("DELETE FROM book_albums WHERE key = ?1", [key as i64])?;
+        }
+        Ok(())
     }
 
     // ---------- likes and plays ----------
@@ -281,6 +392,39 @@ mod tests {
         assert!(s.playlists().unwrap().is_empty());
         s.apply(&[], &[id]).unwrap();
         assert!(s.tracks().unwrap().is_empty());
+        drop(s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn books_keep_their_place_chapters_and_bookmarks() {
+        let dir = std::env::temp_dir().join(format!("ongaku-books-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("t.db");
+        let mut s = Store::open_at(&file).unwrap();
+        let chapters = vec![crate::chapters::Chapter { start: 0.0, title: "The Coast Survey".into() }, crate::chapters::Chapter { start: 61.25, title: "Ink and Tide".into() }];
+        let t = Track { path: PathBuf::from(r"C:\b\d.m4b").into(), title: "D".into(), composer: "June Okafor".into(), chapters: chapters.clone(), duration: 120.0, codec: "AAC", ..Default::default() };
+        s.apply(&[t], &[]).unwrap();
+        let back = &s.tracks().unwrap()[0];
+        assert_eq!((&*back.composer, &back.chapters), ("June Okafor", &chapters));
+        let st = BookState { position: 4012.5, speed: 1.25, finished: false, last: 99 };
+        s.set_book_state("abc", &st).unwrap();
+        s.set_book_state("abc", &BookState { position: 4100.0, ..st.clone() }).unwrap();
+        assert_eq!(s.book_states().unwrap()["abc"].position, 4100.0);
+        let id = s.save_bookmark(&Bookmark { id: 0, book: "abc".into(), time: 14640.0, note: "The map".into(), at: 5 }).unwrap();
+        s.save_bookmark(&Bookmark { id, book: "abc".into(), time: 14640.0, note: "The map, aloud".into(), at: 5 }).unwrap();
+        let marks = s.bookmarks().unwrap();
+        assert_eq!((marks.len(), marks[0].note.as_str()), (1, "The map, aloud"));
+        s.delete_bookmark(id).unwrap();
+        assert!(s.bookmarks().unwrap().is_empty());
+        s.set_book_album(42, true).unwrap();
+        assert!(s.book_albums().unwrap().contains(&42));
+        s.set_book_album(42, false).unwrap();
+        assert!(s.book_albums().unwrap().is_empty());
+        drop(s);
+        // Opening again migrates nothing twice and keeps the place.
+        let s = Store::open_at(&file).unwrap();
+        assert_eq!(s.book_states().unwrap()["abc"].speed, 1.25);
         drop(s);
         let _ = std::fs::remove_dir_all(dir);
     }
