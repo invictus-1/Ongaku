@@ -736,6 +736,28 @@ pub fn paint_live(painter: &Painter, rect: Rect, t: &Theme, time: f64, playing: 
     }
 }
 
+thread_local! {
+    /// The moving layers as this frame paints them (time, moving, deck), so a glass panel can
+    /// show them faintly through its frost. None when they aren't drawn.
+    static THROUGH: std::cell::Cell<Option<(f64, bool, bool)>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn set_through(v: Option<(f64, bool, bool)>) {
+    THROUGH.with(|c| c.set(v));
+}
+
+/// The moving layers inside glass panel `r`, faint, as if seen through the frost. Rain, beams,
+/// steam and the grid pass; the tape's reels are an object, so they stay behind.
+pub fn paint_through(painter: &Painter, r: Rect, window: Rect, t: &Theme) {
+    let Some((time, moving, deck)) = THROUGH.with(|c| c.get()) else { return };
+    if t.scene == "cassette" {
+        return;
+    }
+    let mut p = painter.with_clip_rect(r.intersect(painter.clip_rect()));
+    p.multiply_opacity(0.35);
+    paint_live(&p, window, t, time, moving, deck);
+}
+
 /// True if the theme has anything that moves while music plays.
 pub fn has_live(t: &Theme) -> bool {
     matches!(t.scene, "synthwave" | "netrunner" | "club" | "cassette" | "kissa" | "hifi")

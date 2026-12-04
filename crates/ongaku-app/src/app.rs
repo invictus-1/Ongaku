@@ -174,6 +174,8 @@ pub struct App {
     qpos: Option<usize>,
     /// The track being heard and the furthest point reached in it, for play counts.
     heard: Option<(usize, f64)>,
+    /// Where the last page header put its subtitle, for the sort control beside it.
+    pub(crate) header_sub: egui::Rect,
     lists: Lists,
     status: Status,
     spectrum: Spectrum,
@@ -339,6 +341,7 @@ impl App {
             queue: Vec::new(),
             qpos: None,
             heard: None,
+            header_sub: egui::Rect::NOTHING,
             lists: Lists::default(),
             status: Status::default(),
             spectrum: Spectrum::new(32),
@@ -529,7 +532,7 @@ impl App {
         }
     }
 
-    fn save_settings(&self) {
+    pub(crate) fn save_settings(&self) {
         if !self.testing {
             self.settings.save();
         }
@@ -1280,10 +1283,16 @@ impl eframe::App for App {
         self.reload_themes(&ctx, false);
         self.match_windows(&ctx);
         let playing = self.status.state == State::Playing;
-        if playing {
+        let t = self.t;
+        let mode = self.settings.look.scene;
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let live = mode == crate::settings::SceneMode::Full && self.mini.is_none() && scene::has_live(&t);
+        // Settings is where the look is chosen, so its scene keeps moving with the music paused.
+        let ambient = live && !playing && !minimized && self.view == View::Settings;
+        let moving = playing || ambient;
+        if moving {
             self.time += dt as f64;
         }
-        let t = self.t;
         let win = ui.max_rect();
         let deck = self.settings.deck;
 
@@ -1303,8 +1312,9 @@ impl eframe::App for App {
             }
             None => t.p.accent,
         } };
-        let mode = self.settings.look.scene;
         let painter = ui.painter().clone();
+        let through = live && self.settings.look.glass != crate::settings::Glass::Solid;
+        scene::set_through(through.then_some((self.time, moving, deck)));
         let src = if mode == crate::settings::SceneMode::Plain {
             painter.rect_filled(win, 0.0, t.p.bg);
             GlassSource { tex: None, window: win }
@@ -1312,8 +1322,8 @@ impl eframe::App for App {
             let spec = Spec { theme: t, w: win.width().round() as u32, h: win.height().round() as u32, scale: ctx.pixels_per_point(), tint, deck: deck && self.mini.is_none() };
             self.scene.want(&ctx, spec);
             self.scene.paint(&painter, win, t.p.bg);
-            if mode == crate::settings::SceneMode::Full && self.mini.is_none() && scene::has_live(&t) {
-                scene::paint_live(&painter, win, &t, self.time, playing, deck);
+            if live {
+                scene::paint_live(&painter, win, &t, self.time, moving, deck);
             }
             GlassSource { tex: self.scene.glass_source(), window: win }
         };
@@ -1332,12 +1342,11 @@ impl eframe::App for App {
         // Repaint only while something moves: music playing (visualizer, scene, time), bars
         // settling after a pause, the scene cross-fading, or the library loading. Minimized,
         // nothing is drawn: one tick a second keeps the media overlay's track up to date.
-        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         if minimized {
             if playing || self.scanning.is_some() {
                 ctx.request_repaint_after(Duration::from_secs(1));
             }
-        } else if playing {
+        } else if moving {
             ctx.request_repaint_after(LIVE_FRAME);
         } else if self.spectrum.settling() || self.strip.settling() || self.scene.fading() || self.mini.as_ref().is_some_and(|m| m.moving()) {
             ctx.request_repaint_after(Duration::from_millis(16));

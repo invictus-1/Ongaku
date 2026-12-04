@@ -213,10 +213,18 @@ impl App {
         let t = self.t;
         match self.view {
             View::Songs => {
-                let rows = self.rows_for("songs", |a| (0..a.lib.tracks.len()).map(Row::Track).collect());
+                let (sort, reversed) = (self.settings.sort.songs, self.settings.sort.songs_reversed);
+                let rows = self.rows_for(&format!("songs:{sort:?}:{reversed}"), |a| a.song_order().into_iter().map(Row::Track).collect());
                 let total: f64 = self.lib.tracks.iter().map(|t| t.duration).sum();
                 let sub = format!("{} · {}", count(rows.len(), "song", "songs"), minutes(total));
                 let bottom = self.header(ui, inner, "Library", "Songs", &sub, true);
+                use crate::settings::SongSort;
+                let cur = SongSort::ALL.iter().position(|&s| s == sort).unwrap_or(0);
+                if let Some((i, rev)) = self.sort_chip(ui, "songs-sort", &SongSort::LABELS, &SongSort::WAYS, cur, reversed) {
+                    self.settings.sort.songs = SongSort::ALL[i];
+                    self.settings.sort.songs_reversed = rev;
+                    self.save_settings();
+                }
                 let panel = Rect::from_min_max(pos2(inner.left(), bottom + SPACE_5), inner.max);
                 self.track_panel(ui, panel, Some(src), "songs", rows, Source::Library, Columns::MODERN);
             }
@@ -229,8 +237,18 @@ impl App {
             }
             View::Album(_) | View::Albums => {
                 let bottom = self.header(ui, inner, "Library", "Albums", &count(self.lib.albums.len(), "album", "albums"), false);
+                use crate::settings::AlbumSort;
+                let (sort, reversed) = (self.settings.sort.albums, self.settings.sort.albums_reversed);
+                let cur = AlbumSort::ALL.iter().position(|&s| s == sort).unwrap_or(0);
+                if let Some((i, rev)) = self.sort_chip(ui, "albums-sort", &AlbumSort::LABELS, &AlbumSort::WAYS, cur, reversed) {
+                    self.settings.sort.albums = AlbumSort::ALL[i];
+                    self.settings.sort.albums_reversed = rev;
+                    self.save_settings();
+                }
+                let (sort, reversed) = (self.settings.sort.albums, self.settings.sort.albums_reversed);
+                let rows = self.rows_for(&format!("albums:{sort:?}:{reversed}"), |a| a.album_order().into_iter().map(Row::Album).collect());
+                let all: Vec<usize> = rows.iter().filter_map(|r| if let Row::Album(a) = r { Some(*a) } else { None }).collect();
                 let body = Rect::from_min_max(pos2(inner.left(), bottom + 24.0), inner.max);
-                let all: Vec<usize> = (0..self.lib.albums.len()).collect();
                 self.album_grid(ui, body, "albums", &all);
             }
             View::Artists => {
@@ -269,7 +287,7 @@ impl App {
         let p = ui.painter().clone();
         w::overline(&p, &t, over, r.left(), r.top() + 7.0);
         let tr = w::display(&p, &t, title, 30.0, r.left(), r.top() + 18.0, r.width() * 0.55, t.p.ink);
-        w::put(&p, w::line(&p, sub, w::font(12.0), t.p.ink_muted, r.width() * 0.55), r.left(), tr.bottom() + 12.0);
+        self.header_sub = w::put(&p, w::line(&p, sub, w::font(12.0), t.p.ink_muted, r.width() * 0.55), r.left(), tr.bottom() + 12.0);
         let bottom = r.top() + 84.0;
         if viz {
             let vr = Rect::from_min_max(pos2((r.right() - 360.0).max(tr.right() + 24.0), r.top() + 4.0), pos2(r.right(), bottom - 4.0));
@@ -278,6 +296,95 @@ impl App {
             }
         }
         bottom
+    }
+
+    /// Beside the last header's subtitle: "Sort: Date added, newest first", which opens a menu of
+    /// `labels`. Picking the sort already in use turns it around. Returns a new choice.
+    pub(crate) fn sort_chip(&mut self, ui: &mut Ui, id: &str, labels: &[&str], ways: &[(&str, &str)], cur: usize, reversed: bool) -> Option<(usize, bool)> {
+        let t = self.t;
+        let p = ui.painter().clone();
+        let sub = self.header_sub;
+        let way = if reversed { ways[cur].1 } else { ways[cur].0 };
+        let g = w::line(&p, &format!("Sort: {}, {way}", labels[cur]), w::font(12.0), t.p.ink_muted, 360.0);
+        let r = Rect::from_min_size(pos2(sub.right() + 14.0, sub.center().y - 11.0), vec2(g.size().x + 20.0, 22.0));
+        let resp = ui.interact(r, ui.scope_id().with(id), Sense::click());
+        w::hover_cursor(ui, &resp);
+        let hot = resp.hovered() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+        w::fill(&p, r, &t, t.c.corner_sm, if hot { t.p.surface_raised } else { t.p.surface_sunken });
+        p.rect_stroke(r, t.c.corner_sm, egui::Stroke::new(1.0, if hot { t.p.line_strong } else { t.p.line }), egui::StrokeKind::Inside);
+        let color = if hot { t.p.ink } else { t.p.ink_muted };
+        p.galley(pos2(r.left() + 10.0, r.center().y - g.size().y / 2.0), g, color);
+        let mut pick = None;
+        egui::Popup::menu(&resp).show(|ui| {
+            ui.set_min_width(190.0);
+            for (i, label) in labels.iter().enumerate() {
+                if ui.selectable_label(i == cur, *label).clicked() {
+                    pick = Some((i, if i == cur { !reversed } else { false }));
+                }
+            }
+            ui.separator();
+            let other = if reversed { ways[cur].0 } else { ways[cur].1 };
+            if ui.button(format!("Reverse: {other}")).clicked() {
+                pick = Some((cur, !reversed));
+            }
+        });
+        pick
+    }
+
+    /// Every song in the order Settings › sort asks for. Ties keep the library's own order:
+    /// artist, then album, then track number.
+    pub(crate) fn song_order(&self) -> Vec<usize> {
+        use crate::settings::SongSort as S;
+        use std::cmp::Reverse;
+        let lib = &self.lib;
+        let tr = &lib.tracks;
+        let mut rank = vec![usize::MAX; tr.len()];
+        let mut n = 0;
+        for a in &lib.albums {
+            for &i in &a.tracks {
+                if let Some(r) = rank.get_mut(i) {
+                    *r = n;
+                    n += 1;
+                }
+            }
+        }
+        let mut v: Vec<usize> = (0..tr.len()).collect();
+        v.sort_by_key(|&i| (rank[i], i));
+        match self.settings.sort.songs {
+            S::Artist => {}
+            S::Title => v.sort_by_cached_key(|&i| crate::library::sort_name(&tr[i].title)),
+            S::Album => v.sort_by_cached_key(|&i| lib.albums.get(tr[i].album_index).map_or_else(String::new, |a| crate::library::sort_name(&a.title))),
+            S::Added => v.sort_by_key(|&i| Reverse(tr[i].added)),
+            S::Modified => v.sort_by_key(|&i| Reverse(tr[i].mtime)),
+            S::Plays => v.sort_by_key(|&i| Reverse(tr[i].plays)),
+            S::Length => v.sort_by_key(|&i| Reverse((tr[i].duration * 1000.0) as i64)),
+            S::Year => v.sort_by_key(|&i| Reverse(tr[i].year.unwrap_or(0))),
+        }
+        if self.settings.sort.songs_reversed {
+            v.reverse();
+        }
+        v
+    }
+
+    /// Every album in the order Settings › sort asks for; ties keep artist order.
+    pub(crate) fn album_order(&self) -> Vec<usize> {
+        use crate::settings::AlbumSort as A;
+        use std::cmp::Reverse;
+        let lib = &self.lib;
+        let mut v: Vec<usize> = (0..lib.albums.len()).collect();
+        let tracks = |a: usize| lib.albums[a].tracks.iter().filter_map(|&i| lib.tracks.get(i));
+        match self.settings.sort.albums {
+            A::Artist => {}
+            A::Title => v.sort_by_cached_key(|&a| crate::library::sort_name(&lib.albums[a].title)),
+            A::Year => v.sort_by_key(|&a| Reverse(lib.albums[a].year.unwrap_or(0))),
+            A::Added => v.sort_by_cached_key(|&a| Reverse(tracks(a).map(|t| t.added).max().unwrap_or(0))),
+            A::Plays => v.sort_by_cached_key(|&a| Reverse(tracks(a).map(|t| t.plays as u64).sum::<u64>())),
+            A::Length => v.sort_by_key(|&a| Reverse((lib.albums[a].duration * 1000.0) as i64)),
+        }
+        if self.settings.sort.albums_reversed {
+            v.reverse();
+        }
+        v
     }
 
     fn empty_state(&mut self, ui: &mut Ui, inner: Rect, src: GlassSource) {
@@ -992,8 +1099,43 @@ impl App {
         if let Some(nv) = nv {
             self.set_volume(nv);
         }
+        // The wheel over the slider: 2% a notch.
+        if resp.hovered() {
+            let dy: f32 = ui.input(|i| {
+                i.raw
+                    .events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::MouseWheel { unit, delta, .. } => Some(match unit {
+                            egui::MouseWheelUnit::Point => delta.y / 50.0,
+                            _ => delta.y,
+                        }),
+                        _ => None,
+                    })
+                    .sum()
+            });
+            if dy != 0.0 {
+                let notches = dy.abs().max(1.0).round() * dy.signum();
+                self.set_volume(((self.settings.volume * 50.0).round() + notches) / 50.0);
+                self.save_settings();
+            }
+        }
         if resp.drag_stopped() || resp.clicked() {
             self.save_settings();
+        }
+        // The level above the knob while the slider is in use.
+        if resp.hovered() || resp.dragged() {
+            let v = self.settings.volume;
+            let track = Rect::from_center_size(sr.center(), vec2(sr.width(), 4.0));
+            let x = track.left() + track.width() * v;
+            let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.make_persistent_id("volume-level")));
+            let galley = p.layout_no_wrap(format!("{:.0}%", v * 100.0), w::mono(12.0), t.p.ink);
+            let size = galley.size() + vec2(14.0, 8.0);
+            let bx = (x - size.x / 2.0).clamp(sr.left() - 8.0, ui.ctx().content_rect().right() - size.x - 4.0);
+            let r = Rect::from_min_size(pos2(bx, track.top() - 14.0 - size.y), size);
+            w::fill(&p, r, &t, t.c.corner_sm, t.p.surface_raised);
+            p.rect_stroke(r, t.c.corner_sm, egui::Stroke::new(1.0, t.p.line_strong), egui::StrokeKind::Inside);
+            p.galley(r.center() - galley.size() / 2.0, galley, t.p.ink);
         }
     }
 

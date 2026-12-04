@@ -25,6 +25,8 @@ pub struct Settings {
     pub books: BookPrefs,
     pub keys: Keys,
     pub startup: Startup,
+    /// How Songs and Albums are ordered.
+    pub sort: Sorting,
     #[serde(rename = "music_folders")]
     pub roots: Vec<PathBuf>,
     /// Folders whose contents are audiobooks.
@@ -46,6 +48,7 @@ impl Default for Settings {
             books: BookPrefs::default(),
             keys: Keys::default(),
             startup: Startup::default(),
+            sort: Sorting::default(),
             roots: Vec::new(),
             book_roots: Vec::new(),
         }
@@ -198,6 +201,72 @@ impl Default for Startup {
     fn default() -> Self {
         Self { view: "last".into(), resume: true }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SongSort {
+    /// By artist, then album, then track number: the library's own order.
+    #[default]
+    Artist,
+    Title,
+    Album,
+    Added,
+    Modified,
+    Plays,
+    Length,
+    Year,
+}
+
+impl SongSort {
+    pub const ALL: [SongSort; 8] = [SongSort::Artist, SongSort::Title, SongSort::Album, SongSort::Added, SongSort::Modified, SongSort::Plays, SongSort::Length, SongSort::Year];
+    pub const LABELS: [&str; 8] = ["Artist", "Title", "Album", "Date added", "Date modified", "Plays", "Length", "Year"];
+    /// The order each sort means first, and reversed.
+    pub const WAYS: [(&str, &str); 8] = [
+        ("A to Z", "Z to A"),
+        ("A to Z", "Z to A"),
+        ("A to Z", "Z to A"),
+        ("newest first", "oldest first"),
+        ("newest first", "oldest first"),
+        ("most played first", "least played first"),
+        ("longest first", "shortest first"),
+        ("newest first", "oldest first"),
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AlbumSort {
+    #[default]
+    Artist,
+    Title,
+    Year,
+    Added,
+    Plays,
+    Length,
+}
+
+impl AlbumSort {
+    pub const ALL: [AlbumSort; 6] = [AlbumSort::Artist, AlbumSort::Title, AlbumSort::Year, AlbumSort::Added, AlbumSort::Plays, AlbumSort::Length];
+    pub const LABELS: [&str; 6] = ["Artist", "Title", "Year", "Date added", "Plays", "Length"];
+    pub const WAYS: [(&str, &str); 6] = [
+        ("A to Z", "Z to A"),
+        ("A to Z", "Z to A"),
+        ("newest first", "oldest first"),
+        ("newest first", "oldest first"),
+        ("most played first", "least played first"),
+        ("longest first", "shortest first"),
+    ];
+}
+
+/// A sort, and whether it runs the other way from its usual one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Sorting {
+    pub songs: SongSort,
+    pub songs_reversed: bool,
+    pub albums: AlbumSort,
+    pub albums_reversed: bool,
 }
 
 /// `%APPDATA%\Ongaku`.

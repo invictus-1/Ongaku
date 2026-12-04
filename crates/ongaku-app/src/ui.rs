@@ -71,6 +71,9 @@ pub fn glass(painter: &Painter, src: GlassSource, r: Rect, t: &Theme, radius: f3
         painter.add(Shape::mesh(fan(&pts, Color32::WHITE, Some((tex, src.window, size)))));
     }
     painter.add(Shape::mesh(fan(&pts, t.glass_fill(), None)));
+    if src.tex.is_some() {
+        crate::scene::paint_through(painter, r, src.window, t);
+    }
     if edge {
         let mut closed = pts.clone();
         closed.push(pts[0]);

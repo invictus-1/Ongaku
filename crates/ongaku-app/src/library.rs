@@ -21,6 +21,8 @@ pub struct Track {
     pub id: i64,
     pub path: PathBuf,
     pub mtime: i64,
+    /// When the file came to this computer (its creation time), seconds since 1970.
+    pub added: i64,
     pub size: u64,
     pub title: Text,
     pub artist: Text,

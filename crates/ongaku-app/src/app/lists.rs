@@ -153,12 +153,32 @@ impl App {
         }
         let head = Rect::from_min_size(inner.min, vec2(inner.width(), 32.0));
         let labels = ["#", "Title", "Artist", "Album", "Format", "Time", ""];
+        // In Songs, a heading sorts by its column; a second click turns the order around.
+        use crate::settings::SongSort;
+        let sorts = [None, Some(SongSort::Title), Some(SongSort::Artist), Some(SongSort::Album), None, Some(SongSort::Length), None];
         for (i, label) in labels.iter().enumerate() {
             let (x, wd) = xs[i];
             if wd <= 0.0 || label.is_empty() {
                 continue;
             }
-            let g = w::spaced(&p, &label.to_uppercase(), w::font_sb(11.0), t.p.ink_faint, 0.88, wd);
+            let mut color = t.p.ink_faint;
+            if id == "songs"
+                && let Some(s) = sorts[i]
+            {
+                let cell = Rect::from_min_size(pos2(x - 4.0, head.top()), vec2(wd + 8.0, head.height()));
+                let resp = ui.interact(cell, ui.scope_id().with(("sort-head", i)), Sense::click());
+                w::hover_cursor(ui, &resp);
+                let on = self.settings.sort.songs == s;
+                if on || resp.hovered() {
+                    color = if on { t.p.ink } else { t.p.ink_muted };
+                }
+                if resp.clicked() {
+                    self.settings.sort.songs_reversed = on && !self.settings.sort.songs_reversed;
+                    self.settings.sort.songs = s;
+                    self.save_settings();
+                }
+            }
+            let g = w::spaced(&p, &label.to_uppercase(), w::font_sb(11.0), color, 0.88, wd);
             if i == 5 {
                 w::put_right(&p, g, x + wd, head.center().y);
             } else if i == 0 {

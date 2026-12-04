@@ -102,7 +102,36 @@ fn migrate(db: &Connection) -> Result<()> {
         }
         db.execute_batch("UPDATE tracks SET mtime = 0; PRAGMA user_version = 2;")?;
     }
+    // Schema 3: when each song was added. Songs already stored take their file's creation time,
+    // which is when it came to this computer.
+    if v < 3 {
+        let cols: Vec<String> = db.prepare("PRAGMA table_info(tracks)")?.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<_>>()?;
+        if !cols.iter().any(|c| c == "added") {
+            db.execute_batch("ALTER TABLE tracks ADD COLUMN added INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        let rows: Vec<(i64, String, i64)> = db.prepare("SELECT id, path, mtime FROM tracks WHERE added = 0")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+        let tx = db.unchecked_transaction()?;
+        {
+            let mut up = tx.prepare("UPDATE tracks SET added = ?2 WHERE id = ?1")?;
+            for (id, path, mtime) in rows {
+                up.execute(params![id, added_at(Path::new(&path), mtime)])?;
+            }
+        }
+        tx.execute_batch("PRAGMA user_version = 3;")?;
+        tx.commit()?;
+    }
     Ok(())
+}
+
+/// When a file came to this computer: its creation time, never later than now. A file that
+/// can't be read gives its modified time.
+fn added_at(path: &Path, mtime: i64) -> i64 {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|m| m.created().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(mtime, |d| d.as_secs() as i64)
+        .min(now())
 }
 
 fn now() -> i64 {
@@ -135,7 +164,7 @@ impl Store {
     /// Every track, as stored. Peaks are not loaded: they stay on disk until a track plays.
     pub fn tracks(&self) -> Result<Vec<Track>> {
         let mut st = self.db.prepare_cached(
-            "SELECT id, path, mtime, size, title, artist, album, album_artist, number, disc, year, duration, codec, bits, rate, composer, chapters FROM tracks",
+            "SELECT id, path, mtime, size, title, artist, album, album_artist, number, disc, year, duration, codec, bits, rate, composer, chapters, added FROM tracks",
         )?;
         let rows = st.query_map([], |r| {
             let codec: String = r.get(12)?;
@@ -157,6 +186,7 @@ impl Store {
                 rate: r.get(14)?,
                 composer: r.get::<_, String>(15)?.into(),
                 chapters: crate::chapters::decode(&r.get::<_, String>(16)?),
+                added: r.get(17)?,
                 ..Default::default()
             })
         })?;
@@ -175,8 +205,8 @@ impl Store {
         let tx = self.db.transaction()?;
         {
             let mut up = tx.prepare_cached(
-                "INSERT INTO tracks (path, mtime, size, title, artist, album, album_artist, number, disc, year, duration, codec, bits, rate, composer, chapters, peaks)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, NULL)
+                "INSERT INTO tracks (path, mtime, size, title, artist, album, album_artist, number, disc, year, duration, codec, bits, rate, composer, chapters, added, peaks)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, NULL)
                  ON CONFLICT(path) DO UPDATE SET mtime = ?2, size = ?3, title = ?4, artist = ?5, album = ?6, album_artist = ?7,
                    number = ?8, disc = ?9, year = ?10, duration = ?11, codec = ?12, bits = ?13, rate = ?14, composer = ?15, chapters = ?16, peaks = NULL",
             )?;
@@ -197,7 +227,8 @@ impl Store {
                     t.bits,
                     t.rate,
                     &*t.composer,
-                    crate::chapters::encode(&t.chapters)
+                    crate::chapters::encode(&t.chapters),
+                    added_at(&t.path, t.mtime)
                 ])?;
             }
             let mut del = tx.prepare_cached("DELETE FROM tracks WHERE id = ?1")?;
