@@ -51,7 +51,7 @@ pub const CHARACTERS: [Character; THEME_COUNT] = [
     // studio
     Character { corner: RADIUS_MD, corner_sm: RADIUS_SM, display: "display", track: -0.02, upper: false, chamfer: 0.0, glow: None, viz: Viz::Bars, glass: 0.86, blur: 24.0, kanji: '音', mark_opacity: 0.035 },
     // liner
-    Character { corner: RADIUS_SM, corner_sm: RADIUS_XS, display: "display-heavy", track: -0.01, upper: false, chamfer: 0.0, glow: None, viz: Viz::Line, glass: 0.90, blur: 16.0, kanji: '紙', mark_opacity: 0.05 },
+    Character { corner: RADIUS_SM, corner_sm: RADIUS_XS, display: "display-condensed", track: -0.01, upper: false, chamfer: 0.0, glow: None, viz: Viz::Line, glass: 0.90, blur: 16.0, kanji: '紙', mark_opacity: 0.05 },
     // hifi
     Character { corner: RADIUS_XS, corner_sm: 2.0, display: "dot", track: 0.02, upper: false, chamfer: 0.0, glow: None, viz: Viz::Segments, glass: 0.86, blur: 20.0, kanji: '光', mark_opacity: 0.04 },
     // cassette
@@ -189,57 +189,58 @@ pub fn rgb(h: u32) -> Color32 {
 /// Windows system fonts stand in for the design's faces until the OFL fonts are bundled
 /// (Geist → Segoe UI, Bricolage → Segoe UI Bold/Black, Newsreader → Georgia, Geist Mono and
 /// DotGothic16 → Cascadia Mono, Rajdhani and Audiowide → Bahnschrift).
+/// The design's faces, bundled (SIL Open Font License; see assets/fonts). Variable fonts are
+/// loaded once and set to each weight and width the design uses through egui's axis tweaks.
+mod faces {
+    pub static GEIST: &[u8] = include_bytes!("../assets/fonts/Geist[wght].ttf");
+    pub static GEIST_MONO: &[u8] = include_bytes!("../assets/fonts/GeistMono[wght].ttf");
+    pub static BRICOLAGE: &[u8] = include_bytes!("../assets/fonts/BricolageGrotesque[opsz,wdth,wght].ttf");
+    pub static NEWSREADER: &[u8] = include_bytes!("../assets/fonts/Newsreader[opsz,wght].ttf");
+    pub static NEWSREADER_ITALIC: &[u8] = include_bytes!("../assets/fonts/Newsreader-Italic[opsz,wght].ttf");
+    pub static DOTGOTHIC: &[u8] = include_bytes!("../assets/fonts/DotGothic16-Regular.ttf");
+    pub static RAJDHANI_BOLD: &[u8] = include_bytes!("../assets/fonts/Rajdhani-Bold.ttf");
+    pub static AUDIOWIDE: &[u8] = include_bytes!("../assets/fonts/Audiowide-Regular.ttf");
+}
+
+/// (family key, file, axes). Weights and widths are the ones bundle.css asks for; optical size
+/// follows the size the face is set at (display 30–44 px, serif 15–28 px).
+const FACES: [(&str, &[u8], &[(&[u8; 4], f32)]); 13] = [
+    ("sans", faces::GEIST, &[(b"wght", 400.0)]),
+    ("sans-medium", faces::GEIST, &[(b"wght", 500.0)]),
+    ("sans-semibold", faces::GEIST, &[(b"wght", 600.0)]),
+    ("sans-bold", faces::GEIST, &[(b"wght", 700.0)]),
+    ("mono", faces::GEIST_MONO, &[(b"wght", 500.0)]),
+    ("display", faces::BRICOLAGE, &[(b"wght", 700.0), (b"wdth", 100.0), (b"opsz", 36.0)]),
+    ("display-heavy", faces::BRICOLAGE, &[(b"wght", 800.0), (b"wdth", 100.0), (b"opsz", 36.0)]),
+    ("display-condensed", faces::BRICOLAGE, &[(b"wght", 800.0), (b"wdth", 75.0), (b"opsz", 36.0)]),
+    ("serif", faces::NEWSREADER, &[(b"wght", 400.0), (b"opsz", 16.0)]),
+    ("serif-italic", faces::NEWSREADER_ITALIC, &[(b"wght", 500.0), (b"opsz", 30.0)]),
+    ("dot", faces::DOTGOTHIC, &[]),
+    ("tech", faces::RAJDHANI_BOLD, &[]),
+    ("retro", faces::AUDIOWIDE, &[]),
+];
+
 pub fn install_fonts(ctx: &egui::Context) {
-    let dir = std::path::PathBuf::from(std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into())).join("Fonts");
     let mut defs = FontDefinitions::empty();
-    let mut load = |key: &str, file: &str, index: u32| -> bool {
-        match std::fs::read(dir.join(file)) {
-            Ok(bytes) => {
-                let mut fd = FontData::from_owned(bytes);
-                fd.index = index;
-                defs.font_data.insert(key.to_string(), fd.into());
-                true
-            }
-            Err(_) => false,
-        }
-    };
-    let faces = [
-        ("sans", "segoeui.ttf"),
-        ("sans-semibold", "seguisb.ttf"),
-        ("sans-bold", "segoeuib.ttf"),
-        ("display", "segoeuib.ttf"),
-        ("display-heavy", "seguibl.ttf"),
-        ("serif-italic", "georgiai.ttf"),
-        ("mono", "CascadiaMono.ttf"),
-        ("dot", "CascadiaMono.ttf"),
-        ("tech", "bahnschrift.ttf"),
-        ("retro", "bahnschrift.ttf"),
-    ];
-    let mut have = Vec::new();
-    for (key, file) in faces {
-        if load(key, file, 0) {
-            have.push(key);
-        }
+    for (key, bytes, axes) in FACES {
+        let mut fd = FontData::from_static(bytes);
+        fd.tweak.coords = egui::epaint::text::VariationCoords::new(axes.iter().copied());
+        defs.font_data.insert(key.to_string(), fd.into());
     }
-    // Japanese titles, kanji marks and symbols in every family.
-    let fallbacks: Vec<String> = [("cjk", "YuGothM.ttc", 0), ("symbols", "seguisym.ttf", 0)]
+    // Japanese titles, kanji marks and symbols come from Windows in every family.
+    let dir = std::path::PathBuf::from(std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into())).join("Fonts");
+    let fallbacks: Vec<String> = [("cjk", "YuGothM.ttc"), ("symbols", "seguisym.ttf")]
         .into_iter()
-        .filter(|(k, f, i)| load(k, f, *i))
-        .map(|(k, _, _)| k.to_string())
+        .filter_map(|(k, f)| {
+            let bytes = std::fs::read(dir.join(f)).ok()?;
+            defs.font_data.insert(k.to_string(), FontData::from_owned(bytes).into());
+            Some(k.to_string())
+        })
         .collect();
-    let chain = |first: &str| -> Vec<String> {
-        let mut v = Vec::new();
-        if have.contains(&first) {
-            v.push(first.to_string());
-        } else if have.contains(&"sans") {
-            v.push("sans".into());
-        }
-        v.extend(fallbacks.iter().cloned());
-        v
-    };
+    let chain = |first: &str| -> Vec<String> { std::iter::once(first.to_string()).chain(fallbacks.iter().cloned()).collect() };
     defs.families.insert(FontFamily::Proportional, chain("sans"));
     defs.families.insert(FontFamily::Monospace, chain("mono"));
-    for (key, _) in faces {
+    for (key, _, _) in FACES {
         defs.families.insert(FontFamily::Name(key.into()), chain(key));
     }
     ctx.set_fonts(defs);

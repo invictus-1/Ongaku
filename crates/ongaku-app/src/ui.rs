@@ -132,11 +132,20 @@ pub fn overline(painter: &Painter, t: &Theme, text: &str, x: f32, cy: f32) -> Re
 }
 
 /// Display type in the theme's face, with its tracking, case and glow.
+/// Bricolage Grotesque's ascent and ascent + descent, in em: the reference for display text.
+const DISPLAY_ASCENT: f32 = 0.93;
+const DISPLAY_HEIGHT: f32 = 1.2;
+
 pub fn display(painter: &Painter, t: &Theme, text: &str, size: f32, x: f32, top: f32, max_w: f32, color: Color32) -> Rect {
     let font = FontId::new(size, t.display_family());
     let s = t.display_text(text);
     let g = spaced(painter, &s, font.clone(), color, t.c.track * size, max_w);
-    let r = Rect::from_min_size(pos2(x, top), g.size());
+    // Faces disagree on their ascent (DotGothic16 reports a tall one, Newsreader a short one), so
+    // every theme's baseline goes where Bricolage puts it and the box is Bricolage's height:
+    // layouts stay the same whichever face is set.
+    let baseline = g.rows.first().and_then(|r| r.glyphs.first().map(|gl| r.pos.y + gl.pos.y)).unwrap_or(DISPLAY_ASCENT * size);
+    let r = Rect::from_min_size(pos2(x, top + DISPLAY_ASCENT * size - baseline), g.size());
+    let boxed = Rect::from_min_size(pos2(x, top), vec2(g.size().x, DISPLAY_HEIGHT * size));
     if let Some(glow) = t.c.glow {
         let halo = spaced(painter, &s, font, glow, t.c.track * size, max_w);
         for (dx, dy, a) in [(0.0, 0.0, 0.5), (-1.5, 0.0, 0.35), (1.5, 0.0, 0.35), (0.0, -1.5, 0.35), (0.0, 1.5, 0.35), (-3.0, 0.0, 0.15), (3.0, 0.0, 0.15)] {
@@ -144,7 +153,7 @@ pub fn display(painter: &Painter, t: &Theme, text: &str, size: f32, x: f32, top:
         }
     }
     painter.galley(r.min, g, Color32::PLACEHOLDER);
-    r
+    boxed
 }
 
 // ---------- controls ----------
