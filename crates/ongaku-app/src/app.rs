@@ -3,6 +3,8 @@
 mod books;
 mod deck;
 mod lists;
+mod mini;
+mod prefs;
 mod views;
 
 use std::collections::HashSet;
@@ -45,6 +47,7 @@ pub(crate) enum View {
     /// The Audiobooks page showing this book.
     Book(usize),
     Bookmarks,
+    Settings,
 }
 
 impl View {
@@ -60,6 +63,7 @@ impl View {
             View::Queue => "queue".into(),
             View::Shelf | View::Book(_) => "shelf".into(),
             View::Bookmarks => "bookmarks".into(),
+            View::Settings => "settings".into(),
             View::Search | View::Themes => "songs".into(),
         }
     }
@@ -74,6 +78,7 @@ impl View {
             "queue" => View::Queue,
             "shelf" => View::Shelf,
             "bookmarks" => View::Bookmarks,
+            "settings" => View::Settings,
             _ => s.strip_prefix("playlist:").and_then(|i| i.parse().ok()).map_or(View::Songs, View::Playlist),
         }
     }
@@ -134,7 +139,21 @@ struct Perf {
 }
 
 pub struct App {
+    /// The theme as drawn: `base` with the listener's look (visualizer, glow, glass, accent).
     t: Theme,
+    /// The theme chosen, built in or custom.
+    base: Theme,
+    /// The built-in themes, then the custom ones.
+    themes: Vec<Theme>,
+    customs: Vec<theme::Custom>,
+    /// Theme files that didn't load, and why.
+    theme_errors: Vec<String>,
+    /// When the themes folder was last looked at, and what it held then.
+    themes_seen: (Instant, Vec<(PathBuf, Option<std::time::SystemTime>)>),
+    prefs: prefs::Prefs,
+    global_keys: Option<crate::keys::Global>,
+    /// The mini player: where the full window was.
+    mini: Option<mini::Mini>,
     settings: Settings,
     scene: Scene,
     icons: Icons,
@@ -242,12 +261,23 @@ impl App {
         if let Some(id) = std::env::var("ONGAKU_THEME").ok().filter(|_| selftest.is_none()) {
             settings.theme = id;
         }
-        let t = Theme::by_id(&settings.theme).unwrap_or_else(|| Theme::get(0));
+        // Custom themes (never in a self-test, which must look the same everywhere).
+        let (customs, theme_errors) = match theme::themes_dir().filter(|_| selftest.is_none()) {
+            Some(d) => theme::load_custom(&d),
+            None => (Vec::new(), Vec::new()),
+        };
+        let themes: Vec<Theme> = Theme::all().chain(customs.iter().map(|c| c.theme)).collect();
+        let base = themes.iter().find(|t| t.id == settings.theme).copied().unwrap_or_else(|| Theme::get(0));
+        let t = base.with_look(&settings.look);
         theme::apply_visuals(&ctx, &t);
+        ctx.set_zoom_factor(settings.look.size as f32 / 100.0);
+        lists::set_compact(settings.look.compact);
 
         let player = Player::new().expect("audio engine");
-        player.set_output(OutputConfig { device: None, exclusive: settings.exclusive });
+        player.set_output(OutputConfig { device: settings.playback.device.clone(), exclusive: settings.playback.exclusive });
         player.set_volume(if selftest.is_some() { 0.0 } else { settings.volume });
+        player.set_dsp(settings.dsp());
+        let global_keys = if settings.keys.global_on && selftest.is_none() { crate::keys::Global::start(ctx.clone()) } else { None };
 
         let (mtx, media_rx) = crossbeam_channel::unbounded();
         let mctx = ctx.clone();
@@ -272,7 +302,10 @@ impl App {
             Some(s) => (s.book_states().unwrap_or_default(), s.bookmarks().unwrap_or_default()),
             None => Default::default(),
         };
-        let view = store.as_ref().and_then(|s| s.get("view")).map_or(View::Songs, |v| View::parse(&v));
+        let view = match settings.startup.view.as_str() {
+            "last" => store.as_ref().and_then(|s| s.get("view")).map_or(View::Songs, |v| View::parse(&v)),
+            v => View::parse(v),
+        };
         let tab = match store.as_ref().and_then(|s| s.get("tab")).as_deref() {
             Some("songs") => Tab::Songs,
             Some("liked") => Tab::Liked,
@@ -280,8 +313,16 @@ impl App {
             None => Tab::Queue,
         };
 
-        Self {
+        let mut app = Self {
             t,
+            base,
+            themes,
+            customs,
+            theme_errors,
+            themes_seen: (Instant::now(), Vec::new()),
+            prefs: prefs::Prefs::default(),
+            global_keys,
+            mini: None,
             scene: Scene::new(ctx.clone()),
             icons: Icons::default(),
             art: ArtCache::new(&ctx),
@@ -345,14 +386,147 @@ impl App {
             book_drag: None,
             chapters_shown: None,
             settings,
-        }
+        };
+        app.themes_seen.1 = app.theme_files();
+        app.update_global_keys(&ctx);
+        app
     }
 
     fn set_theme(&mut self, ctx: &egui::Context, index: usize) {
-        self.t = Theme::get(index);
-        theme::apply_visuals(ctx, &self.t);
-        self.settings.theme = self.t.id.to_string();
+        self.base = self.themes.get(index).copied().unwrap_or_else(|| Theme::get(index));
+        self.settings.theme = self.base.id.to_string();
+        self.restyle(ctx);
         self.save_settings();
+    }
+
+    /// Draws the chosen theme with the listener's look, at their size and density.
+    pub(crate) fn restyle(&mut self, ctx: &egui::Context) {
+        self.t = self.base.with_look(&self.settings.look);
+        theme::apply_visuals(ctx, &self.t);
+        let zoom = self.settings.look.size as f32 / 100.0;
+        if (ctx.zoom_factor() - zoom).abs() > 0.001 {
+            ctx.set_zoom_factor(zoom);
+        }
+        lists::set_compact(self.settings.look.compact);
+        self.rev += 1;
+    }
+
+    /// The theme files and when each last changed.
+    fn theme_files(&self) -> Vec<(PathBuf, Option<std::time::SystemTime>)> {
+        let Some(dir) = theme::themes_dir().filter(|_| !self.testing) else { return Vec::new() };
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .map(|rd| rd.filter_map(|e| e.ok()).filter(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("json"))).map(|e| (e.path(), e.metadata().and_then(|m| m.modified()).ok())).collect())
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    /// Reloads the custom themes when a file in the folder is added, removed or saved (checked
+    /// once a second), or at once with `force`.
+    pub(crate) fn reload_themes(&mut self, ctx: &egui::Context, force: bool) {
+        if !force && self.themes_seen.0.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        let files = self.theme_files();
+        self.themes_seen.0 = Instant::now();
+        if !force && files == self.themes_seen.1 {
+            return;
+        }
+        self.themes_seen.1 = files;
+        let Some(dir) = theme::themes_dir() else { return };
+        let (customs, errors) = theme::load_custom(&dir);
+        self.customs = customs;
+        self.theme_errors = errors;
+        self.themes = Theme::all().chain(self.customs.iter().map(|c| c.theme)).collect();
+        // The theme in use may be one that just changed.
+        if let Some(t) = self.themes.iter().find(|t| t.id == self.settings.theme) {
+            self.base = *t;
+        } else if self.base.index >= theme::THEME_COUNT {
+            self.base = Theme::get(0);
+            self.settings.theme = self.base.id.to_string();
+        }
+        self.restyle(ctx);
+    }
+
+    /// Registers the everywhere hotkeys with Windows, or releases them.
+    pub(crate) fn update_global_keys(&mut self, ctx: &egui::Context) {
+        if self.testing {
+            return;
+        }
+        if !self.settings.keys.global_on {
+            if let Some(g) = &self.global_keys {
+                g.set(Vec::new());
+            }
+            return;
+        }
+        if self.global_keys.is_none() {
+            self.global_keys = crate::keys::Global::start(ctx.clone());
+        }
+        if let Some(g) = &self.global_keys {
+            let list = crate::keys::bindings(&self.settings.keys.global, true).into_iter().filter_map(|(id, c)| c.map(|c| (id, c))).collect();
+            g.set(list);
+        }
+    }
+
+    /// Follows Windows' light or dark mode, when asked to.
+    fn match_windows(&mut self, ctx: &egui::Context) {
+        if !self.settings.match_windows || self.testing {
+            return;
+        }
+        let want = match ctx.system_theme() {
+            Some(egui::Theme::Light) => self.settings.light_theme.clone(),
+            Some(egui::Theme::Dark) => self.settings.dark_theme.clone(),
+            None => return,
+        };
+        if want != self.base.id
+            && let Some(i) = self.themes.iter().position(|t| t.id == want)
+        {
+            self.set_theme(ctx, i);
+        }
+    }
+
+    /// Does what a hotkey asks.
+    pub(crate) fn action(&mut self, ctx: &egui::Context, id: &str) {
+        let book = self.book_index();
+        match id {
+            "toggle" => self.toggle(),
+            "next" if book.is_some() => self.book_chapter_step(1),
+            "next" => self.player.next(),
+            "previous" if book.is_some() => self.book_chapter_step(-1),
+            "previous" => self.player.prev(),
+            "forward" if book.is_some() => self.book_skip(5.0),
+            "forward" => self.player.seek(self.status.position + 5.0),
+            "back" if book.is_some() => self.book_skip(-5.0),
+            "back" => self.player.seek((self.status.position - 5.0).max(0.0)),
+            "volume_up" | "volume_down" => {
+                let step = if id == "volume_up" { 0.05 } else { -0.05 };
+                self.set_volume(self.settings.volume + step);
+                self.save_settings();
+            }
+            "bookmark" if book.is_some() => self.add_bookmark(),
+            "search" => {
+                if self.mini.is_some() {
+                    self.toggle_mini(ctx);
+                }
+                ctx.memory_mut(|m| m.request_focus(self.search_id));
+                if self.settings.deck {
+                    self.settings.deck = false;
+                    self.save_settings();
+                }
+            }
+            "mini" => self.toggle_mini(ctx),
+            "layout" => {
+                self.settings.deck = !self.settings.deck;
+                self.save_settings();
+            }
+            "settings" => {
+                if self.mini.is_some() {
+                    self.toggle_mini(ctx);
+                }
+                self.open_settings();
+            }
+            _ => {}
+        }
     }
 
     fn save_settings(&self) {
@@ -753,8 +927,8 @@ impl App {
                     Command::Play => self.player.play(),
                     Command::Pause | Command::Stop => self.player.pause(),
                     Command::Toggle => self.toggle(),
-                    Command::Next => self.book_skip(30.0),
-                    Command::Previous => self.book_skip(-30.0),
+                    Command::Next => self.book_skip(self.skip_secs(true)),
+                    Command::Previous => self.book_skip(-self.skip_secs(false)),
                     Command::Seek(s) => self.book_seek(b, s, false),
                 }
                 continue;
@@ -895,7 +1069,7 @@ impl App {
 
     fn restore_session(&mut self) {
         self.rev += 1;
-        if self.testing {
+        if self.testing || !self.settings.startup.resume {
             return;
         }
         let Some(s) = &self.store else { return };
@@ -931,15 +1105,27 @@ impl App {
 
     fn keys(&mut self, ctx: &egui::Context) {
         use egui::Key;
+        // Settings › Keys is recording: the keys go there.
+        if self.prefs.capture.is_some() {
+            return;
+        }
         let typing = ctx.memory(|m| m.focused().is_some());
         let (ctrl, alt) = ctx.input(|i| (i.modifiers.command, i.modifiers.alt));
         let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
-        if ctrl && (pressed(Key::K) || pressed(Key::F)) {
-            ctx.memory_mut(|m| m.request_focus(self.search_id));
-            if self.settings.deck {
-                self.settings.deck = false;
-                self.save_settings();
+        // Global hotkeys arrive from their thread, whatever has focus.
+        let mut global = Vec::new();
+        if let Some(g) = &self.global_keys {
+            while let Ok(id) = g.rx.try_recv() {
+                global.push(id);
             }
+        }
+        for id in global {
+            self.action(ctx, id);
+        }
+        let bound = crate::keys::bindings(&self.settings.keys.app, false);
+        let hit = |id: &str| bound.iter().find(|b| b.0 == id).and_then(|b| b.1).is_some_and(|c| ctx.input(|i| c.pressed(i)));
+        if hit("search") || (ctrl && pressed(Key::F)) {
+            self.action(ctx, "search");
         }
         if pressed(Key::Escape) {
             if typing {
@@ -979,35 +1165,14 @@ impl App {
             }
             return;
         }
-        if pressed(Key::Space) {
-            self.toggle();
+        // In a book, next and previous move by chapter and forward and back by 5 s.
+        for id in ["toggle", "next", "previous", "forward", "back", "volume_up", "volume_down", "bookmark", "mini", "layout", "settings"] {
+            if hit(id) {
+                self.action(ctx, id);
+            }
         }
-        if self.book.is_some() {
-            // In a book: B bookmarks, arrows move 5 s, Ctrl+arrows move by chapter.
-            if pressed(Key::B) {
-                self.add_bookmark();
-            }
-            if ctrl && pressed(Key::ArrowRight) {
-                self.book_chapter_step(1);
-            } else if pressed(Key::ArrowRight) && !alt {
-                self.book_skip(5.0);
-            }
-            if ctrl && pressed(Key::ArrowLeft) {
-                self.book_chapter_step(-1);
-            } else if pressed(Key::ArrowLeft) && !alt {
-                self.book_skip(-5.0);
-            }
-        } else if ctrl && pressed(Key::ArrowRight) {
-            self.player.next();
-        } else if pressed(Key::ArrowRight) && !alt {
-            self.player.seek(self.status.position + 5.0);
-        }
-        if self.book.is_none() {
-            if ctrl && pressed(Key::ArrowLeft) {
-                self.player.prev();
-            } else if pressed(Key::ArrowLeft) && !alt {
-                self.player.seek((self.status.position - 5.0).max(0.0));
-            }
+        if self.mini.is_some() {
+            return;
         }
         if ctrl {
             for (k, i) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8].into_iter().zip(0..) {
@@ -1018,7 +1183,7 @@ impl App {
         }
         let page = self.lists.active.as_ref().and_then(|a| self.lists.states.get(&a.0)).map_or(10, |s| s.page());
         for (k, d) in [(Key::ArrowDown, 1), (Key::ArrowUp, -1), (Key::PageDown, page), (Key::PageUp, -page), (Key::Home, -1_000_000), (Key::End, 1_000_000)] {
-            if pressed(k) {
+            if pressed(k) && !ctrl && !alt {
                 self.lists.step(d);
             }
         }
@@ -1112,6 +1277,8 @@ impl eframe::App for App {
         self.poll(&ctx);
         self.keys(&ctx);
         self.art.poll(&ctx);
+        self.reload_themes(&ctx, false);
+        self.match_windows(&ctx);
         let playing = self.status.state == State::Playing;
         if playing {
             self.time += dt as f64;
@@ -1125,7 +1292,8 @@ impl eframe::App for App {
             let bk = &self.lib.books[b];
             self.art.tint(bk.key, &bk.title, &t)
         });
-        let tint = if let Some(c) = book_tint { c } else { match self.current() {
+        let follow = self.settings.look.follow_album;
+        let tint = if !follow { t.p.accent } else if let Some(c) = book_tint { c } else { match self.current() {
             Some(c) => {
                 let a = self.lib.tracks[c].album_index;
                 match self.lib.albums.get(a) {
@@ -1135,22 +1303,28 @@ impl eframe::App for App {
             }
             None => t.p.accent,
         } };
-        let spec = Spec { theme: t.index, w: win.width().round() as u32, h: win.height().round() as u32, scale: ctx.pixels_per_point(), tint, deck };
-        self.scene.want(&ctx, spec);
+        let mode = self.settings.look.scene;
         let painter = ui.painter().clone();
-        self.scene.paint(&painter, win, t.p.bg);
-        if scene::has_live(&t) {
-            scene::paint_live(&painter, win, &t, self.time, playing, deck);
-        }
-        let src = GlassSource { tex: self.scene.glass_source(), window: win };
+        let src = if mode == crate::settings::SceneMode::Plain {
+            painter.rect_filled(win, 0.0, t.p.bg);
+            GlassSource { tex: None, window: win }
+        } else {
+            let spec = Spec { theme: t, w: win.width().round() as u32, h: win.height().round() as u32, scale: ctx.pixels_per_point(), tint, deck: deck && self.mini.is_none() };
+            self.scene.want(&ctx, spec);
+            self.scene.paint(&painter, win, t.p.bg);
+            if mode == crate::settings::SceneMode::Full && self.mini.is_none() && scene::has_live(&t) {
+                scene::paint_live(&painter, win, &t, self.time, playing, deck);
+            }
+            GlassSource { tex: self.scene.glass_source(), window: win }
+        };
 
         self.spectrum.update(&self.player, playing, dt);
-        if deck {
+        if deck && self.settings.look.strip {
             self.strip.update(&self.player, playing, dt);
         }
         self.wave.want(self.current().map(|c| self.lib.tracks[c].path.as_path()));
 
-        let toast_at = if deck { self.deck(ui, win, src) } else { self.modern(ui, win, src) };
+        let toast_at = if self.mini.is_some() { self.mini_ui(ui, win, src) } else if deck { self.deck(ui, win, src) } else { self.modern(ui, win, src) };
         self.toast_ui(ui, toast_at);
 
         self.selftest(&ctx);
@@ -1165,7 +1339,7 @@ impl eframe::App for App {
             }
         } else if playing {
             ctx.request_repaint_after(LIVE_FRAME);
-        } else if self.spectrum.settling() || self.strip.settling() || self.scene.fading() {
+        } else if self.spectrum.settling() || self.strip.settling() || self.scene.fading() || self.mini.as_ref().is_some_and(|m| m.moving()) {
             ctx.request_repaint_after(Duration::from_millis(16));
         } else if self.scanning.is_some() || !self.loaded {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -1350,7 +1524,7 @@ impl App {
         // Steps: one shot per theme on the album page, then views, then the Deck.
         let find = |s: &App, prefix: &str| s.lib.books.iter().position(|b| b.title.starts_with(prefix));
         let salt = find(self, "Salt").unwrap_or(0);
-        let views: [(&str, View, bool, Option<usize>); 16] = [
+        let views: [(&str, View, bool, Option<usize>); 23] = [
             ("songs", View::Songs, false, None),
             ("albums", View::Albums, false, None),
             ("artists", View::Artists, false, None),
@@ -1367,6 +1541,15 @@ impl App {
             ("book-liner", View::Book(salt), false, Some(1)),
             ("bookmarks", View::Bookmarks, false, Some(6)),
             ("deck-book", View::Shelf, true, Some(5)),
+            // Settings, after a look of the listener's own: another accent, solid glass, LED
+            // meters, compact rows.
+            ("look", View::Songs, false, Some(0)),
+            ("settings-look", View::Settings, false, Some(0)),
+            ("settings-playback", View::Settings, false, Some(0)),
+            ("settings-eq", View::Settings, false, Some(6)),
+            ("settings-books", View::Settings, false, Some(1)),
+            ("settings-keys", View::Settings, false, Some(7)),
+            ("mini", View::Songs, false, Some(0)),
         ];
         let total = n + views.len();
         let shots_done = st.shots.load(std::sync::atomic::Ordering::Relaxed);
@@ -1382,7 +1565,33 @@ impl App {
             } else {
                 let (name, v, deck, th) = views[st.step - n];
                 let want_search = if v == View::Search { "la" } else { "" };
-                if self.view != v || self.settings.deck != deck || th.is_some_and(|i| self.t.index != i) || self.search != want_search {
+                let section = match name {
+                    "settings-playback" => 1,
+                    "settings-eq" => 2,
+                    "settings-books" => 3,
+                    "settings-keys" => 4,
+                    _ => 0,
+                };
+                let look = name == "look" && self.settings.look.accent.is_none();
+                let mini = (name == "mini") != self.mini.is_some();
+                if self.view != v || self.settings.deck != deck || th.is_some_and(|i| self.t.index != i) || self.search != want_search || (v == View::Settings && self.prefs.section != section) || look || mini {
+                    if look {
+                        let l = &mut self.settings.look;
+                        l.accent = Some("#6c8cff".into());
+                        l.glass = crate::settings::Glass::Solid;
+                        l.visualizer = crate::settings::VizPick::Segments;
+                        l.compact = true;
+                        self.restyle(ctx);
+                    }
+                    if name == "settings-eq" {
+                        self.settings.playback.eq = true;
+                        self.settings.playback.bands = [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 1.0, 2.5, 3.0];
+                        self.player.set_dsp(self.settings.dsp());
+                    }
+                    if mini {
+                        self.toggle_mini(ctx);
+                    }
+                    self.prefs.section = section;
                     // The book views: a book playing at 1.25×, with its chapters and bookmarks.
                     if name == "shelf"
                         && self.book.is_none()

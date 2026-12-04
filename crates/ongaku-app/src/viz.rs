@@ -122,6 +122,7 @@ impl Spectrum {
             }
         };
         match t.c.viz {
+            Viz::Off => {}
             Viz::Line => {
                 let pts: Vec<Pos2> = (0..n).map(|i| pos2(rect.left() + i as f32 * w / (n - 1) as f32, rect.bottom() - lv[i] * (h - 4.0) - 2.0)).collect();
                 let smooth = smooth_line(&pts);

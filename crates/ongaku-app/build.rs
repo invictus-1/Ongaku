@@ -36,11 +36,18 @@ fn main() {
     writeln!(out, "pub const THEME_IDS: [&str; {}] = {:?};", themes.len(), themes.iter().map(|t| &t.0).collect::<Vec<_>>()).unwrap();
     writeln!(out, "pub const THEME_NAMES: [&str; {}] = {:?};\n", themes.len(), themes.iter().map(|t| &t.1).collect::<Vec<_>>()).unwrap();
 
-    out.push_str("/// Every colour token, for one theme.\n#[derive(Clone, Copy, Debug)]\npub struct Palette {\n");
+    out.push_str("/// Every colour token, for one theme.\n#[derive(Clone, Copy, Debug, PartialEq)]\npub struct Palette {\n");
     for t in tokens {
         writeln!(out, "    pub {}: egui::Color32,", t["name"].as_str().unwrap().replace('-', "_")).unwrap();
     }
     out.push_str("}\n\n");
+    writeln!(out, "pub const TOKEN_NAMES: [&str; {}] = {:?};", tokens.len(), tokens.iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>()).unwrap();
+    out.push_str("impl Palette {\n    /// The colour token named `name` (as in tokens.json).\n    pub fn token_mut(&mut self, name: &str) -> Option<&mut egui::Color32> {\n        match name {\n");
+    for t in tokens {
+        let n = t["name"].as_str().unwrap();
+        writeln!(out, "            {:?} => Some(&mut self.{}),", n, n.replace('-', "_")).unwrap();
+    }
+    out.push_str("            _ => None,\n        }\n    }\n}\n\n");
 
     writeln!(out, "pub const PALETTES: [Palette; {}] = [", themes.len()).unwrap();
     for (id, _) in &themes {

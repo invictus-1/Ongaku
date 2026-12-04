@@ -180,3 +180,21 @@ fn speed_shortens_playback_and_keeps_book_time() {
     assert_eq!(changes, [0, 1]);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// ReplayGain tags read from real files. `ONGAKU_TEST_RG=<dir>` holds `tagged.*` files made with
+/// ffmpeg (track -6.5 dB, peak 0.5; album -4.25 dB, peak 0.7).
+#[test]
+fn replaygain_tags_are_read_if_present() {
+    let Some(dir) = std::env::var_os("ONGAKU_TEST_RG") else { return };
+    for ext in ["flac", "mp3", "m4a", "ogg"] {
+        let path = std::path::Path::new(&dir).join(format!("tagged.{ext}"));
+        if !path.exists() {
+            continue;
+        }
+        let l = ongaku_engine::Source::open(&path).unwrap().loudness;
+        println!("{ext}: {l:?}");
+        assert_eq!(l.track_gain, Some(-6.5), "{ext}");
+        assert_eq!(l.album_gain, Some(-4.25), "{ext}");
+        assert_eq!(l.track_peak, Some(0.5), "{ext}");
+    }
+}

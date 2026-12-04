@@ -317,6 +317,11 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
     let mut tapped: Vec<f32> = Vec::new(); // this pass's audio, for the analysis tap
     let mut open_error: Option<String> = None;
     let mut last_info: Option<OutputInfo> = None;
+    // The equalizer and ReplayGain: rebuilt when they change or the stream's format does.
+    let mut dsp_rev = u64::MAX;
+    let mut dsp = crate::dsp::Dsp::default();
+    let mut eq: Option<(crate::source::Format, crate::dsp::Equalizer)> = None;
+    let mut frame_buf: Vec<f32> = Vec::new();
 
     // A device call failed: the device went away. Drop it and reopen on the next pass.
     macro_rules! device_try {
@@ -365,6 +370,9 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
         let g = sh.generation();
         if g != seen_gen {
             seen_gen = g;
+            if let Some((_, e)) = eq.as_mut() {
+                e.reset();
+            }
             if let Some(c) = cur.take() {
                 let _ = recycle.try_send(c.data);
             }
@@ -484,7 +492,17 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
         // Fill the free space (exclusive: one whole period) with audio in the device's format.
         let free = device_try!(d.client.get_available_space_in_frames()) as usize;
         let ch = d.src.channels as usize;
-        let target = sh.gain();
+        let volume = sh.gain();
+        if sh.dsp_rev() != dsp_rev {
+            dsp_rev = sh.dsp_rev();
+            dsp = sh.dsp();
+            eq = None;
+        }
+        if !dsp.eq_active() {
+            eq = None;
+        } else if eq.as_ref().is_none_or(|e| e.0 != d.src) {
+            eq = Some((d.src, crate::dsp::Equalizer::new(&dsp.bands, d.src.rate, ch)));
+        }
         let mut frames_out = 0usize;
         bytes.clear();
         tapped.clear();
@@ -515,7 +533,21 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
             let take = ((c.data.len() - offset) / ch).min(free - frames_out);
             let frames = &c.data[offset..offset + take * ch];
             tapped.extend_from_slice(frames);
-            if gain == 1.0 && target == 1.0 {
+            let target = volume * c.loudness.factor(dsp.replay_gain, dsp.preamp);
+            if let Some((_, e)) = eq.as_mut() {
+                frame_buf.resize(ch, 0.0);
+                for frame in frames.chunks_exact(ch) {
+                    gain += (target - gain) * 0.003;
+                    if (target - gain).abs() < 1e-5 {
+                        gain = target;
+                    }
+                    frame_buf.copy_from_slice(frame);
+                    e.frame(&mut frame_buf);
+                    for &s in &frame_buf {
+                        d.sample.push((s * gain).clamp(-1.0, 1.0), &mut bytes);
+                    }
+                }
+            } else if gain == 1.0 && target == 1.0 {
                 // Untouched samples: bit-perfect.
                 for &s in frames {
                     d.sample.push(s, &mut bytes);

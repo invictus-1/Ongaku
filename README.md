@@ -10,7 +10,7 @@ Most desktop music players feel decades old. Ongaku aims to be quick and smooth 
 - **Audiobooks**: a separate shelf that remembers your place in every book, plus chapters, bookmarks with notes, speed control with pitch kept, and a sleep timer.
 - **Sound left alone**: gapless playback, optional crossfade, ReplayGain, and bit-perfect WASAPI exclusive output.
 
-> **Status:** early. Done so far: the design system, the audio engine, all eight themes, both layouts (Modern and Deck), the library (a SQLite store with quick rescans, albums, artists, folders, playlists, liked songs, search as you type, keyboard navigation, and the session restored at launch), and audiobooks (a shelf that keeps your place, chapters, bookmarks with notes, speed with pitch kept, and a sleep timer). Settings come next.
+> **Status:** early. Done so far: the design system, the audio engine, all eight themes, both layouts (Modern and Deck), the library (a SQLite store with quick rescans, albums, artists, folders, playlists, liked songs, search as you type, keyboard navigation, and the session restored at launch), audiobooks (a shelf that keeps your place, chapters, bookmarks with notes, speed with pitch kept, and a sleep timer), and Settings (appearance, your own theme files, a 10-band equalizer, ReplayGain, output device, rebindable and global hotkeys, a mini player, audiobook skip amounts, start-up). Crossfade and the installer come later.
 
 ## Repository
 
@@ -20,7 +20,7 @@ Most desktop music players feel decades old. Ongaku aims to be quick and smooth 
 | `design/tools/` | Generators: `gen-tokens.mjs` (palettes + contrast check), `build.mjs` (component bundle + icon SVGs), `cards.mjs` (previews), `harness.mjs` (local preview pages) |
 | `design/src/` | Source of the reference component bundle |
 | `crates/ongaku-app/` | The app (`ongaku.exe`): window, themes, scenes, both layouts, the library store, search and views |
-| `crates/ongaku-engine/` | The audio engine: gapless decoding, WASAPI shared and exclusive output, the visualizer tap |
+| `crates/ongaku-engine/` | The audio engine: gapless decoding, WASAPI shared and exclusive output, the equalizer and ReplayGain, the visualizer tap |
 | `crates/ongaku-media/` | The Windows media overlay and media keys |
 | `docs/ARCHITECTURE.md` | How the app is put together |
 
@@ -30,7 +30,7 @@ To run the player (Rust 1.88+):
 cargo run --release -p ongaku-app -- <music folder>
 ```
 
-Or start it with no folder and use *Add folder*, or drop a folder on the window. For audiobooks, open *Audiobooks → Shelf* and choose *Add audiobook folder*; any `.m4b` is a book wherever it is, and an album's menu has *This is an audiobook*.
+Or start it with no folder and use *Add folder*, or drop a folder on the window. Everything you can change is under *Settings* at the bottom of the sidebar, and is saved in `%APPDATA%\Ongaku\settings.json`. Ctrl+M switches to the mini player. For audiobooks, open *Audiobooks → Shelf* and choose *Add audiobook folder*; any `.m4b` is a book wherever it is, and an album's menu has *This is an audiobook*.
 
 To work on the design system you need Node 20+:
 

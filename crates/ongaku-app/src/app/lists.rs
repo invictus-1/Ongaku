@@ -11,8 +11,20 @@ use ongaku_engine::State;
 
 use super::{App, View};
 use crate::library::{clock, count};
-use crate::theme::{ROW_H, alpha};
+use crate::theme::{ROW_H, ROW_H_COMPACT, alpha};
 use crate::ui::{self as w, GlassSource};
+
+static COMPACT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Shorter rows (Settings › Appearance › Density).
+pub(crate) fn set_compact(on: bool) {
+    COMPACT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The height of a list row.
+pub(crate) fn row_h() -> f32 {
+    if COMPACT.load(std::sync::atomic::Ordering::Relaxed) { ROW_H_COMPACT } else { ROW_H }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Row {
@@ -69,7 +81,7 @@ pub(crate) struct Lists {
 impl ListState {
     /// Rows in a page, for Page Up and Page Down.
     pub fn page(&self) -> isize {
-        ((self.height / ROW_H).floor() as isize - 1).max(1)
+        ((self.height / row_h()).floor() as isize - 1).max(1)
     }
 }
 
@@ -90,10 +102,10 @@ impl Lists {
         let next = (cur + delta).clamp(0, n as isize - 1) as usize;
         st.sel = Some(next);
         let (first, last) = st.range;
-        let visible = ((st.height / ROW_H).floor() as usize).max(1);
+        let visible = ((st.height / row_h()).floor() as usize).max(1);
         if next < first + 1 || next + 1 >= last {
             let top = if next < first + 1 { next } else { (next + 1).saturating_sub(visible) };
-            st.scroll_to = Some(top as f32 * ROW_H);
+            st.scroll_to = Some(top as f32 * row_h());
         }
         Some((rows[next], *source))
     }
@@ -185,10 +197,10 @@ impl App {
             if let Some(off) = scroll_to {
                 area = area.vertical_scroll_offset(off);
             }
-            area.show_rows(ui, ROW_H, rows.len(), |ui, vis| {
+            area.show_rows(ui, row_h(), rows.len(), |ui, vis| {
                 range = (vis.start, vis.end);
                 for row in vis {
-                    let (rr, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), if reorder { Sense::click_and_drag() } else { Sense::click() });
+                    let (rr, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h()), if reorder { Sense::click_and_drag() } else { Sense::click() });
                     let dx = rr.left() - body.left();
                     let x = |i: usize| xs[i].0 + dx;
                     let cy = rr.center().y;
@@ -291,7 +303,7 @@ impl App {
                                 // Already played: quieter.
                                 p.rect_filled(rr, 0.0, alpha(t.p.bg, 0.25));
                             }
-                            let num = Rect::from_min_size(pos2(x(0), rr.top()), vec2(xs[0].1, ROW_H));
+                            let num = Rect::from_min_size(pos2(x(0), rr.top()), vec2(xs[0].1, row_h()));
                             if hovered && dragging.is_none() {
                                 let r = ui.interact(Rect::from_center_size(num.center(), vec2(32.0, 32.0)), ui.scope_id().with(("rowplay", id, row)), Sense::click());
                                 self.icons.paint(ui.ctx(), ui.painter(), if is_cur && playing { "pause" } else { "play" }, r.rect, 16.0, if r.hovered() { t.p.ink } else { t.p.ink_muted });

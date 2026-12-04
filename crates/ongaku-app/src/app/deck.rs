@@ -22,8 +22,9 @@ impl App {
     pub(crate) fn deck(&mut self, ui: &mut Ui, win: Rect, src: GlassSource) -> Pos2 {
         let inner = win.shrink(SPACE_4);
         let transport = Rect::from_min_max(pos2(inner.left(), inner.bottom() - TRANSPORT_H), inner.max);
-        let strip = Rect::from_min_max(pos2(inner.left(), transport.top() - SPACE_4 - STRIP_H), pos2(inner.right(), transport.top() - SPACE_4));
-        let top = Rect::from_min_max(inner.min, pos2(inner.right(), strip.top() - SPACE_4));
+        let strip_h = if self.settings.look.strip { STRIP_H + SPACE_4 } else { 0.0 };
+        let strip = Rect::from_min_max(pos2(inner.left(), transport.top() - strip_h), pos2(inner.right(), transport.top() - SPACE_4));
+        let top = Rect::from_min_max(inner.min, pos2(inner.right(), transport.top() - strip_h - SPACE_4));
         let now = Rect::from_min_size(top.min, vec2(NOW_W, top.height()));
         let tabs = Rect::from_min_max(pos2(top.right() - TABS_W, top.top()), top.max);
         let list = Rect::from_min_max(pos2(now.right() + SPACE_4, top.top()), pos2(tabs.left() - SPACE_4, top.bottom()));
@@ -32,7 +33,9 @@ impl App {
         self.deck_list(ui, list, src);
         self.deck_tabs(ui, tabs, src);
         let t = self.t;
-        self.strip.paint(ui.painter(), strip, &t);
+        if self.settings.look.strip {
+            self.strip.paint(ui.painter(), strip, &t);
+        }
         self.deck_transport(ui, transport, src);
         pos2(list.center().x, strip.top() - 24.0)
     }
@@ -333,10 +336,11 @@ impl App {
         let resp = w::icon_button(ui, &mut self.icons, &t, "deck-themes", menu, "palette", 18.0, false).on_hover_text("Themes and layout");
         let mut pick: Option<usize> = None;
         let mut modern = false;
+        let mut settings = false;
         egui::Popup::menu(&resp).show(|ui| {
             ui.set_min_width(200.0);
-            for th in Theme::all() {
-                let label = if th.index == t.index { format!("✓  {}", th.name) } else { format!("    {}", th.name) };
+            for th in self.themes.clone() {
+                let label = if th.index == self.base.index { format!("✓  {}", th.name) } else { format!("    {}", th.name) };
                 if ui.button(label).clicked() {
                     pick = Some(th.index);
                 }
@@ -345,12 +349,19 @@ impl App {
             if ui.button("Modern layout").clicked() {
                 modern = true;
             }
+            if ui.button("Settings…").clicked() {
+                settings = true;
+            }
         });
         if let Some(i) = pick {
             self.set_theme(ui.ctx(), i);
         }
         if modern {
             self.settings.deck = false;
+            self.save_settings();
+        }
+        if settings {
+            self.open_settings();
             self.save_settings();
         }
         let _ = minutes;

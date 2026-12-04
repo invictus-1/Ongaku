@@ -11,6 +11,7 @@ pub use tokens::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Viz {
+    Off,
     Bars,
     Line,
     Segments,
@@ -20,7 +21,7 @@ pub enum Viz {
 }
 
 /// What makes a theme more than its colours.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Character {
     pub corner: f32,
     pub corner_sm: f32,
@@ -66,11 +67,14 @@ pub const CHARACTERS: [Character; THEME_COUNT] = [
     Character { corner: RADIUS_SM, corner_sm: RADIUS_XS, display: "retro", track: 0.02, upper: false, chamfer: 0.0, glow: glow(255, 62, 165, 0.6), viz: Viz::Mirror, glass: 0.88, blur: 18.0, kanji: '夕', mark_opacity: 0.0 },
 ];
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
+    /// Built-in themes come first; custom ones follow from THEME_COUNT.
     pub index: usize,
     pub id: &'static str,
     pub name: &'static str,
+    /// The built-in theme whose scene this one paints.
+    pub scene: &'static str,
     pub p: Palette,
     pub c: Character,
 }
@@ -78,7 +82,7 @@ pub struct Theme {
 impl Theme {
     pub fn get(index: usize) -> Self {
         let i = index % THEME_COUNT;
-        Self { index: i, id: THEME_IDS[i], name: THEME_NAMES[i], p: PALETTES[i], c: CHARACTERS[i] }
+        Self { index: i, id: THEME_IDS[i], name: THEME_NAMES[i], scene: THEME_IDS[i], p: PALETTES[i], c: CHARACTERS[i] }
     }
 
     pub fn by_id(id: &str) -> Option<Self> {
@@ -284,4 +288,312 @@ pub fn apply_visuals(ctx: &egui::Context, t: &Theme) {
     v.window_corner_radius = egui::CornerRadius::same(t.c.corner as u8);
     v.menu_corner_radius = egui::CornerRadius::same(t.c.corner as u8);
     ctx.set_visuals(v);
+}
+
+// ---------- contrast ----------
+
+/// WCAG contrast ratio of two opaque colours.
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// `c` moved towards `toward` just far enough to reach `ratio` against `on`.
+fn nudge(c: Color32, toward: Color32, on: Color32, ratio: f32) -> Color32 {
+    (0..=20).map(|k| mix(toward, k as f32 * 5.0, c)).find(|x| contrast(*x, on) >= ratio).unwrap_or(toward)
+}
+
+/// The pairs the design checks, and what to do about each one that fails.
+pub fn check(p: &Palette) -> Vec<String> {
+    let text = [
+        ("ink", p.ink, "surface", p.surface, 4.5),
+        ("ink-muted", p.ink_muted, "surface", p.surface, 4.5),
+        ("ink-faint", p.ink_faint, "surface", p.surface, 3.0),
+        ("accent-ink", p.accent_ink, "surface", p.surface, 4.5),
+        ("book-ink", p.book_ink, "surface", p.surface, 4.5),
+        ("on-accent", p.on_accent, "accent", p.accent, 4.5),
+        ("on-book", p.on_book, "book", p.book, 4.5),
+        ("focus", p.focus, "bg", p.bg, 3.0),
+    ];
+    let mut out = Vec::new();
+    for (name, fg, bg_name, bg, need) in text {
+        let fg = fg.to_opaque();
+        let bg = bg.to_opaque();
+        let have = contrast(fg, bg);
+        if have < need {
+            let toward = if luminance(bg) > 0.4 { Color32::BLACK } else { Color32::WHITE };
+            out.push(format!("{name} on {bg_name} is {have:.1}:1 and needs {need}:1. Try {}.", hex(nudge(fg, toward, bg, need))));
+        }
+    }
+    let (a, b) = (p.accent.to_opaque(), p.book.to_opaque());
+    if contrast(a, b) < 1.5 {
+        out.push(format!("accent and book are too alike ({:.2}:1, needs 1.5:1): music and audiobooks must look different.", contrast(a, b)));
+    }
+    out
+}
+
+/// A palette with its accent replaced, the related tokens derived from it. Refuses a colour
+/// that can't carry text or can't be told apart from the audiobook colour, saying why.
+pub fn with_accent(p: &Palette, c: Color32) -> Result<Palette, String> {
+    let c = c.to_opaque();
+    let dark_on = mix(Color32::BLACK, 85.0, c);
+    let on = [dark_on, Color32::WHITE].into_iter().max_by(|x, y| contrast(*x, c).total_cmp(&contrast(*y, c))).unwrap_or(Color32::WHITE);
+    if contrast(on, c) < 4.5 {
+        return Err(format!("{} can't carry text: the best it reaches is {:.1}:1, and buttons need 4.5:1.", hex(c), contrast(on, c)));
+    }
+    if contrast(c, p.book.to_opaque()) < 1.5 {
+        return Err(format!("{} is too close to this theme's audiobook colour ({}).", hex(c), hex(p.book)));
+    }
+    let mut q = *p;
+    let surface = p.surface.to_opaque();
+    let toward = if luminance(surface) > 0.4 { Color32::BLACK } else { Color32::WHITE };
+    q.accent = c;
+    q.on_accent = on;
+    q.accent_ink = if contrast(c, surface) >= 4.5 { c } else { nudge(c, toward, surface, 4.5) };
+    q.accent_soft = mix(c, 16.0, surface);
+    q.viz_low = c;
+    Ok(q)
+}
+
+/// "#rrggbb" or "#rrggbbaa".
+pub fn parse_hex(s: &str) -> Option<Color32> {
+    let h = s.trim().strip_prefix('#')?;
+    let v = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok();
+    match h.len() {
+        6 => Some(Color32::from_rgb(v(0)?, v(2)?, v(4)?)),
+        8 => Some(Color32::from_rgba_unmultiplied(v(0)?, v(2)?, v(4)?, v(6)?)),
+        _ => None,
+    }
+}
+
+fn hex_alpha(c: Color32) -> String {
+    let [r, g, b, a] = c.to_srgba_unmultiplied();
+    if a == 255 { format!("#{r:02x}{g:02x}{b:02x}") } else { format!("#{r:02x}{g:02x}{b:02x}{a:02x}") }
+}
+
+// ---------- the listener's look ----------
+
+impl Theme {
+    /// The theme as Settings › Appearance asks: visualizer, glow, glass and accent.
+    pub fn with_look(mut self, look: &crate::settings::Look) -> Theme {
+        use crate::settings::{Glass, Glow, VizPick};
+        self.c.viz = match look.visualizer {
+            VizPick::Theme => self.c.viz,
+            VizPick::Bars => Viz::Bars,
+            VizPick::Segments => Viz::Segments,
+            VizPick::Peaks => Viz::Peaks,
+            VizPick::Line => Viz::Line,
+            VizPick::Rain => Viz::Rain,
+            VizPick::Mirror => Viz::Mirror,
+            VizPick::Off => Viz::Off,
+        };
+        self.c.glow = match look.glow {
+            Glow::On => self.c.glow,
+            Glow::Soft => self.c.glow.map(|g| g.gamma_multiply(0.5)),
+            Glow::Off => None,
+        };
+        self.c.glass = match look.glass {
+            Glass::Clear => (self.c.glass - 0.14).max(0.66),
+            Glass::Frosted => self.c.glass,
+            Glass::Solid => 1.0,
+        };
+        if let Some(c) = look.accent.as_deref().and_then(parse_hex)
+            && let Ok(p) = with_accent(&self.p, c)
+        {
+            self.p = p;
+            if let Some(g) = self.c.glow {
+                let a = g.a();
+                self.c.glow = Some(alpha(c, a as f32 / 255.0));
+            }
+        }
+        self
+    }
+}
+
+// ---------- custom themes ----------
+
+/// A theme file in %APPDATA%\Ongaku\themes. Every field is optional: what's missing comes from
+/// `base`.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[serde(default)]
+pub struct ThemeFile {
+    pub name: Option<String>,
+    /// The built-in theme this one starts from, and whose scene it paints.
+    pub base: Option<String>,
+    pub kanji: Option<String>,
+    pub corner: Option<f32>,
+    pub corner_sm: Option<f32>,
+    pub chamfer: Option<f32>,
+    /// display, display-heavy, display-condensed, serif-italic, dot, tech or retro.
+    pub display: Option<String>,
+    pub upper: Option<bool>,
+    pub track: Option<f32>,
+    /// A colour, or null for none.
+    pub glow: Option<Option<String>>,
+    /// bars, segments, peaks, line, rain, mirror or off.
+    pub visualizer: Option<String>,
+    /// How much of the surface colour glass keeps (0.6 to 1).
+    pub glass: Option<f32>,
+    pub blur: Option<f32>,
+    /// Token name (as in tokens.json) → "#rrggbb" or "#rrggbbaa".
+    pub colors: std::collections::BTreeMap<String, String>,
+}
+
+/// A custom theme as loaded, with the contrast problems found in it.
+#[derive(Clone)]
+pub struct Custom {
+    pub theme: Theme,
+    pub path: std::path::PathBuf,
+    pub problems: Vec<String>,
+}
+
+const VIZ_NAMES: [(&str, Viz); 7] = [("bars", Viz::Bars), ("segments", Viz::Segments), ("peaks", Viz::Peaks), ("line", Viz::Line), ("rain", Viz::Rain), ("mirror", Viz::Mirror), ("off", Viz::Off)];
+
+fn leak(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
+pub fn themes_dir() -> Option<std::path::PathBuf> {
+    crate::settings::dir().map(|d| d.join("themes"))
+}
+
+/// Reads every `*.json` in `dir`, in name order. A file that doesn't parse is reported, not loaded.
+pub fn load_custom(dir: &std::path::Path) -> (Vec<Custom>, Vec<String>) {
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("json"))).collect())
+        .unwrap_or_default();
+    files.sort();
+    let (mut out, mut errors) = (Vec::new(), Vec::new());
+    for path in files {
+        let stem = path.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let file: ThemeFile = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string())) {
+            Ok(f) => f,
+            Err(e) => {
+                errors.push(format!("{}: {e}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                continue;
+            }
+        };
+        let index = THEME_COUNT + out.len();
+        let id = if THEME_IDS.contains(&stem.as_str()) { format!("{stem}-custom") } else { stem.clone() };
+        let (theme, problems) = from_file(&file, index, leak(id), &stem);
+        out.push(Custom { theme, path, problems });
+    }
+    (out, errors)
+}
+
+fn from_file(f: &ThemeFile, index: usize, id: &'static str, stem: &str) -> (Theme, Vec<String>) {
+    let base = f.base.as_deref().and_then(Theme::by_id).unwrap_or_else(|| Theme::get(0));
+    let mut t = base;
+    t.index = index;
+    t.id = id;
+    t.name = leak(f.name.clone().unwrap_or_else(|| stem.to_string()));
+    let mut problems = Vec::new();
+    for (k, v) in &f.colors {
+        match (t.p.token_mut(k), parse_hex(v)) {
+            (Some(slot), Some(c)) => *slot = c,
+            (None, _) => problems.push(format!("\"{k}\" isn't a colour token.")),
+            (_, None) => problems.push(format!("\"{k}\": \"{v}\" isn't #rrggbb or #rrggbbaa.")),
+        }
+    }
+    let c = &mut t.c;
+    if let Some(k) = f.kanji.as_deref().and_then(|k| k.chars().next()) {
+        c.kanji = k;
+    }
+    c.corner = f.corner.map_or(c.corner, |v| v.clamp(0.0, 32.0));
+    c.corner_sm = f.corner_sm.map_or(c.corner_sm, |v| v.clamp(0.0, 24.0));
+    c.chamfer = f.chamfer.map_or(c.chamfer, |v| v.clamp(0.0, 24.0));
+    c.upper = f.upper.unwrap_or(c.upper);
+    c.track = f.track.map_or(c.track, |v| v.clamp(-0.1, 0.2));
+    c.glass = f.glass.map_or(c.glass, |v| v.clamp(0.6, 1.0));
+    c.blur = f.blur.map_or(c.blur, |v| v.clamp(0.0, 48.0));
+    if let Some(d) = &f.display {
+        match FACES.iter().find(|x| x.0 == d.as_str()) {
+            Some(x) => c.display = x.0,
+            None => problems.push(format!("\"display\": \"{d}\" isn't one of the display faces.")),
+        }
+    }
+    if let Some(v) = &f.visualizer {
+        match VIZ_NAMES.iter().find(|x| x.0 == v.as_str()) {
+            Some(x) => c.viz = x.1,
+            None => problems.push(format!("\"visualizer\": \"{v}\" isn't one of bars, segments, peaks, line, rain, mirror, off.")),
+        }
+    }
+    match &f.glow {
+        Some(None) => c.glow = None,
+        Some(Some(g)) => c.glow = parse_hex(g).or(c.glow),
+        None => {}
+    }
+    problems.extend(check(&t.p));
+    (t, problems)
+}
+
+/// Writes `t` as a theme file to edit, named after it, and returns its path.
+pub fn duplicate(t: &Theme, dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let stem = format!("{}-copy", t.id);
+    let path = (1..).map(|n| dir.join(if n == 1 { format!("{stem}.json") } else { format!("{stem}-{n}.json") })).find(|p| !p.exists()).unwrap_or_else(|| dir.join("theme.json"));
+    let mut p = t.p;
+    let colors = TOKEN_NAMES.iter().map(|n| (n.to_string(), hex_alpha(*p.token_mut(n).expect("token")))).collect();
+    let f = ThemeFile {
+        name: Some(format!("{} (copy)", t.name)),
+        base: Some(t.scene.to_string()),
+        kanji: Some(t.c.kanji.to_string()),
+        corner: Some(t.c.corner),
+        corner_sm: Some(t.c.corner_sm),
+        chamfer: Some(t.c.chamfer),
+        display: Some(t.c.display.to_string()),
+        upper: Some(t.c.upper),
+        track: Some(t.c.track),
+        glow: Some(t.c.glow.map(hex_alpha)),
+        visualizer: VIZ_NAMES.iter().find(|x| x.1 == t.c.viz).map(|x| x.0.to_string()),
+        glass: Some(t.c.glass),
+        blur: Some(t.c.blur),
+        colors,
+    };
+    std::fs::write(&path, serde_json::to_string_pretty(&f).map_err(std::io::Error::other)?)?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn built_in_palettes_pass_their_own_check() {
+        for t in Theme::all() {
+            assert!(check(&t.p).is_empty(), "{}: {:?}", t.id, check(&t.p));
+        }
+    }
+
+    #[test]
+    fn a_duplicate_loads_back_the_same() {
+        let d = std::env::temp_dir().join(format!("ongaku-themes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let src = Theme::get(6);
+        let path = duplicate(&src, &d).unwrap();
+        let (list, errors) = load_custom(&d);
+        assert!(errors.is_empty(), "{errors:?}");
+        let t = list[0].theme;
+        assert_eq!((t.index, t.scene, t.c.viz, t.c.chamfer), (THEME_COUNT, "netrunner", Viz::Rain, src.c.chamfer));
+        assert_eq!(hex(t.p.accent), hex(src.p.accent));
+        assert_eq!(t.p.scrim.to_srgba_unmultiplied(), src.p.scrim.to_srgba_unmultiplied());
+        // A failing pair is listed, and the theme still loads.
+        let mut f: ThemeFile = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        f.colors.insert("ink-muted".into(), "#3a3f45".into());
+        std::fs::write(&path, serde_json::to_string(&f).unwrap()).unwrap();
+        let (list, _) = load_custom(&d);
+        assert_eq!(list.len(), 1);
+        assert!(list[0].problems.iter().any(|p| p.starts_with("ink-muted on surface")), "{:?}", list[0].problems);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn accent_override_refuses_what_cant_carry_text() {
+        let t = Theme::get(0);
+        let p = with_accent(&t.p, rgb(0x4a90e2)).unwrap();
+        assert!(contrast(p.on_accent, p.accent) >= 4.5);
+        assert!(contrast(p.accent_ink, p.surface) >= 4.5);
+        // Too close to Studio's mint book colour.
+        assert!(with_accent(&t.p, t.p.book).is_err());
+    }
 }

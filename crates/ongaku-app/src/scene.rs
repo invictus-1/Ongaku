@@ -24,7 +24,7 @@ const DECK_HORIZON_INSET: f32 = 156.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spec {
-    pub theme: usize,
+    pub theme: Theme,
     /// Logical size.
     pub w: u32,
     pub h: u32,
@@ -223,7 +223,7 @@ pub fn sun_x(deck: bool) -> f32 {
 }
 
 fn build_svg(spec: &Spec) -> String {
-    let t = Theme::get(spec.theme);
+    let t = spec.theme;
     let p = t.p;
     let (w, h) = (spec.w as f32, spec.h as f32);
     let hz = horizon(h, spec.deck);
@@ -231,7 +231,7 @@ fn build_svg(spec: &Spec) -> String {
     let _ = write!(g.s, r#"<rect width="{w}" height="{h}" fill="{}"/>"#, hex(p.bg));
 
     // Sky (behind the glows: the glows tint it).
-    let sky = match t.id {
+    let sky = match t.scene {
         "netrunner" => Some(vec![
             (0.0, p.bg, 1.0),
             (0.42, mix_ok(p.bg, 86.0, p.book), 1.0),
@@ -245,7 +245,7 @@ fn build_svg(spec: &Spec) -> String {
     // Atmosphere: soft light from the corners (the cover's colour in the first glow).
     let b = (-0.08 * w, -0.08 * h, 1.16 * w, 1.16 * h);
     let tint = spec.tint;
-    let atmos = |g: &mut Svg| match t.id {
+    let atmos = |g: &mut Svg| match t.scene {
         "studio" => {
             g.glow(tint, 24.0, 60.0, 55.0, 10.0, 6.0, b);
             g.glow(p.book, 14.0, 50.0, 45.0, 94.0, 98.0, b);
@@ -284,7 +284,7 @@ fn build_svg(spec: &Spec) -> String {
     // The big kanji in the corner.
     if t.c.mark_opacity > 0.0 {
         let fs = (w.min(h) * 0.64).min(600.0);
-        let family = if t.id == "kissa" { "Yu Mincho" } else { "Yu Gothic" };
+        let family = if t.scene == "kissa" { "Yu Mincho" } else { "Yu Gothic" };
         let _ = write!(
             g.s,
             r#"<text x="{}" y="{}" font-family="{family}" font-weight="700" font-size="{fs}" text-anchor="end" fill="{}" fill-opacity="{}">{}</text>"#,
@@ -304,13 +304,13 @@ fn build_svg(spec: &Spec) -> String {
         let _ = write!(g.defs, r#"<clipPath id="{clip}"><rect width="{w}" height="{hz}"/></clipPath>"#);
         let _ = write!(g.s, r#"<g clip-path="url(#{clip})"><rect width="{w}" height="{hz}" fill="url(#{id})"/>"#);
         atmos(&mut g);
-        if t.id == "synthwave" {
+        if t.scene == "synthwave" {
             sun(&mut g, &t, w, h, hz, spec.deck);
         }
         g.s.push_str("</g>");
     }
 
-    match t.id {
+    match t.scene {
         "synthwave" => {
             // Stars in the upper sky: a 420×260 tile of six, fading towards the horizon.
             let sh = hz * 0.7;
@@ -552,7 +552,7 @@ fn render(spec: &Spec, fonts: &Arc<usvg::fontdb::Database>) -> (ColorImage, Colo
         Ok(tree) => resvg::render(&tree, tiny_skia::Transform::from_scale(pw as f32 / spec.w as f32, ph as f32 / spec.h as f32), &mut pix.as_mut()),
         Err(e) => log::error!("scene svg: {e}"),
     }
-    let t = Theme::get(spec.theme);
+    let t = spec.theme;
     native_layers(&mut pix, &t, spec);
     let blurred = glass_blur(&pix, t.c.blur * spec.scale);
     let sharp = ColorImage::from_rgba_premultiplied([pw as usize, ph as usize], pix.data());
@@ -573,7 +573,7 @@ fn native_layers(pix: &mut tiny_skia::Pixmap, t: &Theme, spec: &Spec) {
     // Anti-aliased coverage of a line `width` logical px wide at that distance.
     let cover = |dist: f32, width: f32| ((width / 2.0 - dist) * s + 0.5).clamp(0.0, 1.0);
     let line = t.p.line.to_srgba_unmultiplied();
-    let texture: Option<Box<dyn Fn(f32, f32) -> f32>> = match t.id {
+    let texture: Option<Box<dyn Fn(f32, f32) -> f32>> = match t.scene {
         "liner" => Some(Box::new(|x: f32, y: f32| {
             let _ = x;
             let mask = (1.0 - y / (0.42 * h)).clamp(0.0, 1.0);
@@ -601,7 +601,7 @@ fn native_layers(pix: &mut tiny_skia::Pixmap, t: &Theme, spec: &Spec) {
         })),
         _ => None,
     };
-    let scan = matches!(t.id, "hifi" | "netrunner");
+    let scan = matches!(t.scene, "hifi" | "netrunner");
     let sunk = t.p.surface_sunken.to_srgba_unmultiplied();
     let data = pix.data_mut();
     for py in 0..ph {
@@ -707,7 +707,7 @@ pub fn paint_live(painter: &Painter, rect: Rect, t: &Theme, time: f64, playing: 
     let p = t.p;
     let (w, h) = (rect.width(), rect.height());
     let hz = rect.top() + horizon(h, deck);
-    match t.id {
+    match t.scene {
         "synthwave" => grid_floor(painter, rect, hz, t, time, sun_x(deck)),
         "netrunner" => rain(painter, rect, &p, time),
         "club" => {
@@ -738,7 +738,7 @@ pub fn paint_live(painter: &Painter, rect: Rect, t: &Theme, time: f64, playing: 
 
 /// True if the theme has anything that moves while music plays.
 pub fn has_live(t: &Theme) -> bool {
-    matches!(t.id, "synthwave" | "netrunner" | "club" | "cassette" | "kissa" | "hifi")
+    matches!(t.scene, "synthwave" | "netrunner" | "club" | "cassette" | "kissa" | "hifi")
 }
 
 pub fn vgradient(painter: &Painter, r: Rect, stops: &[(f32, Color32)]) {
@@ -939,7 +939,7 @@ mod tests {
     fn every_theme_builds_valid_svg() {
         let fonts = Arc::new(usvg::fontdb::Database::new());
         for i in 0..crate::theme::THEME_COUNT {
-            let spec = Spec { theme: i, w: 640, h: 420, scale: 1.0, tint: Theme::get(i).p.accent, deck: i % 2 == 1 };
+            let spec = Spec { theme: Theme::get(i), w: 640, h: 420, scale: 1.0, tint: Theme::get(i).p.accent, deck: i % 2 == 1 };
             let svg = build_svg(&spec);
             let opt = usvg::Options { fontdb: fonts.clone(), ..Default::default() };
             usvg::Tree::from_str(&svg, &opt).unwrap_or_else(|e| panic!("{}: {e}", Theme::get(i).id));
@@ -968,7 +968,7 @@ mod debug_render {
         let fonts = std::sync::Arc::new(super::font_db());
         for i in 0..crate::theme::THEME_COUNT {
             let t = crate::theme::Theme::get(i);
-            let spec = super::Spec { theme: i, w: 1280, h: 820, scale: 1.5, tint: t.p.accent, deck: false };
+            let spec = super::Spec { theme: crate::theme::Theme::get(i), w: 1280, h: 820, scale: 1.5, tint: t.p.accent, deck: false };
             let svg = super::build_svg(&spec);
             let opt = super::usvg::Options { fontdb: fonts.clone(), ..Default::default() };
             let t0 = std::time::Instant::now();

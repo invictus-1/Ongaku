@@ -10,6 +10,7 @@ mod app;
 mod art;
 mod chapters;
 mod icons;
+mod keys;
 mod library;
 mod scene;
 mod settings;

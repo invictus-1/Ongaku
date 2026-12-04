@@ -106,6 +106,8 @@ pub(crate) struct Chunk {
     pub(crate) last: bool,
     /// Source frames per frame of `data`: 1 unless the audio was sped up or slowed down.
     pub(crate) speed: f64,
+    /// The track's ReplayGain tags.
+    pub(crate) loudness: crate::dsp::Loudness,
 }
 
 struct Shared {
@@ -120,6 +122,9 @@ struct Shared {
     speed: Arc<AtomicU32>,
     status: Mutex<Status>,
     tap: Mutex<Tap>,
+    /// The equalizer and ReplayGain, and a count bumped on every change.
+    dsp: Mutex<crate::dsp::Dsp>,
+    dsp_rev: AtomicU64,
 }
 
 /// Frames of mono audio kept for analysis: enough for a 4096-point FFT plus slack.
@@ -188,6 +193,8 @@ impl Player {
             speed: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             status: Mutex::new(Status::default()),
             tap: Mutex::new(Tap::new()),
+            dsp: Mutex::new(crate::dsp::Dsp::default()),
+            dsp_rev: AtomicU64::new(0),
         });
         let (cmd_tx, cmd_rx) = unbounded();
         let (chunk_tx, chunk_rx) = bounded::<Chunk>(AHEAD_CHUNKS);
@@ -364,6 +371,15 @@ impl Player {
         }
     }
 
+    /// The equalizer and ReplayGain. Heard within a few milliseconds; nothing is re-decoded.
+    pub fn set_dsp(&self, dsp: crate::dsp::Dsp) {
+        let mut d = self.shared.dsp.lock().unwrap();
+        if *d != dsp {
+            *d = dsp;
+            self.shared.dsp_rev.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
     pub fn output(&self) -> OutputConfig {
         self.shared.config.lock().unwrap().clone()
     }
@@ -488,7 +504,7 @@ fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f
         let mut data = recycle.try_recv().unwrap_or_else(|_| Vec::with_capacity(CHUNK_FRAMES * 8));
         data.clear();
         let mut first_frame = src.position;
-        let (format, duration) = (src.format, src.duration());
+        let (format, duration, loudness) = (src.format, src.duration(), src.loudness);
         let more = match src.read(&mut data, CHUNK_FRAMES) {
             Ok(m) => m,
             Err(e) => {
@@ -525,7 +541,7 @@ fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f
         if data.is_empty() && !last {
             continue;
         }
-        let mut chunk = Chunk { generation, track, first_frame, format, duration, data, last, speed: chunk_speed };
+        let mut chunk = Chunk { generation, track, first_frame, format, duration, data, last, speed: chunk_speed, loudness };
         // Send, but keep answering commands while the output is full.
         loop {
             match out.send_timeout(chunk, Duration::from_millis(15)) {
@@ -621,6 +637,12 @@ impl SharedView {
     }
     pub fn tap(&self) -> std::sync::MutexGuard<'_, Tap> {
         self.inner.tap.lock().unwrap()
+    }
+    pub fn dsp_rev(&self) -> u64 {
+        self.inner.dsp_rev.load(Ordering::SeqCst)
+    }
+    pub fn dsp(&self) -> crate::dsp::Dsp {
+        self.inner.dsp.lock().unwrap().clone()
     }
 }
 

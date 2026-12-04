@@ -49,16 +49,22 @@ pub struct CoverRef<'a> {
     pub title: &'a str,
 }
 
+/// The theme and the colours it is drawn in (an accent override changes them).
+fn look_key(t: &Theme) -> u64 {
+    let c = |c: Color32| u32::from_le_bytes(c.to_array()) as u64;
+    ((t.index as u64) << 56) ^ (c(t.p.accent) << 24) ^ c(t.p.surface_raised) ^ (c(t.p.ink_faint) << 8)
+}
+
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 enum Key {
     Cover(u64, Size),
-    Placeholder(u32, usize),
-    Logo(usize),
+    Placeholder(u32, u64),
+    Logo(u64),
 }
 
 enum Job {
     Cover { key: u64, size: Size, file: PathBuf, stamp: i64 },
-    Placeholder { hash: u32, theme: usize },
+    Placeholder { hash: u32, theme: Box<Theme> },
 }
 
 struct Done {
@@ -105,7 +111,7 @@ impl ArtCache {
                     while let Ok(job) = jobs.recv() {
                         let done = match job {
                             Job::Cover { key, size, file, stamp } => Done { key: Key::Cover(key, size), image: load_cover(key, size, &file, stamp) },
-                            Job::Placeholder { hash, theme } => Done { key: Key::Placeholder(hash, theme), image: Some((placeholder(hash, &Theme::get(theme)), None)) },
+                            Job::Placeholder { hash, theme } => Done { key: Key::Placeholder(hash, look_key(&theme)), image: Some((placeholder(hash, &theme), None)) },
                         };
                         if dtx.send(done).is_err() {
                             break;
@@ -182,7 +188,7 @@ impl ArtCache {
 
     pub fn placeholder(&mut self, title: &str, theme: &Theme) -> Option<TextureId> {
         let frame = self.frame;
-        let key = Key::Placeholder(hash(title), theme.index);
+        let key = Key::Placeholder(hash(title), look_key(theme));
         match self.map.get_mut(&key) {
             Some((Entry::Ready(t, _), used)) => {
                 *used = frame;
@@ -191,7 +197,7 @@ impl ArtCache {
             Some(_) => None,
             None => {
                 self.map.insert(key, (Entry::Loading, frame));
-                let _ = self.tx.send(Job::Placeholder { hash: hash(title), theme: theme.index });
+                let _ = self.tx.send(Job::Placeholder { hash: hash(title), theme: Box::new(*theme) });
                 None
             }
         }
@@ -199,7 +205,7 @@ impl ArtCache {
 
     /// The Ongaku mark in this theme's accent.
     pub fn logo(&mut self, ctx: &egui::Context, t: &Theme, svg: &str) -> TextureId {
-        let key = Key::Logo(t.index);
+        let key = Key::Logo(look_key(t));
         if let Some((Entry::Ready(tex, _), _)) = self.map.get(&key) {
             return tex.id();
         }

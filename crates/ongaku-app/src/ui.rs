@@ -331,3 +331,46 @@ pub fn segmented(ui: &mut Ui, t: &Theme, id: &str, r: Rect, options: &[&str], va
     }
     out
 }
+
+/// `.og-switch`: a 40×22 pill; on, it fills with `tone` and the knob slides right.
+pub fn toggle(ui: &mut Ui, t: &Theme, id: &str, r: Rect, on: bool, tone: Color32, on_tone: Color32) -> bool {
+    let resp = ui.interact(r, ui.scope_id().with(id), Sense::click());
+    hover_cursor(ui, &resp);
+    let p = ui.painter();
+    let pill = Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(40.0, 22.0));
+    let anim = ui.ctx().animate_bool_with_time(ui.scope_id().with((id, "k")), on, 0.12);
+    if on {
+        p.rect_filled(pill, 11.0, tone);
+    } else {
+        p.rect_filled(pill, 11.0, t.p.surface_sunken);
+        p.rect_stroke(pill, 11.0, Stroke::new(1.5, if resp.hovered() { t.p.ink_muted } else { t.p.line_strong }), StrokeKind::Inside);
+    }
+    let x = pill.left() + 3.0 + 7.0 + 17.0 * anim;
+    p.circle_filled(pos2(x, pill.center().y), 7.0, if on { on_tone } else { t.p.ink_muted });
+    resp.clicked()
+}
+
+/// `.og-vslider`: a vertical slider from `-range` at the bottom to `range` at the top, filled
+/// from the zero line. Returns the new value while dragged or clicked.
+pub fn vslider(ui: &mut Ui, t: &Theme, id: &str, r: Rect, value: f32, range: f32, enabled: bool) -> Option<f32> {
+    let resp = ui.interact(r, ui.scope_id().with(id), Sense::click_and_drag());
+    hover_cursor(ui, &resp);
+    let p = ui.painter();
+    let track = Rect::from_center_size(r.center(), vec2(4.0, r.height() - 14.0));
+    p.rect_filled(track, 2.0, t.p.line);
+    let mid = track.center().y;
+    p.line_segment([pos2(track.left() - 4.0, mid), pos2(track.right() + 4.0, mid)], Stroke::new(1.0, t.p.line_strong));
+    let y = mid - (value / range).clamp(-1.0, 1.0) * track.height() / 2.0;
+    let fill = Rect::from_min_max(pos2(track.left(), y.min(mid)), pos2(track.right(), y.max(mid)));
+    p.rect_filled(fill, 2.0, if enabled { t.p.accent } else { t.p.ink_faint });
+    p.circle_filled(pos2(track.center().x, y), 7.0 + 3.0, t.p.surface_sunken);
+    p.circle_filled(pos2(track.center().x, y), 7.0, if resp.hovered() || resp.dragged() { t.p.ink } else { alpha(t.p.ink, 0.9) });
+    if resp.dragged() || resp.clicked() {
+        let pp = resp.interact_pointer_pos()?;
+        let v = ((mid - pp.y) / (track.height() / 2.0)).clamp(-1.0, 1.0) * range;
+        // Half-dB steps, and a little snap to zero.
+        let v = (v * 2.0).round() / 2.0;
+        return Some(if v.abs() < 0.6 { 0.0 } else { v });
+    }
+    None
+}

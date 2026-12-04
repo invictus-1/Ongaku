@@ -108,6 +108,10 @@ impl App {
         }
 
         let mut by = r.bottom() - 16.0 - 34.0;
+        if self.nav_item(ui, r, by, "Settings", "tune", None, self.view == View::Settings, false) {
+            self.open_settings();
+        }
+        by -= 36.0;
         if self.nav_item(ui, r, by, "Add folder", "plus", None, false, false)
             && let Some(dir) = rfd::FileDialog::new().set_title("Add a music folder").pick_folder()
         {
@@ -197,7 +201,7 @@ impl App {
     fn main_view(&mut self, ui: &mut Ui, r: Rect, src: GlassSource) {
         let inner = r.shrink(SPACE_5);
         let book_view = matches!(self.view, View::Shelf | View::Book(_) | View::Bookmarks);
-        if self.lib.tracks.is_empty() && !matches!(self.view, View::Themes) && !(book_view && self.loaded) {
+        if self.lib.tracks.is_empty() && !matches!(self.view, View::Themes | View::Settings) && !(book_view && self.loaded) {
             if self.loaded || self.scanning.is_some() {
                 self.empty_state(ui, inner, src);
             }
@@ -255,6 +259,7 @@ impl App {
             View::Shelf => self.books_page(ui, inner, src, None),
             View::Book(b) => self.books_page(ui, inner, src, Some(b)),
             View::Bookmarks => self.bookmarks_page(ui, inner, src),
+            View::Settings => self.settings_page(ui, inner, src),
         }
     }
 
@@ -793,7 +798,8 @@ impl App {
         let cw = (inner.width() - gap * (per_row - 1) as f32) / per_row as f32;
         let ch = 132.0;
         let mut pick = None;
-        for (i, th) in Theme::all().enumerate() {
+        let all = self.themes.clone();
+        for (i, th) in all.into_iter().enumerate() {
             let (row, col) = (i / per_row, i % per_row);
             let r = Rect::from_min_size(pos2(inner.left() + col as f32 * (cw + gap), top + row as f32 * (ch + gap)), vec2(cw, ch));
             let resp = ui.interact(r, ui.scope_id().with(("theme", i)), Sense::click());
@@ -808,7 +814,7 @@ impl App {
             let card = Rect::from_min_max(pos2(r.left() + 12.0, r.top() + 18.0), r.max - vec2(12.0, 12.0));
             w::fill(p, card, &th, th.c.corner_sm, th.p.surface);
             w::display(p, &th, th.name, 17.0, card.left() + 12.0, card.top() + 10.0, card.width() - 24.0, th.p.ink);
-            let sub = w::line(p, THEME_NOTES[i], w::font(12.0), th.p.ink_muted, card.width() - 24.0);
+            let sub = w::line(p, THEME_NOTES.get(i).copied().unwrap_or("Your theme"), w::font(12.0), th.p.ink_muted, card.width() - 24.0);
             w::put(p, sub, card.left() + 12.0, card.top() + 46.0);
             let cy = card.bottom() - 22.0;
             p.circle_filled(pos2(card.left() + 24.0, cy), 12.0, th.p.accent);
@@ -816,17 +822,18 @@ impl App {
             let track = Rect::from_min_max(pos2(card.left() + 46.0, cy - 2.0), pos2(card.right() - 12.0, cy + 2.0));
             p.rect_filled(track, 2.0, th.p.surface_sunken);
             p.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * 0.42, 4.0)), 2.0, th.p.accent);
-            let edge = if th.index == t.index { egui::Stroke::new(2.0, t.p.focus) } else if resp.hovered() { egui::Stroke::new(1.0, t.p.line_strong) } else { egui::Stroke::new(1.0, t.p.line) };
+            let edge = if th.index == self.base.index { egui::Stroke::new(2.0, t.p.focus) } else if resp.hovered() { egui::Stroke::new(1.0, t.p.line_strong) } else { egui::Stroke::new(1.0, t.p.line) };
             let pts = w::outline(r, th.c.corner, th.c.chamfer);
             let mut closed = pts.clone();
             closed.push(pts[0]);
             p.add(egui::Shape::line(closed, edge));
-            let resp = resp.on_hover_text(format!("Ctrl {}", i + 1));
+            let resp = if i < theme::THEME_COUNT { resp.on_hover_text(format!("Ctrl {}", i + 1)) } else { resp };
             if resp.clicked() {
                 pick = Some(i);
             }
         }
         if let Some(i) = pick {
+            self.settings.match_windows = false;
             self.set_theme(ui.ctx(), i);
         }
     }
@@ -992,7 +999,7 @@ impl App {
 
     pub(crate) fn output_button(&mut self, ui: &mut Ui, ex: Rect) {
         let t = self.t;
-        let exclusive = self.settings.exclusive;
+        let exclusive = self.settings.playback.exclusive;
         let er = w::icon_button(ui, &mut self.icons, &t, "bar-exclusive", ex, "headphones", 18.0, exclusive);
         let tip = match &self.output {
             Some(o) => format!(
@@ -1007,8 +1014,8 @@ impl App {
             None => format!("Click for {} mode", if exclusive { "shared" } else { "exclusive" }),
         };
         if er.on_hover_text(tip).clicked() {
-            self.settings.exclusive = !exclusive;
-            self.player.set_output(OutputConfig { device: self.player.output().device, exclusive: self.settings.exclusive });
+            self.settings.playback.exclusive = !exclusive;
+            self.player.set_output(OutputConfig { device: self.player.output().device, exclusive: self.settings.playback.exclusive });
             self.save_settings();
         }
     }

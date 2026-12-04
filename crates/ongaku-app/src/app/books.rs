@@ -18,9 +18,6 @@ use crate::ui::{self as w, GlassSource};
 pub(crate) const SPEEDS: [f32; 7] = [0.8, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
 /// Sleep choices: minutes, 0 for off, `u32::MAX` for the end of the chapter.
 const SLEEPS: [(&str, u32); 6] = [("Off", 0), ("15 m", 15), ("30 m", 30), ("45 m", 45), ("60 m", 60), ("End of chapter", u32::MAX)];
-const SKIP: f64 = 30.0;
-/// Resume starts this far back, to catch the sentence again.
-const REWIND: f64 = 5.0;
 /// A jump further than this offers "Back to …".
 const FAR: f64 = 60.0;
 /// How often the place is saved while playing.
@@ -115,8 +112,14 @@ impl App {
         self.lib.books.iter().position(|b| &b.id == id)
     }
 
+    /// A book heard for the first time starts at the default speed from Settings.
     pub(crate) fn book_state(&self, b: usize) -> BookState {
-        self.book_states.get(&self.lib.books[b].id).cloned().unwrap_or_default()
+        self.book_states.get(&self.lib.books[b].id).cloned().unwrap_or(BookState { speed: self.settings.books.speed, ..Default::default() })
+    }
+
+    /// Seconds the back or forward buttons move (Settings › Audiobooks).
+    pub(crate) fn skip_secs(&self, fwd: bool) -> f64 {
+        (if fwd { self.settings.books.skip_forward } else { self.settings.books.skip_back }) as f64
     }
 
     /// Book seconds being heard.
@@ -193,7 +196,7 @@ impl App {
         let pos = match at {
             Some(t) => t,
             None if st.finished => 0.0,
-            None => st.position - REWIND,
+            None => st.position - self.settings.books.rewind as f64,
         };
         let pos = pos.clamp(0.0, (book.duration - 1.0).max(0.0));
         st.finished = false;
@@ -556,10 +559,11 @@ impl App {
         let t = self.t;
         let resp = w::icon_button(ui, &mut self.icons, &t, id, r, if fwd { "skip-fwd" } else { "skip-back" }, size, false);
         let p = ui.painter();
-        let g = w::line(p, &format!("{}", SKIP as u32), w::mono((size * 0.36).round()), if resp.hovered() { t.p.ink } else { t.p.ink_muted }, 40.0);
+        let secs = self.skip_secs(fwd) as u32;
+        let g = w::line(p, &format!("{secs}"), w::mono((size * 0.36).round()), if resp.hovered() { t.p.ink } else { t.p.ink_muted }, 40.0);
         let gw = g.size().x;
         w::put(p, g, r.center().x - gw / 2.0, r.center().y + size * 0.06);
-        let hint = if fwd { "Forward 30 seconds" } else { "Back 30 seconds" };
+        let hint = if fwd { format!("Forward {secs} seconds") } else { format!("Back {secs} seconds") };
         resp.on_hover_text(hint).clicked()
     }
 
@@ -741,13 +745,15 @@ impl App {
         let play = Rect::from_center_size(pos2(back.right() + 8.0 + 28.0, ty), vec2(56.0, 56.0));
         let fwd = Rect::from_center_size(pos2(play.right() + 8.0 + 24.0, ty), vec2(48.0, 48.0));
         if self.skip_button(ui, "bp-back", back, false, 24.0) {
-            if live { self.book_skip(-SKIP) } else { self.book_seek(b, pos - SKIP, false) }
+            let s = self.skip_secs(false);
+            if live { self.book_skip(-s) } else { self.book_seek(b, pos - s, false) }
         }
         if self.book_play_button(ui, "bp-play", play, playing).clicked() {
             if live && self.status.state != State::Stopped { self.player.toggle() } else { self.play_book(b, None, true) }
         }
         if self.skip_button(ui, "bp-fwd", fwd, true, 24.0) {
-            if live { self.book_skip(SKIP) } else { self.book_seek(b, pos + SKIP, false) }
+            let s = self.skip_secs(true);
+            if live { self.book_skip(s) } else { self.book_seek(b, pos + s, false) }
         }
         let label = "Bookmark";
         let bw = w::line(&p, label, w::font_sb(14.0), t.p.ink, 200.0).size().x + 32.0 + 26.0;
@@ -1302,10 +1308,10 @@ impl App {
         let fwd = Rect::from_center_size(pos2(play_r.right() + 8.0 + step / 2.0, c.y), vec2(step, step));
         let isz = if big { 24.0 } else { 22.0 };
         if self.skip_button(ui, "bar-back", back, false, isz) {
-            self.book_skip(-SKIP);
+            self.book_skip(-self.skip_secs(false));
         }
         if self.skip_button(ui, "bar-fwd", fwd, true, isz) {
-            self.book_skip(SKIP);
+            self.book_skip(self.skip_secs(true));
         }
         let moon = Rect::from_center_size(pos2(back.left() - 8.0 - small / 2.0, c.y), vec2(small, small));
         let spd = Rect::from_center_size(pos2(fwd.right() + 8.0 + (small + 12.0) / 2.0, c.y), vec2(small + 12.0, small));

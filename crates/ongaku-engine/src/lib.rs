@@ -4,11 +4,13 @@
 //! - [`Player`] plays a queue: a decoder thread reads ahead across tracks (gapless), and an output
 //!   thread drives WASAPI. Seek, jump, pause, volume and status are cheap calls from any thread.
 
+mod dsp;
 mod output;
 mod player;
 mod source;
 mod stretch;
 
+pub use dsp::{Dsp, EQ_FREQS, EQ_RANGE, Loudness, ReplayGain};
 pub use output::{OutputDevice, output_devices};
 pub use player::{Backend, Event, OutputConfig, OutputInfo, Player, State, Status};
 pub use source::{Format, Source};

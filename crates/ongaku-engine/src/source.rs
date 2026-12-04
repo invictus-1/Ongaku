@@ -31,6 +31,8 @@ pub struct Source {
     pub position: u64,
     /// Frames still to drop after an accurate seek landed early.
     skip: u64,
+    /// ReplayGain tags.
+    pub loudness: crate::dsp::Loudness,
     scratch: Vec<f32>,
 }
 
@@ -42,7 +44,7 @@ impl Source {
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
             hint.with_extension(ext);
         }
-        let reader = symphonia::default::get_probe()
+        let mut reader = symphonia::default::get_probe()
             .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
             .with_context(|| format!("unsupported format: {}", path.display()))?;
         let track = reader.default_track(TrackType::Audio).ok_or_else(|| anyhow!("no audio track"))?;
@@ -57,6 +59,7 @@ impl Source {
             .make_audio_decoder(params, &AudioDecoderOptions::default())
             .context("unsupported codec")?;
         let (track_id, time_base, frames) = (track.id, track.time_base, track.num_frames);
+        let loudness = crate::dsp::Loudness::read(reader.as_mut());
         Ok(Self {
             reader,
             decoder,
@@ -66,6 +69,7 @@ impl Source {
             frames,
             position: 0,
             skip: 0,
+            loudness,
             scratch: Vec::new(),
         })
     }

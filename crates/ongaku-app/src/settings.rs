@@ -1,64 +1,339 @@
-//! What Ongaku remembers between runs: %APPDATA%\Ongaku\settings.txt, one `key = value` a line.
+//! What Ongaku remembers between runs: %APPDATA%\Ongaku\settings.json. The older settings.txt
+//! (one `key = value` a line) is read once if there is no settings.json yet, and left in place.
+//!
+//! Every field has a default, so a file from an older or newer version still loads: missing
+//! fields take their defaults and unknown ones are ignored.
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub theme: String,
-    pub volume: f32,
-    pub exclusive: bool,
+    /// Follow Windows' light or dark mode with these two themes.
+    pub match_windows: bool,
+    pub light_theme: String,
+    pub dark_theme: String,
     /// The Deck layout instead of Modern.
     pub deck: bool,
+    pub volume: f32,
+    pub look: Look,
+    pub playback: Playback,
+    pub books: BookPrefs,
+    pub keys: Keys,
+    pub startup: Startup,
+    #[serde(rename = "music_folders")]
     pub roots: Vec<PathBuf>,
     /// Folders whose contents are audiobooks.
+    #[serde(rename = "book_folders")]
     pub book_roots: Vec<PathBuf>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "studio".into(), volume: 0.8, exclusive: false, deck: false, roots: Vec::new(), book_roots: Vec::new() }
+        Self {
+            theme: "studio".into(),
+            match_windows: false,
+            light_theme: "liner".into(),
+            dark_theme: "studio".into(),
+            deck: false,
+            volume: 0.8,
+            look: Look::default(),
+            playback: Playback::default(),
+            books: BookPrefs::default(),
+            keys: Keys::default(),
+            startup: Startup::default(),
+            roots: Vec::new(),
+            book_roots: Vec::new(),
+        }
     }
 }
 
-fn path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Ongaku").join("settings.txt"))
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum VizPick {
+    /// Each theme's own visualizer.
+    #[default]
+    Theme,
+    Bars,
+    Segments,
+    Peaks,
+    Line,
+    Rain,
+    Mirror,
+    Off,
+}
+
+impl VizPick {
+    pub const ALL: [VizPick; 8] = [VizPick::Theme, VizPick::Bars, VizPick::Segments, VizPick::Peaks, VizPick::Line, VizPick::Rain, VizPick::Mirror, VizPick::Off];
+    pub const LABELS: [&str; 8] = ["Theme", "Bars", "LED", "Peaks", "Line", "Rain", "Mirror", "Off"];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Glow {
+    #[default]
+    On,
+    Soft,
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SceneMode {
+    /// Moves with the music.
+    #[default]
+    Full,
+    /// The picture without the moving layer.
+    Still,
+    /// The theme's colours only.
+    Plain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Glass {
+    Clear,
+    #[default]
+    Frosted,
+    Solid,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    pub visualizer: VizPick,
+    /// The visualizer strip across the Deck.
+    pub strip: bool,
+    pub glow: Glow,
+    pub scene: SceneMode,
+    /// The scene's glow takes the playing album's colour.
+    pub follow_album: bool,
+    pub glass: Glass,
+    /// `#rrggbb`, replacing the theme's accent when it passes the contrast check.
+    pub accent: Option<String>,
+    /// Shorter rows in lists.
+    pub compact: bool,
+    /// Interface size, in percent (90 to 130).
+    pub size: u32,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self { visualizer: VizPick::Theme, strip: true, glow: Glow::On, scene: SceneMode::Full, follow_album: true, glass: Glass::Frosted, accent: None, compact: false, size: 100 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Rg {
+    #[default]
+    Off,
+    Track,
+    Album,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Playback {
+    /// WASAPI exclusive mode: bit-perfect at 100% volume.
+    pub exclusive: bool,
+    /// Output device id; none follows the Windows default.
+    pub device: Option<String>,
+    pub replay_gain: Rg,
+    /// dB added to tracks that have ReplayGain tags.
+    pub preamp: f32,
+    pub eq: bool,
+    /// dB per band: 31, 62, 125, 250, 500 Hz, 1, 2, 4, 8, 16 kHz.
+    pub bands: [f32; 10],
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        Self { exclusive: false, device: None, replay_gain: Rg::Off, preamp: 0.0, eq: false, bands: [0.0; 10] }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BookPrefs {
+    /// Seconds the back and forward buttons move.
+    pub skip_back: u32,
+    pub skip_forward: u32,
+    /// Seconds a book starts before where it stopped.
+    pub rewind: u32,
+    /// Speed for a book heard for the first time.
+    pub speed: f32,
+}
+
+impl Default for BookPrefs {
+    fn default() -> Self {
+        Self { skip_back: 30, skip_forward: 30, rewind: 5, speed: 1.0 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Keys {
+    /// Action id → keys, inside Ongaku. Actions not listed keep their default.
+    pub app: BTreeMap<String, String>,
+    /// Hotkeys that work while another app has focus.
+    pub global_on: bool,
+    pub global: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Startup {
+    /// "last", or a view name ("songs", "albums", "shelf", ...).
+    pub view: String,
+    /// Bring back the queue and the book, paused where they were.
+    pub resume: bool,
+}
+
+impl Default for Startup {
+    fn default() -> Self {
+        Self { view: "last".into(), resume: true }
+    }
+}
+
+/// `%APPDATA%\Ongaku`.
+pub fn dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Ongaku"))
 }
 
 impl Settings {
     pub fn load() -> Self {
+        dir().map_or_else(Self::default, |d| Self::load_from(&d))
+    }
+
+    pub fn load_from(dir: &Path) -> Self {
+        let json = dir.join("settings.json");
+        match std::fs::read_to_string(&json) {
+            Ok(text) => match serde_json::from_str::<Settings>(&text) {
+                Ok(s) => s.clean(),
+                Err(e) => {
+                    // Keep the broken file for the listener to fix; start from the defaults.
+                    log::warn!("settings.json: {e}");
+                    let _ = std::fs::rename(&json, dir.join("settings.json.bad"));
+                    Self::default()
+                }
+            },
+            Err(_) => std::fs::read_to_string(dir.join("settings.txt")).map_or_else(|_| Self::default(), |t| Self::from_txt(&t)),
+        }
+    }
+
+    /// The first settings file: `key = value` lines.
+    fn from_txt(text: &str) -> Self {
         let mut s = Self::default();
-        let Some(text) = path().and_then(|p| std::fs::read_to_string(p).ok()) else {
-            return s;
-        };
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             let v = v.trim();
             match k.trim() {
                 "theme" => s.theme = v.to_string(),
                 "volume" => s.volume = v.parse().unwrap_or(s.volume),
-                "exclusive" => s.exclusive = v == "true",
+                "exclusive" => s.playback.exclusive = v == "true",
                 "layout" => s.deck = v == "deck",
                 "folder" => s.roots.push(PathBuf::from(v)),
                 "book_folder" => s.book_roots.push(PathBuf::from(v)),
                 _ => {}
             }
         }
-        s
+        s.clean()
+    }
+
+    /// Values a hand-edited file might have put out of range.
+    fn clean(mut self) -> Self {
+        self.volume = if self.volume.is_finite() { self.volume.clamp(0.0, 1.0) } else { 0.8 };
+        self.look.size = self.look.size.clamp(90, 130);
+        for b in &mut self.playback.bands {
+            *b = if b.is_finite() { b.clamp(-12.0, 12.0) } else { 0.0 };
+        }
+        self.playback.preamp = if self.playback.preamp.is_finite() { self.playback.preamp.clamp(-12.0, 12.0) } else { 0.0 };
+        self.books.speed = if self.books.speed.is_finite() { self.books.speed.clamp(0.5, 3.0) } else { 1.0 };
+        self.books.skip_back = self.books.skip_back.clamp(5, 300);
+        self.books.skip_forward = self.books.skip_forward.clamp(5, 300);
+        self.books.rewind = self.books.rewind.min(60);
+        self
     }
 
     pub fn save(&self) {
-        let Some(p) = path() else { return };
-        let layout = if self.deck { "deck" } else { "modern" };
-        let mut out = format!("theme = {}\nvolume = {:.3}\nexclusive = {}\nlayout = {layout}\n", self.theme, self.volume, self.exclusive);
-        for r in &self.roots {
-            out += &format!("folder = {}\n", r.display());
+        if let Some(d) = dir() {
+            self.save_to(&d);
         }
-        for r in &self.book_roots {
-            out += &format!("book_folder = {}\n", r.display());
+    }
+
+    /// Writes settings.json whole, through a temporary file, so a crash never leaves half a file.
+    pub fn save_to(&self, dir: &Path) {
+        let Ok(text) = serde_json::to_string_pretty(self) else { return };
+        let _ = std::fs::create_dir_all(dir);
+        let tmp = dir.join("settings.json.tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, dir.join("settings.json"));
         }
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
+    }
+
+    /// The engine's view of the playback settings.
+    pub fn dsp(&self) -> ongaku_engine::Dsp {
+        let p = &self.playback;
+        ongaku_engine::Dsp {
+            eq: p.eq,
+            bands: p.bands,
+            replay_gain: match p.replay_gain {
+                Rg::Off => ongaku_engine::ReplayGain::Off,
+                Rg::Track => ongaku_engine::ReplayGain::Track,
+                Rg::Album => ongaku_engine::ReplayGain::Album,
+            },
+            preamp: p.preamp,
         }
-        let _ = std::fs::write(p, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ongaku-settings-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn the_old_file_is_read_once_and_kept() {
+        let d = temp("migrate");
+        std::fs::write(d.join("settings.txt"), "theme = netrunner\nvolume = 0.650\nexclusive = true\nlayout = deck\nfolder = D:\\Music\nbook_folder = D:\\Books\n").unwrap();
+        let s = Settings::load_from(&d);
+        assert_eq!(s.theme, "netrunner");
+        assert!((s.volume - 0.65).abs() < 1e-6);
+        assert!(s.playback.exclusive && s.deck);
+        assert_eq!(s.roots, vec![PathBuf::from("D:\\Music")]);
+        assert_eq!(s.book_roots, vec![PathBuf::from("D:\\Books")]);
+        s.save_to(&d);
+        assert!(d.join("settings.txt").exists(), "the old file stays as it was");
+        assert_eq!(Settings::load_from(&d), s, "settings.json wins from now on");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn missing_and_unknown_fields_and_bad_values() {
+        let d = temp("partial");
+        std::fs::write(d.join("settings.json"), r#"{ "theme": "kissa", "look": { "size": 400, "glass": "solid" }, "playback": { "bands": [99, 0, 0, 0, 0, 0, 0, 0, 0, -3] }, "from_the_future": 1 }"#).unwrap();
+        let s = Settings::load_from(&d);
+        assert_eq!(s.theme, "kissa");
+        assert_eq!(s.look.size, 130);
+        assert_eq!(s.look.glass, Glass::Solid);
+        assert_eq!(s.look.scene, SceneMode::Full);
+        assert_eq!(s.playback.bands[0], 12.0);
+        assert_eq!(s.playback.bands[9], -3.0);
+        assert_eq!(s.books.skip_back, 30);
+        std::fs::write(d.join("settings.json"), "{ not json").unwrap();
+        assert_eq!(Settings::load_from(&d), Settings::default());
+        assert!(d.join("settings.json.bad").exists(), "a broken file is kept aside, not overwritten");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
