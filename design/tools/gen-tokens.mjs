@@ -105,7 +105,7 @@ for (const t of themes.map((x) => x.id)) {
 }
 // Text sits on glass (surface at GLASS %) over the scene. Check it over the brightest scene colours,
 // and over ink (Kissa's watermark is ink at 4.5%, well under the 16% the worst glass lets through).
-const GLASS = { studio: 86, liner: 90, hifi: 86, cassette: 90, club: 92, kissa: 86, netrunner: 84, synthwave: 88 };
+const GLASS = { studio: 86, liner: 90, hifi: 86, cassette: 90, club: 92, kissa: 86, netrunner: 87, synthwave: 88 };
 const mixHex = (a, b, wa) => '#' + [0, 2, 4].map((i) => Math.round(parseInt(a.slice(1 + i, 3 + i), 16) * wa + parseInt(b.slice(1 + i, 3 + i), 16) * (1 - wa)).toString(16).padStart(2, '0')).join('');
 for (const t of themes.map((x) => x.id)) {
   const surf = hex(P.surface[1][t], t);
@@ -118,7 +118,7 @@ for (const t of themes.map((x) => x.id)) {
     cassette: [c('accent'), c('viz-mid'), c('book')],
     club: [mixHex(c('accent'), bg, 0.9), mixHex(c('book'), bg, 0.8)],
     kissa: [mixHex(c('viz-mid'), bg, 0.24), mixHex(c('book'), bg, 0.1)],
-    netrunner: [mixHex(c('accent'), bg, 0.22), mixHex(c('book'), bg, 0.3), mixHex(c('viz-mid'), bg, 0.3)],
+    netrunner: [mixHex(c('accent'), bg, 0.48), mixHex('#7a2a8c', bg, 0.34), mixHex(c('accent'), bg, 0.55), mixHex(c('book'), bg, 0.55)], // horizon smog; neon signs as the glass blur averages them
     synthwave: [c('viz-peak'), c('viz-mid'), c('accent')],
   }[t];
   for (const under of [bg, ...UNDER]) {

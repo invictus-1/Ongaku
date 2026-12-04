@@ -1,4 +1,4 @@
-/* @ds-bundle: {"format":4,"namespace":"Ongaku","components":[{"name":"Icon"},{"name":"Button"},{"name":"IconButton"},{"name":"Toggle"},{"name":"Segmented"},{"name":"Slider"},{"name":"SeekBar"},{"name":"Volume"},{"name":"PlayerBar"},{"name":"Spectrum"},{"name":"Equalizer"},{"name":"Art"},{"name":"AlbumTile"},{"name":"TrackRow"},{"name":"TrackList"},{"name":"FormatBadge"},{"name":"Sidebar"},{"name":"SearchField"},{"name":"BookCard"},{"name":"BookPlayer"},{"name":"ChapterList"},{"name":"BookmarkItem"},{"name":"ThemePicker"},{"name":"WaveSeek"},{"name":"Logo"},{"name":"Scene"},{"name":"Installer"}]} */
+/* @ds-bundle: {"format":4,"namespace":"Ongaku","components":[{"name":"Icon"},{"name":"Button"},{"name":"IconButton"},{"name":"Toggle"},{"name":"Segmented"},{"name":"Slider"},{"name":"SeekBar"},{"name":"Volume"},{"name":"PlayerBar"},{"name":"Spectrum"},{"name":"Equalizer"},{"name":"Art"},{"name":"AlbumTile"},{"name":"TrackRow"},{"name":"TrackList"},{"name":"FormatBadge"},{"name":"Sidebar"},{"name":"SearchField"},{"name":"BookCard"},{"name":"BookPlayer"},{"name":"ChapterList"},{"name":"BookmarkItem"},{"name":"ThemePicker"},{"name":"WaveSeek"},{"name":"Logo"},{"name":"Scene"},{"name":"Installer"},{"name":"FxText"}]} */
 (function () {
   'use strict';
   var React = window.React;
@@ -49,15 +49,67 @@
   }
 
   // Theme switch with a circular reveal from the click point. apply() must change the theme synchronously.
+  // Theme switch. The new theme is revealed in its own way (--og-switch, see motion.md): a circle from
+  // the click in Studio, a page wipe in Liner notes, a flicker in Hi-Fi, a glitch in Netrunner, and so on.
+  function switchReveal(kind, x, y, r) {
+    var c0 = 'circle(0px at ' + x + 'px ' + y + 'px)', c1 = 'circle(' + r + 'px at ' + x + 'px ' + y + 'px)', st = 'steps(1, end)';
+    switch (kind) {
+      case 'wipe': return [{ clipPath: ['inset(0 100% 0 0)', 'inset(0 0 0 0)'] }, { duration: 640, easing: 'cubic-bezier(0.65, 0, 0.35, 1)' }];
+      case 'flicker': return [[{ opacity: 0, easing: st }, { opacity: 0.85, easing: st, offset: 0.18 }, { opacity: 0.1, easing: st, offset: 0.28 }, { opacity: 1, easing: st, offset: 0.44 }, { opacity: 0.5, easing: st, offset: 0.56 }, { opacity: 1 }], { duration: 440 }];
+      case 'spring': return [{ clipPath: [c0, c1] }, { duration: 760, easing: 'cubic-bezier(0.34, 1.4, 0.64, 1)' }];
+      case 'cut': return [[{ clipPath: 'inset(0 100% 0 0)', filter: 'brightness(2.5)' }, { clipPath: 'inset(0 0 0 0)', filter: 'brightness(2.5)', offset: 0.6 }, { clipPath: 'inset(0 0 0 0)', filter: 'none' }], { duration: 240, easing: 'cubic-bezier(0.2, 0, 0, 1)' }];
+      case 'fade': return [{ opacity: [0, 1] }, { duration: 820, easing: 'cubic-bezier(0.65, 0, 0.35, 1)' }];
+      case 'glitch': return [[
+        { clipPath: 'inset(0 0 100% 0)', transform: 'none', easing: st },
+        { clipPath: 'inset(8% 0 64% 0)', transform: 'translateX(-14px)', easing: st, offset: 0.12 },
+        { clipPath: 'inset(46% 0 22% 0)', transform: 'translateX(12px)', easing: st, offset: 0.26 },
+        { clipPath: 'inset(0 0 52% 0)', transform: 'translateX(-6px)', easing: st, offset: 0.42 },
+        { clipPath: 'inset(22% 0 0 0)', transform: 'translateX(5px)', easing: st, offset: 0.58 },
+        { clipPath: 'inset(0 0 8% 0)', transform: 'translateX(-2px)', easing: st, offset: 0.74 },
+        { clipPath: 'inset(0 0 0 0)', transform: 'none' }], { duration: 420 }];
+      case 'scan': return [[{ clipPath: 'inset(0 0 100% 0)', filter: 'brightness(1.9) saturate(1.4)' }, { clipPath: 'inset(0 0 0 0)', filter: 'brightness(1.3)', offset: 0.7 }, { clipPath: 'inset(0 0 0 0)', filter: 'none' }], { duration: 600, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }];
+      default: return [{ clipPath: [c0, c1] }, { duration: 620, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' }];
+    }
+  }
   function switchTheme(apply, at) {
     if (!document.startViewTransition || reducedMotion()) { apply(); return; }
     var W = window.innerWidth, H = window.innerHeight, x = at ? at.x : W / 2, y = at ? at.y : H / 2;
     var r = Math.hypot(Math.max(x, W - x), Math.max(y, H - y));
+    var before = new Map(); document.querySelectorAll('[data-theme]').forEach(function (e) { before.set(e, e.getAttribute('data-theme')); });
     var vt = document.startViewTransition(function () { if (window.ReactDOM && window.ReactDOM.flushSync) window.ReactDOM.flushSync(apply); else apply(); });
     vt.ready.then(function () {
-      document.documentElement.animate({ clipPath: ['circle(0px at ' + x + 'px ' + y + 'px)', 'circle(' + r + 'px at ' + x + 'px ' + y + 'px)'] },
-        { duration: 620, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', pseudoElement: '::view-transition-new(root)' });
+      // The reveal belongs to the theme that just changed (the innermost one, if several did).
+      var el = document.documentElement;
+      document.querySelectorAll('[data-theme]').forEach(function (e) { if (before.get(e) !== e.getAttribute('data-theme')) el = e; });
+      var fx = switchReveal(getComputedStyle(el).getPropertyValue('--og-switch').trim(), x, y, r);
+      document.documentElement.animate(fx[0], Object.assign({ pseudoElement: '::view-transition-new(root)' }, fx[1]));
     }).catch(function () {});
+  }
+
+  // Text that arrives in the theme's way (--og-title-fx): Netrunner decrypts it from random glyphs,
+  // Hi-Fi types it out with a block cursor like a VFD. Other themes show it plainly.
+  var GLYPHS = 'アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホ0123456789#$%&<>/=+';
+  function FxText(p) {
+    var ref = useRef(null), text = p.children == null ? '' : String(p.children);
+    useLayoutEffect(function () {
+      var el = ref.current; if (!el) return;
+      el.textContent = text;
+      if (reducedMotion()) return;
+      var fx = getComputedStyle(el).getPropertyValue('--og-title-fx').trim(), n = text.length;
+      if ((fx !== 'scramble' && fx !== 'type') || !n) return;
+      var t0 = performance.now(), raf, dur = fx === 'type' ? Math.min(900, 28 * n + 160) : Math.min(720, 20 * n + 300);
+      function frame(now) {
+        var k = Math.min(1, (now - t0) / dur), m = Math.floor(k * n), out = text.slice(0, m);
+        if (fx === 'type') out += k < 1 ? '▌' : '';
+        else for (var i = m; i < n; i++) out += text[i] === ' ' ? ' ' : GLYPHS[(Math.random() * GLYPHS.length) | 0];
+        el.textContent = out;
+        if (k < 1) raf = requestAnimationFrame(frame);
+      }
+      raf = requestAnimationFrame(frame);
+      return function () { cancelAnimationFrame(raf); el.textContent = text; };
+    }, [text]);
+    return h(p.as || 'span', { className: p.className, title: p.title || text, style: p.style },
+      h('span', { className: 'og-sr' }, text), h('span', { ref: ref, 'aria-hidden': 'true' }));
   }
 
   function hash(str) { var x = 2166136261; str = String(str || ''); for (var i = 0; i < str.length; i++) { x ^= str.charCodeAt(i); x = Math.imul(x, 16777619); } return x >>> 0; }
@@ -168,7 +220,7 @@
     var pos = drag != null ? drag * dur : (p.position || 0);
     var marks = (p.marks || []).map(function (m) { return { at: dur ? m.time / dur : 0, kind: m.kind }; });
     return h('div', { className: cx('og-seek', p.tone === 'book' && 'og-tone-book', p.className) },
-      h('span', { className: 'og-time' }, fmtTime(pos)),
+      h('span', { className: 'og-time og-tick', key: 't' + fmtTime(pos) }, fmtTime(pos)),
       h(Slider, {
         label: p.label || 'Seek', value: dur ? pos / dur : 0, step: dur ? 5 / dur : 0.01, tone: p.tone, marks: marks,
         buffered: p.buffered != null && dur ? p.buffered / dur : undefined,
@@ -292,7 +344,7 @@
       if (t == null) return; e.preventDefault(); p.onSeek && p.onSeek(t);
     }
     return h('div', { className: cx('og-seek', p.className) },
-      h('span', { className: 'og-time' }, fmtTime(dragging && hover != null ? hover * dur : pos)),
+      h('span', { className: 'og-time og-tick', key: 't' + fmtTime(dragging && hover != null ? hover * dur : pos) }, fmtTime(dragging && hover != null ? hover * dur : pos)),
       h('div', {
         ref: box, className: 'og-wave', style: { height: p.height || 48 }, role: 'slider', tabIndex: 0, 'aria-label': p.label || 'Seek',
         'aria-valuemin': 0, 'aria-valuemax': Math.round(dur), 'aria-valuenow': Math.round(pos), 'aria-valuetext': fmtTime(pos) + ' of ' + fmtTime(dur),
@@ -457,7 +509,7 @@
       h('div', { key: t.id || t.title || 'none', className: 'og-player-now og-swap' },
         h(Art, { title: t.album || t.title, seed: t.seed, src: t.src, size: 'sm' }),
         h('div', { className: 'og-player-meta og-swap-text' },
-          h('span', { className: 'og-player-title og-ellipsis', title: t.title }, t.title || 'Nothing playing'),
+          h(FxText, { className: 'og-player-title og-ellipsis' }, t.title || 'Nothing playing'),
           h('span', { className: 'og-player-sub og-ellipsis' }, book ? [t.artist, t.chapter].filter(Boolean).join(' · ') : [t.artist, t.album].filter(Boolean).join(' · '))),
         book ? h(IconButton, { icon: 'bookmark-add', label: 'Add bookmark (B)', size: 'sm', tone: 'book', onClick: p.onBookmark })
           : h(IconButton, { className: 'og-row-like', icon: 'heart', label: p.liked ? 'Remove from favourites' : 'Add to favourites', size: 'sm', active: !!p.liked, onClick: function () { p.onLike && p.onLike(!p.liked); } })),
@@ -624,22 +676,52 @@
   // One continuous background for the whole window. Every theme has its own scene (see themes.md);
   // all layers are drawn and the theme turns them on with --og-s-* variables.
   function rnd(seed) { var x = seed; return function () { x = (x * 9301 + 49297) % 233280; return x / 233280; }; }
+  // Netrunner: a city in three depths standing on the horizon, fading into lit smog, with neon signs.
+  function citySign(x0, y0, text, tone, flick, key) {
+    var ch = text.split('');
+    return h('g', { key: key, className: 'sign ' + tone + (flick ? ' flick' : '') },
+      h('rect', { x: x0, y: y0, width: 26, height: ch.length * 24 + 14, rx: 3 }),
+      ch.map(function (c, i) { return h('text', { key: i, x: x0 + 13, y: y0 + 26 + i * 24, textAnchor: 'middle' }, c); }));
+  }
   var CITY = (function () {
-    var r = rnd(11), far = [], near = [], win = [], edge = [], x = 0, k = 0;
-    while (x < 1600) { var w = 40 + Math.floor(r() * 60), hh = 140 + Math.floor(r() * 200); far.push(h('rect', { key: 'f' + k++, x: x, y: 400 - hh, width: w, height: hh })); x += w + Math.floor(r() * 6); }
-    x = -10; k = 0;
-    while (x < 1600) {
-      var nw = 54 + Math.floor(r() * 80), nh = 70 + Math.floor(r() * 190), top = 400 - nh;
-      near.push(h('rect', { key: 'n' + k, x: x, y: top, width: nw, height: nh }));
-      if (r() < 0.45) edge.push(h('rect', { key: 'e' + k, x: x, y: top, width: nw, height: 2 }));
-      if (r() < 0.3) near.push(h('rect', { key: 'a' + k, x: x + nw / 2 - 1, y: top - 26, width: 2, height: 26 }));
-      for (var wy = top + 12; wy < 392; wy += 12) for (var wx = x + 8; wx < x + nw - 8; wx += 10) {
-        var q = r(); if (q < 0.16) win.push(h('rect', { key: 'w' + win.length, x: wx, y: wy, width: 4, height: 5, className: 'w ' + (q < 0.09 ? 'w1' : q < 0.13 ? 'w2' : 'w3') + (r() < 0.08 ? ' blink' : ''), style: { animationDelay: -Math.floor(r() * 50) / 10 + 's' } }));
+    var r = rnd(11), k = 0, x, far = [], spires = [], beacons = [], mid = [], strips = [], near = [], nwin = [], edges = [], signs = [], bars = [];
+    for (x = -20; x < 1620; k++) {
+      var w = 24 + Math.floor(r() * 40), hh = r() < 0.25 ? 140 + Math.floor(r() * 80) : 220 + Math.floor(r() * 250);
+      far.push(h('rect', { key: k, x: x, y: 520 - hh, width: w, height: hh }));
+      if (hh > 390 && r() < 0.7) {
+        spires.push(h('rect', { key: k, x: x + w / 2 - 1, y: 520 - hh - 44, width: 2, height: 44 }));
+        beacons.push(h('circle', { key: k, cx: x + w / 2, cy: 520 - hh - 44, r: 2.4, style: { animationDelay: (-r() * 3).toFixed(2) + 's' } }));
       }
-      x += nw + Math.floor(r() * 8); k++;
+      x += w + 3 + Math.floor(r() * 12);
     }
-    return h('svg', { className: 'og-scene-city', viewBox: '0 0 1600 400', preserveAspectRatio: 'xMidYMax slice' },
-      h('g', { className: 'c-far' }, far), h('g', { className: 'c-near' }, near), h('g', { className: 'c-edge' }, edge), h('g', null, win));
+    for (x = -30; x < 1620; k++) {
+      var mw = 60 + Math.floor(r() * 70), mh = 130 + Math.floor(r() * 170), top = 520 - mh, tone = r() < 0.78 ? 'w1' : 'w3';
+      mid.push(h('rect', { key: k, x: x, y: top, width: mw, height: mh }));
+      for (var fy = top + 12; fy < 506; fy += 8) if (r() < 0.26) {
+        var sx = x + 6 + Math.floor(r() * mw * 0.4), sw = Math.max(8, Math.floor((x + mw - 6 - sx) * (0.35 + r() * 0.65)));
+        strips.push(h('rect', { key: strips.length, x: sx, y: fy, width: sw, height: 2, className: tone }));
+      }
+      x += mw + 4 + Math.floor(r() * 16);
+    }
+    var words = ['音楽', '電脳', '夜', '光', '酒場', '街'], wi = 0;
+    for (x = -40; x < 1640; k++) {
+      var nw = 80 + Math.floor(r() * 100), nh = 50 + Math.floor(r() * 120), nt = 520 - nh;
+      near.push(h('rect', { key: k, x: x, y: nt, width: nw, height: nh }));
+      edges.push(h('rect', { key: k, x: x, y: nt, width: nw, height: 1.5 }));
+      for (var ny = nt + 14; ny < 510; ny += 9) if (r() < 0.12) { var nx = x + 8 + Math.floor(r() * nw * 0.5); nwin.push(h('rect', { key: nwin.length, x: nx, y: ny, width: Math.max(6, Math.floor((x + nw - 8 - nx) * r())), height: 2, className: 'wn' })); }
+      if (r() < 0.35) near.push(h('rect', { key: 'r' + k, x: x + 12 + Math.floor(r() * (nw - 50)), y: nt - 10, width: 18 + Math.floor(r() * 16), height: 10 }));
+      var q = r();
+      if (nh > 80 && q < 0.42) { var word = words[wi++ % words.length]; signs.push(citySign(x + nw - 34, nt - 26 - word.length * 6, word, r() < 0.5 ? 's1' : 's2', r() < 0.35, k)); }
+      else if (q < 0.7) bars.push(h('rect', { key: k, x: x + 10, y: nt + 8, width: Math.min(nw - 20, 30 + Math.floor(r() * 40)), height: 3, rx: 1.5, className: r() < 0.5 ? 's1' : 's2' }));
+      x += nw + Math.floor(r() * 8);
+    }
+    return h('svg', { className: 'og-scene-city', viewBox: '0 0 1600 520', preserveAspectRatio: 'xMidYMax slice' },
+      h('defs', null, h('linearGradient', { id: 'og-city-fog', x1: 0, y1: 0, x2: 0, y2: 1 }, h('stop', { offset: '0', className: 'fog0' }), h('stop', { offset: '1', className: 'fog1' }))),
+      h('g', { className: 'c-far' }, far, spires), h('g', { className: 'c-beacon' }, beacons),
+      h('rect', { className: 'c-fog', x: -60, y: 160, width: 1720, height: 360, fill: 'url(#og-city-fog)' }),
+      h('g', { className: 'c-mid' }, mid), h('g', { className: 'c-win' }, strips),
+      h('rect', { className: 'c-fog c-fog2', x: -60, y: 300, width: 1720, height: 220, fill: 'url(#og-city-fog)' }),
+      h('g', { className: 'c-near' }, near), h('g', { className: 'c-win c-win-near' }, nwin), h('g', { className: 'c-edge' }, edges), h('g', { className: 'c-bars' }, bars), h('g', { className: 'c-signs' }, signs));
   })();
   var RAIN = (function () {
     var r = rnd(5), out = [];
@@ -656,9 +738,9 @@
     reel(106, 'a'), reel(314, 'b')));
   var SCENE_BG = h('div', { className: 'og-scene-bg', 'aria-hidden': 'true' },
     h('div', { className: 'og-scene-atmos' }), h('div', { className: 'og-scene-texture' }), h('div', { className: 'og-scene-mark' }),
-    h('div', { className: 'og-scene-sky' }, h('div', { className: 'og-scene-sunglow' }), h('div', { className: 'og-scene-sun' })), h('div', { className: 'og-scene-stars' }),
+    h('div', { className: 'og-scene-sky' }, h('div', { className: 'og-scene-sunglow' }), h('div', { className: 'og-scene-sun' })), h('div', { className: 'og-scene-stars' }), h('div', { className: 'og-scene-street' }),
     h('div', { className: 'og-scene-floor' }, h('div', { className: 'og-scene-grid' })),
-    CITY, RAIN, h('div', { className: 'og-scene-beam' }), h('div', { className: 'og-scene-beam b2' }), h('div', { className: 'og-scene-band' }), REELS, h('div', { className: 'og-scene-scan' }));
+    CITY, RAIN, h('div', { className: 'og-scene-beam' }), h('div', { className: 'og-scene-beam b2' }), h('div', { className: 'og-scene-band' }), REELS, h('div', { className: 'og-scene-steam' }, h('i'), h('i'), h('i')), h('div', { className: 'og-scene-sweep' }), h('div', { className: 'og-scene-scan' }));
   function Scene(p) {
     var style = Object.assign({}, p.style); if (p.tint) style['--og-tint'] = p.tint;
     return h(p.as || 'div', { className: cx('og-scene', p.playing && 'is-playing', p.className), style: style, role: p.role, 'aria-label': p.label }, SCENE_BG, p.children);
@@ -777,7 +859,7 @@
     Icon: Icon, Button: Button, IconButton: IconButton, Toggle: Toggle, Segmented: Segmented, Slider: Slider, SeekBar: SeekBar, Volume: Volume,
     PlayerBar: PlayerBar, Spectrum: Spectrum, Equalizer: Equalizer, Art: Art, AlbumTile: AlbumTile, TrackRow: TrackRow, TrackList: TrackList,
     FormatBadge: FormatBadge, Sidebar: Sidebar, SearchField: SearchField, BookCard: BookCard, BookPlayer: BookPlayer, ChapterList: ChapterList,
-    BookmarkItem: BookmarkItem, ThemePicker: ThemePicker, WaveSeek: WaveSeek, Logo: Logo, Scene: Scene, Installer: Installer,
+    BookmarkItem: BookmarkItem, ThemePicker: ThemePicker, WaveSeek: WaveSeek, Logo: Logo, Scene: Scene, Installer: Installer, FxText: FxText,
     switchTheme: switchTheme, artTint: artTint,
     icons: Object.keys(ICONS), themes: THEMES, nav: NAV, eqPresets: EQ_PRESETS, speeds: SPEEDS,
     format: { time: fmtTime, left: fmtLeft, speed: fmtSpeed }, demo: demo

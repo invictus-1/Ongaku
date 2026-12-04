@@ -10,7 +10,7 @@ function Demo(){ var c=useState('d2'), pl=useState(true), pos=useState(18), v=us
   var cur=O.demo.deck.filter(function(t){return t.id===c[0];})[0];
   return h(O.Scene,{className:'og-deck',playing:pl[0],tint:O.artTint(cur.album)},
     h('section',{className:'og-deck-now og-enter og-swap',key:cur.id}, h(O.Logo,{size:24,kanji:true}), h(O.Art,{title:cur.album,size:252}),
-      h('div',{className:'og-deck-title og-display og-ellipsis og-swap-text'},cur.title),
+      h(O.FxText,{className:'og-deck-title og-display og-ellipsis og-swap-text'},cur.title),
       h('div',{className:'og-deck-meta'}, h('span',null,h(O.Icon,{name:'mic',size:16}),cur.artist), h('span',null,h(O.Icon,{name:'disc',size:16}),cur.album), h('span',null,h(O.FormatBadge,{codec:cur.codec,detail:cur.detail}),'Stereo')),
       h(O.Volume,{value:v[0],onChange:v[1]})),
     h('section',{className:'og-deck-list og-enter',style:{'--i':2}}, h('div',{className:'og-row',style:{justifyContent:'space-between'}}, h(O.SearchField,{value:'',placeholder:'Quick search'}), h('span',{className:'og-time'},'8 songs · 33:51')),

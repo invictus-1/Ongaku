@@ -35,8 +35,27 @@ Views, rows, cards and panels enter with the theme's entrance, staggered by item
 - **Track change**: the art and title swap in (rise, scale and un-blur). The scene's tint fades to the new album's colour.
 - **Seek**: the thumb grows under the pointer, and the fill follows keyboard steps smoothly.
 - **Panels**: the queue, EQ and chapters slide in 18px from the right.
-- **Theme change**: the new theme sweeps across from the point you clicked, as a growing circle.
+- **Theme change**: the new theme is revealed in its own way, starting from the point you clicked (see below).
 - **The scene** drifts and breathes slowly while music plays: the Synthwave floor rolls, the Cassette reels turn, the Netrunner rain falls, the Club lasers sweep. It stops when playback pauses or the window is hidden.
+
+## Each theme's details
+
+The moments above have one shape per theme, so a theme feels the same from the first hover to the theme switch. Every detail is a variable written by `design/tools/scene.mjs`, so a nested theme never borrows its parent's.
+
+| Theme | Hover a row | Press | Selection | Track change | Title | Like | Theme switch | Ambient |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Studio | title eases 2px right | gentle squeeze | springy slide | art rises and un-blurs | plain | heart pops, dot burst | circle from the click | glow drifts |
+| Liner notes | an ink underline draws itself | the button sinks into the paper | slides and settles, with an ink bar on its edge | art turns in like a page, title writes on left to right | plain | ink stamp, tilted | page wipe, left to right | still paper |
+| Hi-Fi | phosphor flicker, then glows | segments flash | jumps in 4 steps like a display | flickers on | typed out with a block cursor ▌ | segments blink, square dots | the display flickers on | refresh band rolls down; clock digits flicker each second |
+| Cassette | wobbles like a sticker | presses down like a deck key | bouncy overshoot | the cassette slots in from below | label pops in | sticker slap with a twist | circle with a spring | reels turn |
+| Club | instant cut to the accent | strobe | hard snap | hard wipe with a white flash; title slams in | plain | strobe pop | hard wipe with a flash | lasers sweep |
+| Kissa | warm lamplight glow fades in | soft | slow glide | the record drops and turns into place | slow rise | slow bloom | slow crossfade | steam rises |
+| Netrunner | RGB split and jitter | glitch with a colour split | glitch-jumps in 3 frames, with RGB fringes | glitches in | decrypts from random katakana | pixel pop, square bits | sliced glitch | rain, blinking beacons, a sign that misfires; clock digits split |
+| Synthwave | neon tube flickers on | neon flash | glides with a glow | scans down from the top | chrome flash as it scans in | neon heart glow | scanline wipe from the top | grid rolls, the sun breathes |
+
+- The title effect (`FxText`) keeps the real text for screen readers and reaches the final text within 0.9 s. It runs once per change, never on a loop.
+- The theme switch reveals the new theme the way that theme moves (`--og-switch`). The old frame is a still texture under the new one, so the switch costs one frame.
+- Under reduced motion every detail is off: hovers only change colour, titles appear at once, and theme switches are instant.
 
 ## In the app
 

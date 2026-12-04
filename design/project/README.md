@@ -54,7 +54,7 @@ Ongaku (音楽) is a local music and audiobook player for Windows 11. It is buil
 ## Motion
 
 - Ongaku is lively but never slow: 90ms for press, 160ms for hover, 280ms for panels, 420–620ms for views and theme changes. Things arriving use `--og-ease-out`, things you touch use `--og-ease-spring` (a small overshoot).
-- Each theme has its own entrance: Netrunner glitches in, Synthwave scans down, Hi-Fi flickers on, Cassette pops, Club slides. Play, like, selection, track changes and theme changes each have a signature moment. See Motion.
+- Each theme has its own entrance: Netrunner glitches in, Synthwave scans down, Hi-Fi flickers on, Cassette pops, Club slides. Hovers, presses, selection, track changes, titles, likes and theme switches each move in the theme's own way: Netrunner titles decrypt from katakana, Hi-Fi types them out, Kissa drops the record into place, Club strobes. See Motion › Each theme's details.
 - Input is never blocked by animation. If you click mid-transition, the click lands on the new state.
 - `prefers-reduced-motion` stills the scene and the visualizer and shows everything in its final state.
 

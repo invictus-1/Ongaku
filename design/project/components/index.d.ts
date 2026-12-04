@@ -95,6 +95,9 @@ export declare function WaveSeek(props: WaveSeekProps): React.ReactElement;
 
 export interface SceneProps { playing?: boolean; tint?: string; as?: string; role?: string; label?: string; className?: string; style?: React.CSSProperties; children?: React.ReactNode }
 export declare function Scene(props: SceneProps): React.ReactElement;
+/** Text that arrives in the theme's way (`--og-title-fx`): decrypts in Netrunner, types out in Hi-Fi, plain elsewhere. */
+export interface FxTextProps { children?: string; as?: string; className?: string; title?: string; style?: React.CSSProperties }
+export declare function FxText(props: FxTextProps): React.ReactElement;
 
 export interface InstallerOptions { startMenu?: boolean; desktop?: boolean; associate?: boolean; allUsers?: boolean; openMusic?: boolean }
 export interface InstallerProps {
@@ -114,8 +117,8 @@ declare global {
       SeekBar: typeof SeekBar; Volume: typeof Volume; PlayerBar: typeof PlayerBar; Spectrum: typeof Spectrum; Equalizer: typeof Equalizer; Art: typeof Art;
       AlbumTile: typeof AlbumTile; TrackRow: typeof TrackRow; TrackList: typeof TrackList; FormatBadge: typeof FormatBadge; Sidebar: typeof Sidebar;
       SearchField: typeof SearchField; BookCard: typeof BookCard; BookPlayer: typeof BookPlayer; ChapterList: typeof ChapterList; BookmarkItem: typeof BookmarkItem;
-      ThemePicker: typeof ThemePicker; WaveSeek: typeof WaveSeek; Logo: typeof Logo; Scene: typeof Scene; Installer: typeof Installer;
-      /** Switch theme with a circular sweep from `at`. `apply` must change the theme synchronously. */ switchTheme: (apply: () => void, at?: Point) => void; artTint: (title: string) => string;
+      ThemePicker: typeof ThemePicker; WaveSeek: typeof WaveSeek; Logo: typeof Logo; Scene: typeof Scene; Installer: typeof Installer; FxText: typeof FxText;
+      /** Switch theme, revealing the new one in its own way (`--og-switch`) from `at`. `apply` must change the theme synchronously. */ switchTheme: (apply: () => void, at?: Point) => void; artTint: (title: string) => string;
       icons: string[]; themes: ThemeInfo[]; nav: NavItem[]; eqPresets: Record<string, number[]>; speeds: number[];
       format: { time: (sec: number) => string; left: (sec: number) => string; speed: (x: number) => string };
       demo: { tracks: Track[]; albums: { title: string; artist: string; year: number }[]; books: BookCardProps[]; chapters: { title: string; duration: number }[]; peaks: number[]; deck: (Track | TrackGroupHeader)[] };
