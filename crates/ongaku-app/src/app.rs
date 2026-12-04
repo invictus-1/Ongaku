@@ -1559,6 +1559,8 @@ impl App {
                     self.set_theme(ctx, st.step);
                     st.frames = 0;
                     self.selftest = Some(st);
+                    // Don't rely on playback to wake the next frame: it may have stopped.
+                    ctx.request_repaint();
                     return;
                 }
                 format!("theme-{}.png", self.t.id)
@@ -1609,6 +1611,8 @@ impl App {
                     }
                     st.frames = 0;
                     self.selftest = Some(st);
+                    // Don't rely on playback to wake the next frame: it may have stopped.
+                    ctx.request_repaint();
                     return;
                 }
                 format!("view-{name}.png")
