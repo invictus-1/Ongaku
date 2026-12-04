@@ -7,12 +7,14 @@ pub struct Settings {
     pub theme: String,
     pub volume: f32,
     pub exclusive: bool,
+    /// The Deck layout instead of Modern.
+    pub deck: bool,
     pub roots: Vec<PathBuf>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "studio".into(), volume: 0.8, exclusive: false, roots: Vec::new() }
+        Self { theme: "studio".into(), volume: 0.8, exclusive: false, deck: false, roots: Vec::new() }
     }
 }
 
@@ -33,6 +35,7 @@ impl Settings {
                 "theme" => s.theme = v.to_string(),
                 "volume" => s.volume = v.parse().unwrap_or(s.volume),
                 "exclusive" => s.exclusive = v == "true",
+                "layout" => s.deck = v == "deck",
                 "folder" => s.roots.push(PathBuf::from(v)),
                 _ => {}
             }
@@ -42,7 +45,8 @@ impl Settings {
 
     pub fn save(&self) {
         let Some(p) = path() else { return };
-        let mut out = format!("theme = {}\nvolume = {:.3}\nexclusive = {}\n", self.theme, self.volume, self.exclusive);
+        let layout = if self.deck { "deck" } else { "modern" };
+        let mut out = format!("theme = {}\nvolume = {:.3}\nexclusive = {}\nlayout = {layout}\n", self.theme, self.volume, self.exclusive);
         for r in &self.roots {
             out += &format!("folder = {}\n", r.display());
         }

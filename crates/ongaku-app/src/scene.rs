@@ -19,6 +19,8 @@ use crate::theme::{Theme, alpha, hex, mix_ok, rgb};
 
 /// The player bar height: the scene's horizon sits on it.
 const HORIZON_INSET: f32 = crate::theme::PLAYERBAR_H;
+/// `.og-deck { --og-horizon: calc(100% - 156px) }`.
+const DECK_HORIZON_INSET: f32 = 156.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spec {
@@ -28,6 +30,7 @@ pub struct Spec {
     pub h: u32,
     pub scale: f32,
     pub tint: Color32,
+    pub deck: bool,
 }
 
 struct Rendered {
@@ -205,21 +208,25 @@ impl Svg {
     }
 }
 
-pub fn horizon(h: f32) -> f32 {
-    h - HORIZON_INSET
+/// Where the floor meets the sky: just above the player bar, or above the Deck's strip and transport.
+pub fn horizon(h: f32, deck: bool) -> f32 {
+    h - if deck { DECK_HORIZON_INSET } else { HORIZON_INSET }
 }
 
 pub fn sun_size(w: f32, h: f32) -> f32 {
     (w.min(h) * 0.4).min(380.0)
 }
 
-pub const SUN_X: f32 = 0.84;
+/// The sun's centre across the window: `--og-sun-x`, 84% (87% in Deck, behind the playlist tabs).
+pub fn sun_x(deck: bool) -> f32 {
+    if deck { 0.87 } else { 0.84 }
+}
 
 fn build_svg(spec: &Spec) -> String {
     let t = Theme::get(spec.theme);
     let p = t.p;
     let (w, h) = (spec.w as f32, spec.h as f32);
-    let hz = horizon(h);
+    let hz = horizon(h, spec.deck);
     let mut g = Svg { s: String::new(), defs: String::new(), id: 0 };
     let _ = write!(g.s, r#"<rect width="{w}" height="{h}" fill="{}"/>"#, hex(p.bg));
 
@@ -298,7 +305,7 @@ fn build_svg(spec: &Spec) -> String {
         let _ = write!(g.s, r#"<g clip-path="url(#{clip})"><rect width="{w}" height="{hz}" fill="url(#{id})"/>"#);
         atmos(&mut g);
         if t.id == "synthwave" {
-            sun(&mut g, &t, w, h, hz);
+            sun(&mut g, &t, w, h, hz, spec.deck);
         }
         g.s.push_str("</g>");
     }
@@ -350,10 +357,10 @@ fn build_svg(spec: &Spec) -> String {
 }
 
 /// Synthwave: a striped sun sitting on the horizon, in its own glow.
-fn sun(g: &mut Svg, t: &Theme, w: f32, h: f32, hz: f32) {
+fn sun(g: &mut Svg, t: &Theme, w: f32, h: f32, hz: f32, deck: bool) {
     let p = t.p;
     let s = sun_size(w, h);
-    let cx = w * SUN_X;
+    let cx = w * sun_x(deck);
     let id = g.new_id("r");
     let r = s * 1.1;
     let _ = write!(
@@ -696,12 +703,12 @@ fn box_pass(src: &[[f32; 4]], dst: &mut [[f32; 4]], w: usize, h: usize, r: usize
 // ---------- the moving layers ----------
 
 /// Moving parts of the scene. `t` is seconds of play (frozen while paused), `rect` the window.
-pub fn paint_live(painter: &Painter, rect: Rect, t: &Theme, time: f64, playing: bool) {
+pub fn paint_live(painter: &Painter, rect: Rect, t: &Theme, time: f64, playing: bool, deck: bool) {
     let p = t.p;
     let (w, h) = (rect.width(), rect.height());
-    let hz = rect.top() + horizon(h);
+    let hz = rect.top() + horizon(h, deck);
     match t.id {
-        "synthwave" => grid_floor(painter, rect, hz, t, time),
+        "synthwave" => grid_floor(painter, rect, hz, t, time, sun_x(deck)),
         "netrunner" => rain(painter, rect, &p, time),
         "club" => {
             let base = pos2(rect.left() + 0.5 * w, rect.top() - 0.06 * h);
@@ -774,11 +781,11 @@ pub fn soft_spot(painter: &Painter, c: Pos2, r: Vec2, color: Color32) {
 }
 
 /// Synthwave: the grid floor rolling towards you (`rotateX(72deg)`, perspective 420px).
-fn grid_floor(painter: &Painter, rect: Rect, hz: f32, t: &Theme, time: f64) {
+fn grid_floor(painter: &Painter, rect: Rect, hz: f32, t: &Theme, time: f64, sx: f32) {
     let floor = Rect::from_min_max(pos2(rect.left(), hz), rect.max);
     let painter = painter.with_clip_rect(floor);
     let (d, a) = (420.0f32, 72f32.to_radians());
-    let ox = rect.left() + rect.width() * SUN_X;
+    let ox = rect.left() + rect.width() * sx;
     let project = |x: f32, v: f32| -> Option<Pos2> {
         let z = v * a.sin();
         if z >= d - 1.0 {
@@ -932,7 +939,7 @@ mod tests {
     fn every_theme_builds_valid_svg() {
         let fonts = Arc::new(usvg::fontdb::Database::new());
         for i in 0..crate::theme::THEME_COUNT {
-            let spec = Spec { theme: i, w: 640, h: 420, scale: 1.0, tint: Theme::get(i).p.accent };
+            let spec = Spec { theme: i, w: 640, h: 420, scale: 1.0, tint: Theme::get(i).p.accent, deck: i % 2 == 1 };
             let svg = build_svg(&spec);
             let opt = usvg::Options { fontdb: fonts.clone(), ..Default::default() };
             usvg::Tree::from_str(&svg, &opt).unwrap_or_else(|e| panic!("{}: {e}", Theme::get(i).id));
@@ -961,7 +968,7 @@ mod debug_render {
         let fonts = std::sync::Arc::new(super::font_db());
         for i in 0..crate::theme::THEME_COUNT {
             let t = crate::theme::Theme::get(i);
-            let spec = super::Spec { theme: i, w: 1280, h: 820, scale: 1.5, tint: t.p.accent };
+            let spec = super::Spec { theme: i, w: 1280, h: 820, scale: 1.5, tint: t.p.accent, deck: false };
             let svg = super::build_svg(&spec);
             let opt = super::usvg::Options { fontdb: fonts.clone(), ..Default::default() };
             let t0 = std::time::Instant::now();

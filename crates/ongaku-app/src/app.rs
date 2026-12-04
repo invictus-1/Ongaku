@@ -1,29 +1,81 @@
-//! The window: the Modern layout (sidebar, view, player bar) over the theme's scene.
+//! The window: the Modern layout (sidebar, view, player bar) or the Deck, over the theme's scene.
+
+mod deck;
+mod lists;
+mod views;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Receiver;
-use egui::{Color32, Rect, Sense, Ui, UiBuilder, pos2, vec2};
+use egui::{Rect, Ui, pos2, vec2};
 use ongaku_engine::{Event, OutputConfig, OutputInfo, Player, State, Status};
 use ongaku_media::{Command, MediaControls, Playback, Track as MediaTrack};
 
-use crate::art::ArtCache;
+use crate::art::{ArtCache, CoverRef, Size};
 use crate::icons::Icons;
-use crate::library::{Library, ScanMsg, clock, minutes};
+use crate::library::{Hits, LibMsg, Library, Loader};
 use crate::scene::{self, Scene, Spec};
 use crate::settings::Settings;
-use crate::theme::{self, PLAYERBAR_H, ROW_H, SIDEBAR_W, Theme, alpha};
+use crate::store::{Playlist, Store};
+use crate::theme::{self, Theme};
 use crate::ui::{self as w, GlassSource};
 use crate::viz::{Spectrum, Waveform};
+use lists::{Lists, Row};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum View {
+pub(crate) enum View {
     Songs,
     Albums,
     Album(usize),
+    Artists,
+    Artist(usize),
+    /// A folder, or the roots.
+    Folders(Option<usize>),
+    Playlists,
+    Playlist(i64),
+    Liked,
+    Queue,
+    Search,
     Themes,
+}
+
+impl View {
+    fn name(self) -> String {
+        match self {
+            View::Songs => "songs".into(),
+            View::Albums | View::Album(_) => "albums".into(),
+            View::Artists | View::Artist(_) => "artists".into(),
+            View::Folders(_) => "folders".into(),
+            View::Playlists => "playlists".into(),
+            View::Playlist(id) => format!("playlist:{id}"),
+            View::Liked => "liked".into(),
+            View::Queue => "queue".into(),
+            View::Search | View::Themes => "songs".into(),
+        }
+    }
+
+    fn parse(s: &str) -> View {
+        match s {
+            "albums" => View::Albums,
+            "artists" => View::Artists,
+            "folders" => View::Folders(None),
+            "playlists" => View::Playlists,
+            "liked" => View::Liked,
+            "queue" => View::Queue,
+            _ => s.strip_prefix("playlist:").and_then(|i| i.parse().ok()).map_or(View::Songs, View::Playlist),
+        }
+    }
+}
+
+/// The Deck's playlist tabs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Tab {
+    Queue,
+    Songs,
+    Liked,
+    Playlist(i64),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,6 +85,20 @@ enum Repeat {
     One,
 }
 
+/// What "Undo" in a toast puts back.
+enum Undo {
+    Playlist(Playlist, usize),
+    Items(i64, Vec<PathBuf>),
+    Queue(Vec<usize>, Option<usize>),
+    Liked(PathBuf),
+}
+
+struct Toast {
+    msg: String,
+    at: Instant,
+    undo: Option<Undo>,
+}
+
 struct SelfTest {
     dir: PathBuf,
     step: usize,
@@ -40,8 +106,8 @@ struct SelfTest {
     shots: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     asked: usize,
     log: String,
-    started_play: bool,
-    /// After the shots: (phase start, frames at start), phase 0 playing, 1 paused.
+    started: bool,
+    finished: bool,
     soak: Option<(usize, Instant, u64)>,
 }
 
@@ -61,29 +127,51 @@ pub struct App {
     player: Player,
     media: Option<MediaControls>,
     media_rx: Receiver<Command>,
+    store: Option<Store>,
     lib: Library,
-    scan: Option<Receiver<ScanMsg>>,
-    scan_progress: (usize, usize),
+    loader: Option<Loader>,
+    /// A library (possibly empty) has arrived from the store or a scan.
+    loaded: bool,
+    scanning: Option<(usize, usize)>,
     view: View,
+    history: Vec<View>,
+    /// Library indices; the engine's queue is the same list of paths.
     queue: Vec<usize>,
-    current: Option<usize>,
-    selected: Option<usize>,
+    qpos: Option<usize>,
+    /// The track being heard and the furthest point reached in it, for play counts.
+    heard: Option<(usize, f64)>,
+    lists: Lists,
     status: Status,
     spectrum: Spectrum,
+    strip: Spectrum,
     wave: Waveform,
     /// Seconds of animation time: runs while music plays, stands still otherwise.
     time: f64,
     last_frame: Instant,
     search: String,
-    filtered: Vec<usize>,
-    filter_key: Option<String>,
+    search_id: egui::Id,
+    hits: Hits,
+    hits_for: Option<String>,
     liked: HashSet<PathBuf>,
+    liked_order: Vec<PathBuf>,
+    playlists: Vec<Playlist>,
+    rename: Option<(i64, String)>,
+    tab: Tab,
+    deck_filter: String,
+    deck_menu: bool,
     shuffle: bool,
     repeat: Repeat,
     seek_drag: Option<f32>,
     output: Option<OutputInfo>,
-    toast: Option<(String, Instant)>,
+    toast: Option<Toast>,
     last_timeline: Instant,
+    restored: bool,
+    /// A self-test run: nothing it does is saved (`selftest` is taken out while a step runs, so it
+    /// can't be the check).
+    testing: bool,
+    /// Bumped whenever the library, likes, playlists, queue or query change: cached rows rebuild.
+    rev: u64,
+    rows_cache: std::collections::HashMap<String, (u64, std::sync::Arc<Vec<Row>>)>,
     selftest: Option<SelfTest>,
     perf: Perf,
     t0: Instant,
@@ -114,7 +202,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, folders: Vec<PathBuf>, selftest: Option<PathBuf>, t0: Instant) -> Self {
         let ctx = cc.egui_ctx.clone();
         theme::install_fonts(&ctx);
-        let mut settings = Settings::load();
+        let mut settings = if selftest.is_some() { Settings::default() } else { Settings::load() };
         if let Some(id) = std::env::var("ONGAKU_THEME").ok().filter(|_| selftest.is_none()) {
             settings.theme = id;
         }
@@ -133,11 +221,23 @@ impl App {
         })
         .ok();
 
+        let store = Store::open().map_err(|e| log::error!("library store: {e:#}")).ok();
+        let (liked_order, playlists) = match &store {
+            Some(s) => (s.liked().unwrap_or_default(), s.playlists().unwrap_or_default()),
+            None => (Vec::new(), Vec::new()),
+        };
         let roots = if folders.is_empty() { settings.roots.clone() } else { folders };
-        let scan = (!roots.is_empty()).then(|| crate::library::scan(roots.clone(), ctx.clone()));
         if selftest.is_none() && !roots.is_empty() {
-            settings.roots = roots;
+            settings.roots = roots.clone();
         }
+        let loader = Some(crate::library::load(roots, ctx.clone()));
+        let view = store.as_ref().and_then(|s| s.get("view")).map_or(View::Songs, |v| View::parse(&v));
+        let tab = match store.as_ref().and_then(|s| s.get("tab")).as_deref() {
+            Some("songs") => Tab::Songs,
+            Some("liked") => Tab::Liked,
+            Some(p) => p.strip_prefix("playlist:").and_then(|i| i.parse().ok()).map_or(Tab::Queue, Tab::Playlist),
+            None => Tab::Queue,
+        };
 
         Self {
             t,
@@ -147,31 +247,47 @@ impl App {
             player,
             media,
             media_rx,
+            store,
             lib: Library::default(),
-            scan,
-            scan_progress: (0, 0),
-            view: View::Songs,
+            loader,
+            loaded: false,
+            scanning: None,
+            view,
+            history: Vec::new(),
             queue: Vec::new(),
-            current: None,
-            selected: None,
+            qpos: None,
+            heard: None,
+            lists: Lists::default(),
             status: Status::default(),
             spectrum: Spectrum::new(32),
+            strip: Spectrum::new(96),
             wave: Waveform::new(&ctx),
             time: 0.0,
             last_frame: Instant::now(),
             search: String::new(),
-            filtered: Vec::new(),
-            filter_key: None,
-            liked: HashSet::new(),
+            search_id: egui::Id::unique("search-field"),
+            hits: Hits::default(),
+            hits_for: None,
+            liked: liked_order.iter().cloned().collect(),
+            liked_order,
+            playlists,
+            rename: None,
+            tab,
+            deck_filter: String::new(),
+            deck_menu: false,
             shuffle: false,
             repeat: Repeat::Off,
             seek_drag: None,
             output: None,
             toast: None,
             last_timeline: Instant::now(),
+            restored: false,
+            testing: selftest.is_some(),
+            rev: 0,
+            rows_cache: Default::default(),
             selftest: selftest.map(|dir| {
                 let _ = std::fs::create_dir_all(&dir);
-                SelfTest { dir, step: 0, frames: 0, shots: Default::default(), asked: 0, log: String::new(), started_play: false, soak: None }
+                SelfTest { dir, step: 0, frames: 0, shots: Default::default(), asked: 0, log: String::new(), started: false, finished: false, soak: None }
             }),
             perf: Perf::default(),
             t0,
@@ -184,14 +300,62 @@ impl App {
         self.t = Theme::get(index);
         theme::apply_visuals(ctx, &self.t);
         self.settings.theme = self.t.id.to_string();
-        if self.selftest.is_none() {
+        self.save_settings();
+    }
+
+    fn save_settings(&self) {
+        if !self.testing {
             self.settings.save();
+        }
+    }
+
+    pub(crate) fn current(&self) -> Option<usize> {
+        self.qpos.and_then(|q| self.queue.get(q)).copied()
+    }
+
+    pub(crate) fn go(&mut self, v: View) {
+        if v != self.view {
+            self.history.push(self.view);
+            if self.history.len() > 50 {
+                self.history.remove(0);
+            }
+            self.view = v;
+        }
+    }
+
+    fn back(&mut self) {
+        if let Some(v) = self.history.pop() {
+            self.view = v;
+        }
+    }
+
+    pub(crate) fn cover(&self, album: usize) -> Option<CoverRef<'_>> {
+        let al = self.lib.albums.get(album)?;
+        let first = &self.lib.tracks[*al.tracks.first()?];
+        Some(CoverRef { key: al.key, file: &first.path, stamp: first.mtime, title: &al.title })
+    }
+
+    pub(crate) fn paint_art(&mut self, ctx: &egui::Context, p: &egui::Painter, album: usize, r: Rect, radius: f32) {
+        let t = self.t;
+        let size = Size::for_points(r.width(), ctx.pixels_per_point());
+        let hit = match self.lib.albums.get(album) {
+            Some(al) => {
+                let first = &self.lib.tracks[al.tracks[0]];
+                let c = CoverRef { key: al.key, file: &first.path, stamp: first.mtime, title: &al.title };
+                self.art.get(c, size, &t)
+            }
+            None => None,
+        };
+        match hit {
+            Some((tex, _)) => w::image(p, tex, r, radius),
+            None => { p.rect_filled(r, radius, t.p.surface_raised); }
         }
     }
 
     // ---------- playback ----------
 
-    fn play_list(&mut self, list: Vec<usize>, start: usize) {
+    pub(crate) fn play_list(&mut self, list: Vec<usize>, start: usize) {
+        self.rev += 1;
         if list.is_empty() {
             return;
         }
@@ -205,39 +369,263 @@ impl App {
         }
         let paths = list.iter().map(|&i| self.lib.tracks[i].path.clone()).collect();
         self.queue = list;
+        self.qpos = Some(start);
         self.player.set_queue(paths, start);
         self.player.play();
     }
 
+    fn queue_paths(&self) -> Vec<PathBuf> {
+        self.queue.iter().map(|&i| self.lib.tracks[i].path.clone()).collect()
+    }
+
+    /// Puts `tracks` right after the one playing.
+    pub(crate) fn play_next(&mut self, tracks: Vec<usize>) {
+        if self.queue.is_empty() || self.qpos.is_none() {
+            return self.play_list(tracks, 0);
+        }
+        let at = self.qpos.unwrap_or(0) + 1;
+        let n = tracks.len();
+        self.queue.splice(at..at, tracks);
+        self.rev += 1;
+        self.player.edit_queue(self.queue_paths());
+        self.toast(&format!("{} will play next", crate::library::count(n, "song", "songs")), None);
+    }
+
+    pub(crate) fn add_to_queue(&mut self, tracks: Vec<usize>) {
+        if self.queue.is_empty() || self.qpos.is_none() {
+            return self.play_list(tracks, 0);
+        }
+        let n = tracks.len();
+        self.queue.extend(tracks);
+        self.rev += 1;
+        self.player.edit_queue(self.queue_paths());
+        self.toast(&format!("Added {} to the queue", crate::library::count(n, "song", "songs")), None);
+    }
+
+    pub(crate) fn remove_from_queue(&mut self, pos: usize) {
+        let Some(q) = self.qpos else { return };
+        if pos <= q || pos >= self.queue.len() {
+            // What has played and what is playing stay; only upcoming songs can go.
+            return;
+        }
+        let before = self.queue.clone();
+        self.queue.remove(pos);
+        self.rev += 1;
+        self.player.edit_queue(self.queue_paths());
+        self.toast("Removed from queue", Some(Undo::Queue(before, self.qpos)));
+    }
+
     fn on_track(&mut self, i: usize) {
-        self.current = self.queue.get(i).copied();
-        let Some(cur) = self.current else { return };
+        // The track that just ended counts as a play if it was mostly heard.
+        if let Some((prev, furthest)) = self.heard.take()
+            && let Some(tr) = self.lib.tracks.get(prev)
+            && furthest >= (tr.duration * 0.5).min(30.0)
+        {
+            if let Some(s) = &self.store {
+                let _ = s.add_play(&tr.path);
+            }
+        }
+        self.qpos = Some(i);
+        let Some(cur) = self.current() else { return };
+        self.heard = Some((cur, 0.0));
         let tr = &self.lib.tracks[cur];
         if let Some(m) = &self.media {
-            let art = crate::library::cover_bytes(&tr.path);
+            let art = self.cover(tr.album_index).and_then(crate::art::cached_large).or_else(|| crate::library::cover_bytes(&tr.path));
             let _ = m.set_track(&MediaTrack { title: &tr.title, artist: &tr.artist, album: &tr.album, art: art.as_deref() });
             let _ = m.set_playback(Playback::Playing);
         }
         self.last_timeline = Instant::now() - Duration::from_secs(60);
+        self.save_session();
     }
 
+    pub(crate) fn toggle(&mut self) {
+        if self.status.state == State::Stopped && self.current().is_none() {
+            let list: Vec<usize> = (0..self.lib.tracks.len()).collect();
+            self.play_list(list, 0);
+        } else if self.status.state == State::Stopped {
+            // The queue ended: start it again from the track shown.
+            let q = self.queue.clone();
+            self.play_list_keep(q, self.qpos.unwrap_or(0));
+        } else {
+            self.player.toggle();
+        }
+    }
+
+    /// Like `play_list` but never shuffles (restarting a queue that ended).
+    fn play_list_keep(&mut self, list: Vec<usize>, start: usize) {
+        let was = self.shuffle;
+        self.shuffle = false;
+        self.play_list(list, start);
+        self.shuffle = was;
+    }
+
+    pub(crate) fn set_volume(&mut self, v: f32) {
+        self.settings.volume = v.clamp(0.0, 1.0);
+        self.player.set_volume(self.settings.volume);
+    }
+
+    // ---------- likes and playlists ----------
+
+    pub(crate) fn toggle_like(&mut self, path: &std::path::Path) {
+        self.rev += 1;
+        let now = !self.liked.contains(path);
+        if now {
+            self.liked.insert(path.to_path_buf());
+            self.liked_order.push(path.to_path_buf());
+        } else {
+            self.liked.remove(path);
+            self.liked_order.retain(|p| p != path);
+            if self.view == View::Liked {
+                self.toast("Removed from liked songs", Some(Undo::Liked(path.to_path_buf())));
+            }
+        }
+        if let Some(s) = &self.store {
+            let _ = s.set_liked(path, now);
+        }
+    }
+
+    fn save_playlist(&mut self, id: i64) {
+        self.rev += 1;
+        if let (Some(s), Some(pos)) = (&self.store, self.playlists.iter().position(|p| p.id == id)) {
+            let _ = s.save_playlist(&self.playlists[pos], pos);
+        }
+    }
+
+    pub(crate) fn new_playlist(&mut self, tracks: &[usize]) -> i64 {
+        let n = (1..).find(|n| !self.playlists.iter().any(|p| p.name == format!("Playlist {n}"))).unwrap_or(1);
+        let mut p = Playlist { id: 0, name: format!("Playlist {n}"), items: tracks.iter().map(|&i| self.lib.tracks[i].path.clone()).collect() };
+        p.id = match &self.store {
+            Some(s) => s.save_playlist(&p, self.playlists.len()).unwrap_or(0),
+            None => 0,
+        };
+        if p.id == 0 {
+            p.id = self.playlists.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+        }
+        let id = p.id;
+        self.playlists.push(p);
+        self.rev += 1;
+        id
+    }
+
+    pub(crate) fn add_to_playlist(&mut self, id: i64, tracks: &[usize]) {
+        let paths: Vec<PathBuf> = tracks.iter().map(|&i| self.lib.tracks[i].path.clone()).collect();
+        let Some(p) = self.playlists.iter_mut().find(|p| p.id == id) else { return };
+        p.items.extend(paths);
+        let name = p.name.clone();
+        self.save_playlist(id);
+        self.toast(&format!("Added to {name}"), None);
+    }
+
+    pub(crate) fn remove_from_playlist(&mut self, id: i64, row: usize) {
+        let Some(p) = self.playlists.iter_mut().find(|p| p.id == id) else { return };
+        if row >= p.items.len() {
+            return;
+        }
+        let before = p.items.clone();
+        p.items.remove(row);
+        self.save_playlist(id);
+        self.toast("Removed from playlist", Some(Undo::Items(id, before)));
+    }
+
+    pub(crate) fn move_in_playlist(&mut self, id: i64, from: usize, to: usize) {
+        let Some(p) = self.playlists.iter_mut().find(|p| p.id == id) else { return };
+        if from >= p.items.len() {
+            return;
+        }
+        let item = p.items.remove(from);
+        let at = if to > from { to - 1 } else { to }.min(p.items.len());
+        p.items.insert(at, item);
+        self.save_playlist(id);
+    }
+
+    pub(crate) fn delete_playlist(&mut self, id: i64) {
+        self.rev += 1;
+        let Some(pos) = self.playlists.iter().position(|p| p.id == id) else { return };
+        let p = self.playlists.remove(pos);
+        if let Some(s) = &self.store {
+            let _ = s.delete_playlist(id);
+        }
+        if self.view == View::Playlist(id) {
+            self.view = View::Playlists;
+        }
+        if self.tab == Tab::Playlist(id) {
+            self.tab = Tab::Queue;
+        }
+        self.toast(&format!("Deleted {}", p.name), Some(Undo::Playlist(p, pos)));
+    }
+
+    pub(crate) fn start_rename(&mut self, id: i64) {
+        if let Some(p) = self.playlists.iter().find(|p| p.id == id) {
+            self.rename = Some((id, p.name.clone()));
+        }
+    }
+
+    pub(crate) fn finish_rename(&mut self) {
+        let Some((id, name)) = self.rename.take() else { return };
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        if let Some(p) = self.playlists.iter_mut().find(|p| p.id == id) {
+            p.name = name.to_string();
+        }
+        self.save_playlist(id);
+    }
+
+    /// Library indices of a playlist's items that are in the library now.
+    pub(crate) fn playlist_tracks(&self, id: i64) -> Vec<usize> {
+        self.playlists.iter().find(|p| p.id == id).map(|p| p.items.iter().filter_map(|path| self.lib.find(path)).collect()).unwrap_or_default()
+    }
+
+    pub(crate) fn liked_tracks(&self) -> Vec<usize> {
+        self.liked_order.iter().rev().filter_map(|p| self.lib.find(p)).collect()
+    }
+
+    fn undo(&mut self, u: Undo) {
+        self.rev += 1;
+        match u {
+            Undo::Playlist(p, pos) => {
+                let id = p.id;
+                self.playlists.insert(pos.min(self.playlists.len()), p);
+                self.save_playlist(id);
+            }
+            Undo::Items(id, items) => {
+                if let Some(p) = self.playlists.iter_mut().find(|p| p.id == id) {
+                    p.items = items;
+                }
+                self.save_playlist(id);
+            }
+            Undo::Queue(q, pos) => {
+                self.queue = q;
+                self.qpos = pos;
+                self.player.edit_queue(self.queue_paths());
+            }
+            Undo::Liked(path) => self.toggle_like(&path),
+        }
+    }
+
+    fn toast(&mut self, msg: &str, undo: Option<Undo>) {
+        self.toast = Some(Toast { msg: msg.to_string(), at: Instant::now(), undo });
+    }
+
+    // ---------- the library arriving ----------
+
     fn poll(&mut self, ctx: &egui::Context) {
-        if let Some(rx) = &self.scan {
-            while let Ok(m) = rx.try_recv() {
-                match m {
-                    ScanMsg::Progress { done, total } => self.scan_progress = (done, total),
-                    ScanMsg::Done(lib) => {
-                        self.lib = lib;
-                        self.art.reset();
-                        self.filter_key = None;
-                        self.queue.clear();
-                        self.current = None;
-                        self.scan = None;
-                        if self.selftest.is_none() {
-                            self.settings.roots = self.lib.roots.clone();
-                            self.settings.save();
-                        }
-                        break;
+        let mut msgs = Vec::new();
+        if let Some(l) = &self.loader {
+            while let Ok(m) = l.rx.try_recv() {
+                msgs.push(m);
+            }
+        }
+        for m in msgs {
+            match m {
+                LibMsg::Progress { done, total } => self.scanning = Some((done, total)),
+                LibMsg::Loaded(lib) => self.apply_library(*lib),
+                LibMsg::Scanned { changed, ms } => {
+                    self.scanning = None;
+                    log::info!("rescan: {changed} changed in {ms} ms");
+                    if let Some(st) = &mut self.selftest {
+                        st.log += &format!("rescan: {changed} changed in {ms} ms\n");
                     }
                 }
             }
@@ -245,31 +633,37 @@ impl App {
         while let Ok(e) = self.player.events().try_recv() {
             match e {
                 Event::TrackChanged(i) => self.on_track(i),
-                Event::QueueEnded => match self.repeat {
-                    Repeat::All if !self.queue.is_empty() => {
-                        let q = self.queue.clone();
-                        let paths = q.iter().map(|&i| self.lib.tracks[i].path.clone()).collect();
-                        self.player.set_queue(paths, 0);
-                    }
-                    Repeat::One if self.current.is_some() => {
-                        let c = self.current.unwrap();
-                        self.queue = vec![c];
-                        self.player.set_queue(vec![self.lib.tracks[c].path.clone()], 0);
-                    }
-                    _ => {
-                        if let Some(m) = &self.media {
-                            let _ = m.set_playback(Playback::Stopped);
+                Event::QueueEnded => {
+                    let next = self.qpos.map(|q| q + 1).filter(|&n| n < self.queue.len());
+                    match (next, self.repeat) {
+                        // Songs were added after the queue had finished reading ahead.
+                        (Some(n), _) => {
+                            let paths = self.queue_paths();
+                            self.player.set_queue(paths, n);
+                        }
+                        (None, Repeat::All) if !self.queue.is_empty() => {
+                            let paths = self.queue_paths();
+                            self.player.set_queue(paths, 0);
+                        }
+                        (None, Repeat::One) if self.current().is_some() => {
+                            let paths = self.queue_paths();
+                            self.player.set_queue(paths, self.qpos.unwrap_or(0));
+                        }
+                        _ => {
+                            if let Some(m) = &self.media {
+                                let _ = m.set_playback(Playback::Stopped);
+                            }
                         }
                     }
-                },
-                Event::TrackFailed { index, error } => {
-                    let name = self.queue.get(index).map(|&i| self.lib.tracks[i].title.clone()).unwrap_or_default();
-                    self.toast = Some((format!("Couldn't play {name}: {error}"), Instant::now()));
                 }
-                Event::OutputError(e) => self.toast = Some((format!("Audio output: {e}"), Instant::now())),
+                Event::TrackFailed { index, error } => {
+                    let name = self.queue.get(index).map(|&i| self.lib.tracks[i].title.to_string()).unwrap_or_default();
+                    self.toast(&format!("Couldn't play {name}: {error}"), None);
+                }
+                Event::OutputError(e) => self.toast(&format!("Audio output: {e}"), None),
                 Event::OutputChanged(o) => {
                     if let Some(n) = &o.note {
-                        self.toast = Some((n.clone(), Instant::now()));
+                        self.toast(&n.clone(), None);
                     }
                     self.output = Some(o);
                 }
@@ -287,6 +681,9 @@ impl App {
         }
         let prev_state = self.status.state;
         self.status = self.player.status();
+        if let Some((_, furthest)) = &mut self.heard {
+            *furthest = furthest.max(self.status.position);
+        }
         if let Some(m) = &self.media {
             if prev_state != self.status.state {
                 let _ = m.set_playback(match self.status.state {
@@ -295,7 +692,7 @@ impl App {
                     State::Stopped => Playback::Stopped,
                 });
             }
-            if self.current.is_some() && self.last_timeline.elapsed() > Duration::from_secs(5) {
+            if self.current().is_some() && self.last_timeline.elapsed() > Duration::from_secs(5) {
                 self.last_timeline = Instant::now();
                 let _ = m.set_timeline(self.status.position, self.status.duration.unwrap_or(0.0));
             }
@@ -306,786 +703,237 @@ impl App {
         }
     }
 
+    /// Takes a newly built library, keeping the queue, the view and selections pointing at the
+    /// same songs, albums and folders.
+    fn apply_library(&mut self, new: Library) {
+        self.rev += 1;
+        let old = std::mem::replace(&mut self.lib, new);
+        let map = |i: usize| old.tracks.get(i).and_then(|t| self.lib.find(&t.path));
+        if !old.tracks.is_empty() {
+            let mut q = Vec::with_capacity(self.queue.len());
+            let mut pos = None;
+            for (k, &i) in self.queue.iter().enumerate() {
+                if let Some(n) = map(i) {
+                    if self.qpos == Some(k) {
+                        pos = Some(q.len());
+                    }
+                    q.push(n);
+                }
+            }
+            self.queue = q;
+            self.qpos = pos;
+            self.heard = self.heard.and_then(|(i, f)| map(i).map(|n| (n, f)));
+            let fix = |v: View| -> View {
+                match v {
+                    View::Album(a) => old.albums.get(a).and_then(|al| self.lib.album_by_key(al.key)).map_or(View::Albums, View::Album),
+                    View::Artist(a) => old.artists.get(a).and_then(|ar| self.lib.artist_by_name(&ar.name)).map_or(View::Artists, View::Artist),
+                    View::Folders(Some(f)) => View::Folders(old.folders.get(f).and_then(|fo| self.lib.folder_by_path(&fo.path))),
+                    v => v,
+                }
+            };
+            self.view = fix(self.view);
+            self.history = self.history.iter().map(|&v| fix(v)).collect();
+            self.lists.states.clear();
+        }
+        self.hits_for = None;
+        self.loaded = true;
+        if !self.testing {
+            self.settings.roots = self.lib.roots.clone();
+            self.save_settings();
+        }
+        if !self.restored {
+            self.restored = true;
+            self.restore_session();
+        }
+    }
+
     fn add_folders(&mut self, ctx: &egui::Context, add: Vec<PathBuf>) {
         let mut roots = self.lib.roots.clone();
+        if roots.is_empty() {
+            roots = self.settings.roots.clone();
+        }
         for a in add {
-            if !roots.contains(&a) {
+            let a = if a.is_dir() { a } else { a.parent().map(|p| p.to_path_buf()).unwrap_or(a) };
+            if !roots.iter().any(|r| a.starts_with(r)) {
+                roots.retain(|r| !r.starts_with(&a));
                 roots.push(a);
             }
         }
-        self.scan = Some(crate::library::scan(roots, ctx.clone()));
-        self.scan_progress = (0, 0);
+        self.settings.roots = roots.clone();
+        self.save_settings();
+        self.loader = Some(crate::library::load(roots, ctx.clone()));
+        self.scanning = Some((0, 0));
     }
+
+    // ---------- the session ----------
+
+    /// The queue, where it was, the view and the Deck tab: written on every track change and on
+    /// quit, read back after the library first loads (paused, at the same second).
+    fn save_session(&self) {
+        let Some(s) = &self.store else { return };
+        if self.testing {
+            return;
+        }
+        let queue: String = self.queue.iter().map(|&i| self.lib.tracks[i].path.to_string_lossy().into_owned() + "\n").collect();
+        let _ = s.set("queue", &queue);
+        let _ = s.set("qpos", &self.qpos.map_or(String::new(), |q| q.to_string()));
+        let _ = s.set("position", &format!("{:.2}", self.status.position));
+        let _ = s.set("view", &self.view.name());
+        let tab = match self.tab {
+            Tab::Queue => "queue".to_string(),
+            Tab::Songs => "songs".into(),
+            Tab::Liked => "liked".into(),
+            Tab::Playlist(id) => format!("playlist:{id}"),
+        };
+        let _ = s.set("tab", &tab);
+    }
+
+    fn restore_session(&mut self) {
+        self.rev += 1;
+        if self.testing {
+            return;
+        }
+        let Some(s) = &self.store else { return };
+        let (Some(queue), Some(qpos)) = (s.get("queue"), s.get("qpos").and_then(|q| q.parse::<usize>().ok())) else { return };
+        let position: f64 = s.get("position").and_then(|p| p.parse().ok()).unwrap_or(0.0);
+        let mut q = Vec::new();
+        let mut pos = None;
+        for (k, line) in queue.lines().enumerate() {
+            if let Some(i) = self.lib.find(std::path::Path::new(line)) {
+                if k == qpos {
+                    pos = Some(q.len());
+                }
+                q.push(i);
+            }
+        }
+        let Some(pos) = pos else { return };
+        self.queue = q;
+        self.qpos = Some(pos);
+        self.player.set_queue_paused(self.queue_paths(), pos, position);
+        self.heard = Some((self.queue[pos], position));
+    }
+
+    // ---------- keys ----------
 
     fn keys(&mut self, ctx: &egui::Context) {
-        if ctx.memory(|m| m.focused().is_some()) {
+        use egui::Key;
+        let typing = ctx.memory(|m| m.focused().is_some());
+        let (ctrl, alt) = ctx.input(|i| (i.modifiers.command, i.modifiers.alt));
+        let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
+        if ctrl && (pressed(Key::K) || pressed(Key::F)) {
+            ctx.memory_mut(|m| m.request_focus(self.search_id));
+            if self.settings.deck {
+                self.settings.deck = false;
+                self.save_settings();
+            }
+        }
+        if pressed(Key::Escape) {
+            if typing {
+                ctx.memory_mut(|m| m.surrender_focus(self.search_id));
+                if self.rename.is_some() {
+                    self.rename = None;
+                }
+            } else if !self.search.is_empty() {
+                self.search.clear();
+                self.back();
+            } else if self.deck_menu {
+                self.deck_menu = false;
+            } else {
+                self.back();
+            }
+        }
+        let mouse_back = ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1));
+        if (alt && pressed(Key::ArrowLeft)) || mouse_back {
+            self.back();
+        }
+        if typing {
+            // Arrows and Enter in the search box drive the results.
+            if ctx.memory(|m| m.has_focus(self.search_id)) {
+                if pressed(Key::ArrowDown) {
+                    self.lists.step(1);
+                }
+                if pressed(Key::ArrowUp) {
+                    self.lists.step(-1);
+                }
+                if pressed(Key::Enter)
+                    && let Some((row, r, source)) = self.lists.selected()
+                {
+                    let rows = self.lists.active.as_ref().map(|a| a.1.clone()).unwrap_or_default();
+                    let _ = r;
+                    self.play_row(&rows, row, source);
+                }
+            }
             return;
         }
-        let (space, next, prev) = ctx.input(|i| {
-            (
-                i.key_pressed(egui::Key::Space),
-                i.modifiers.ctrl && i.key_pressed(egui::Key::ArrowRight),
-                i.modifiers.ctrl && i.key_pressed(egui::Key::ArrowLeft),
-            )
-        });
-        if space {
+        if pressed(Key::Space) {
             self.toggle();
         }
-        if next {
+        if ctrl && pressed(Key::ArrowRight) {
             self.player.next();
+        } else if pressed(Key::ArrowRight) && !alt {
+            self.player.seek(self.status.position + 5.0);
         }
-        if prev {
+        if ctrl && pressed(Key::ArrowLeft) {
             self.player.prev();
+        } else if pressed(Key::ArrowLeft) && !alt {
+            self.player.seek((self.status.position - 5.0).max(0.0));
         }
-    }
-
-    fn toggle(&mut self) {
-        if self.status.state == State::Stopped && self.current.is_none() {
-            let list = self.songs_list();
-            self.play_list(list, 0);
-        } else {
-            self.player.toggle();
-        }
-    }
-
-    fn songs_list(&mut self) -> Vec<usize> {
-        let key = self.search.trim().to_lowercase();
-        if self.filter_key.as_deref() != Some(key.as_str()) {
-            self.filtered = if key.is_empty() {
-                (0..self.lib.tracks.len()).collect()
-            } else {
-                self.lib
-                    .tracks
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| t.title.to_lowercase().contains(&key) || t.artist.to_lowercase().contains(&key) || t.album.to_lowercase().contains(&key))
-                    .map(|(i, _)| i)
-                    .collect()
-            };
-            self.filter_key = Some(key);
-        }
-        self.filtered.clone()
-    }
-
-    // ---------- sidebar ----------
-
-    fn sidebar(&mut self, ui: &mut Ui, r: Rect) {
-        let t = self.t;
-        let p = ui.painter().clone();
-        let x = r.left() + 12.0;
-        let wdt = r.width() - 24.0;
-        let mut y = r.top() + 16.0;
-
-        // Brand: the mark, the wordmark in the theme's face, the kanji.
-        let logo = self.art.logo(ui.ctx(), &t, &logo_svg(&t));
-        w::image(&p, logo, Rect::from_min_size(pos2(x + 8.0, y + 1.0), vec2(26.0, 26.0)), 0.0);
-        let word = w::display(&p, &t, "Ongaku", 22.0, x + 8.0 + 26.0 + 8.0, y - 1.0, 140.0, t.p.ink);
-        let kanji = w::line(&p, "音楽", w::font(12.0), t.p.ink_muted, 60.0);
-        w::put(&p, kanji, word.right() + 8.0, word.center().y + 3.0);
-        y += 28.0 + 24.0;
-
-        // Search.
-        let sr = Rect::from_min_size(pos2(x, y), vec2(wdt, 36.0));
-        p.rect_filled(sr, t.c.corner_sm, t.p.surface_sunken);
-        p.rect_stroke(sr.shrink(0.5), t.c.corner_sm, egui::Stroke::new(1.0, t.p.line_strong), egui::StrokeKind::Middle);
-        self.icons.paint(ui.ctx(), &p, "search", Rect::from_center_size(pos2(sr.left() + 20.0, sr.center().y), vec2(16.0, 16.0)), 16.0, t.p.ink_faint);
-        let edit = egui::TextEdit::singleline(&mut self.search).hint_text(egui::RichText::new("Search").color(t.p.ink_faint)).frame(egui::Frame::NONE).font(w::font(14.0)).text_color(t.p.ink);
-        let er = Rect::from_min_max(pos2(sr.left() + 34.0, sr.top() + 8.0), pos2(sr.right() - 8.0, sr.bottom() - 8.0));
-        let resp = ui.put(er, edit);
-        if resp.changed() && !matches!(self.view, View::Songs) {
-            self.view = View::Songs;
-        }
-        y += 36.0 + 24.0;
-
-        // Library.
-        w::overline(&p, &t, "Library", x + 8.0, y + 7.0);
-        y += 18.0;
-        let counts = [self.lib.tracks.len(), self.lib.albums.len()];
-        for (i, (label, icon, view)) in [("Songs", "note", View::Songs), ("Albums", "disc", View::Albums)].into_iter().enumerate() {
-            let current = self.view == view || (view == View::Albums && matches!(self.view, View::Album(_)));
-            if self.nav_item(ui, r, y, label, icon, Some(counts[i]), current) {
-                self.view = view;
+        if ctrl {
+            for (k, i) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8].into_iter().zip(0..) {
+                if pressed(k) {
+                    self.set_theme(ctx, i);
+                }
             }
-            y += 36.0;
         }
-
-        // Bottom: themes and adding music.
-        let mut by = r.bottom() - 16.0 - 34.0;
-        if self.nav_item(ui, r, by, "Add folder", "plus", None, false)
-            && let Some(dir) = rfd::FileDialog::new().set_title("Add a music folder").pick_folder()
+        let page = self.lists.active.as_ref().and_then(|a| self.lists.states.get(&a.0)).map_or(10, |s| s.page());
+        for (k, d) in [(Key::ArrowDown, 1), (Key::ArrowUp, -1), (Key::PageDown, page), (Key::PageUp, -page), (Key::Home, -1_000_000), (Key::End, 1_000_000)] {
+            if pressed(k) {
+                self.lists.step(d);
+            }
+        }
+        if pressed(Key::Enter)
+            && let Some((row, _, source)) = self.lists.selected()
         {
-            self.add_folders(ui.ctx(), vec![dir]);
+            let rows = self.lists.active.as_ref().map(|a| a.1.clone()).unwrap_or_default();
+            self.play_row(&rows, row, source);
         }
-        by -= 36.0;
-        if self.nav_item(ui, r, by, "Themes", "palette", None, self.view == View::Themes) {
-            self.view = View::Themes;
+        if pressed(Key::Delete)
+            && let Some((row, _, source)) = self.lists.selected()
+        {
+            let rows = self.lists.active.as_ref().map(|a| a.1.clone()).unwrap_or_default();
+            self.act(lists::Act::Remove(row), &rows, source, "");
         }
     }
 
-    fn nav_item(&mut self, ui: &mut Ui, side: Rect, y: f32, label: &str, icon: &'static str, count: Option<usize>, current: bool) -> bool {
+    // ---------- the frame ----------
+
+    fn toast_ui(&mut self, ui: &mut Ui, anchor: egui::Pos2) {
         let t = self.t;
-        let r = Rect::from_min_size(pos2(side.left() + 12.0, y), vec2(side.width() - 24.0, 34.0));
-        let resp = ui.interact(r, ui.scope_id().with(("nav", label)), Sense::click());
-        w::hover_cursor(ui, &resp);
-        let p = ui.painter();
-        if current {
-            w::fill(p, r, &t, t.c.corner_sm, t.p.accent_soft);
-            if t.c.chamfer > 0.0 || t.c.glow.is_some() {
-                p.rect_filled(Rect::from_min_size(r.min, vec2(2.0, r.height())), 0.0, t.p.accent);
-            }
-        } else if resp.hovered() {
-            w::fill(p, r, &t, t.c.corner_sm, alpha(t.p.ink, 0.05));
-        }
-        let ic = if current { t.p.accent_ink } else if resp.hovered() { t.p.ink } else { t.p.ink_muted };
-        self.icons.paint(ui.ctx(), p, icon, Rect::from_center_size(pos2(r.left() + 8.0 + 9.0, r.center().y), vec2(18.0, 18.0)), 18.0, ic);
-        let font = if current { w::font_sb(14.0) } else { w::font(14.0) };
-        let g = w::line(p, label, font, if current || resp.hovered() { t.p.ink } else { t.p.ink_muted }, r.width() - 80.0);
-        w::put(p, g, r.left() + 8.0 + 18.0 + 12.0, r.center().y);
-        if let Some(n) = count {
-            let g = w::line(p, &n.to_string(), w::mono(12.0), t.p.ink_faint, 60.0);
-            w::put_right(p, g, r.right() - 8.0, r.center().y);
-        }
-        resp.clicked()
-    }
-
-    // ---------- main view ----------
-
-    fn main_view(&mut self, ui: &mut Ui, r: Rect, src: GlassSource) {
-        let inner = r.shrink(crate::theme::SPACE_5);
-        if self.lib.tracks.is_empty() && !matches!(self.view, View::Themes) {
-            self.empty_state(ui, inner, src);
+        let Some(toast) = &self.toast else { return };
+        if toast.at.elapsed() > Duration::from_secs(if toast.undo.is_some() { 8 } else { 5 }) {
+            self.toast = None;
             return;
         }
-        match self.view {
-            View::Songs => {
-                let header = Rect::from_min_size(inner.min, vec2(inner.width(), 84.0));
-                let t = self.t;
-                let p = ui.painter().clone();
-                w::overline(&p, &t, if self.search.trim().is_empty() { "Library" } else { "Search" }, header.left(), header.top() + 7.0);
-                let title = w::display(&p, &t, "Songs", 30.0, header.left(), header.top() + 18.0, header.width() * 0.5, t.p.ink);
-                let list = self.songs_list();
-                let total: f64 = list.iter().map(|&i| self.lib.tracks[i].duration).sum();
-                let sub = w::line(&p, &format!("{} songs · {}", list.len(), minutes(total)), w::font(12.0), t.p.ink_muted, 400.0);
-                w::put(&p, sub, header.left(), title.bottom() + 12.0);
-                let viz = Rect::from_min_max(pos2((header.right() - 360.0).max(title.right() + 24.0), header.top() + 4.0), pos2(header.right(), header.bottom() - 4.0));
-                self.spectrum.paint(&p, viz, &t);
-                let panel = Rect::from_min_max(pos2(inner.left(), header.bottom() + crate::theme::SPACE_5), inner.max);
-                self.track_panel(ui, panel, src, list, true);
-            }
-            View::Album(a) if a < self.lib.albums.len() => {
-                let hero = Rect::from_min_size(inner.min, vec2(inner.width(), 168.0 + 48.0));
-                self.hero(ui, hero, src, a);
-                let list = self.lib.albums[a].tracks.clone();
-                let panel = Rect::from_min_max(pos2(inner.left(), hero.bottom() + crate::theme::SPACE_5), inner.max);
-                self.track_panel(ui, panel, src, list, false);
-            }
-            View::Album(_) | View::Albums => self.albums(ui, inner),
-            View::Themes => self.themes(ui, inner, src),
-        }
-    }
-
-    fn empty_state(&mut self, ui: &mut Ui, inner: Rect, src: GlassSource) {
-        let t = self.t;
-        let card = Rect::from_center_size(inner.center(), vec2(460.0, 236.0));
-        w::glass(ui.painter(), src, card, &t, t.c.corner, true);
         let p = ui.painter().clone();
-        let x = card.left() + 32.0;
-        w::overline(&p, &t, "Welcome", x, card.top() + 40.0);
-        if let Some((done, total)) = self.scan.as_ref().map(|_| self.scan_progress) {
-            w::display(&p, &t, "Reading your music", 30.0, x, card.top() + 52.0, card.width() - 64.0, t.p.ink);
-            let msg = if total > 0 { format!("{done} of {total} files") } else { "Looking for files…".into() };
-            w::put(&p, w::line(&p, &msg, w::font(14.0), t.p.ink_muted, 380.0), x, card.top() + 120.0);
-            let bar = Rect::from_min_size(pos2(x, card.top() + 150.0), vec2(card.width() - 64.0, 4.0));
-            p.rect_filled(bar, 2.0, t.p.surface_sunken);
-            let k = if total > 0 { done as f32 / total as f32 } else { 0.05 };
-            p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * k, 4.0)), 2.0, t.p.accent);
-            return;
-        }
-        w::display(&p, &t, "Add your music", 30.0, x, card.top() + 52.0, card.width() - 64.0, t.p.ink);
-        w::put(&p, w::line(&p, "Choose a folder, or drop one on this window.", w::font(14.0), t.p.ink_muted, 400.0), x, card.top() + 118.0);
-        let (resp, _) = w::button(ui, &mut self.icons, &t, "empty-add", pos2(x, card.top() + 152.0), "Choose folder", Some("folder"), true);
-        if resp.clicked()
-            && let Some(dir) = rfd::FileDialog::new().set_title("Add a music folder").pick_folder()
-        {
-            self.add_folders(ui.ctx(), vec![dir]);
-        }
-    }
-
-    /// `.og-hero`: the album's cover, title and actions, with the visualizer beside them.
-    fn hero(&mut self, ui: &mut Ui, r: Rect, src: GlassSource, a: usize) {
-        let t = self.t;
-        glass_fade(ui.painter(), src, r, &t);
-        let al = self.lib.albums[a].clone();
-        let p = ui.painter().clone();
-        let art = Rect::from_min_size(r.min + vec2(24.0, 24.0), vec2(168.0, 168.0));
-        self.paint_art(&p, a, &al.title, art, t.c.corner);
-        let x = art.right() + 24.0;
-        let text_w = (r.width() * 0.5).max(260.0);
-        let year = al.year.map(|y| format!(" · {y}")).unwrap_or_default();
-        let sub = format!("{}{year} · {} songs · {}", if al.artist.is_empty() { "Unknown artist" } else { &al.artist }, al.tracks.len(), minutes(al.duration));
-        // Bottom-aligned stack: overline, title, sub, actions.
-        let actions_y = art.bottom() - 36.0;
-        let sub_y = actions_y - 8.0 - 10.0;
-        let title_top = sub_y - 10.0 - 8.0 - 48.0;
-        w::overline(&p, &t, "Album", x, title_top - 8.0 - 7.0);
-        let title_rect = w::display(&p, &t, &al.title, 44.0, x, title_top, text_w, t.p.ink);
-        w::put(&p, w::line(&p, &sub, w::font(12.0), t.p.ink_muted, text_w), x, sub_y);
-        let (play, pr) = w::button(ui, &mut self.icons, &t, "hero-play", pos2(x, actions_y), "Play", Some("play"), true);
-        let (shuf, sr) = w::button(ui, &mut self.icons, &t, "hero-shuffle", pos2(pr.right() + 8.0, actions_y), "Shuffle", Some("shuffle"), false);
-        if let Some(&first) = al.tracks.first() {
-            let tr = &self.lib.tracks[first];
-            w::badge(&p, &t, tr.codec, tr.detail().as_deref(), sr.right() + 12.0, actions_y + 18.0, tr.lossless());
-        }
-        if play.clicked() {
-            self.play_list(al.tracks.clone(), 0);
-        }
-        if shuf.clicked() {
-            let was = self.shuffle;
-            self.shuffle = true;
-            let n = al.tracks.len();
-            self.play_list(al.tracks.clone(), (self.time as usize * 7919) % n.max(1));
-            self.shuffle = was;
-        }
-        let vx = (title_rect.right().max(sr.right() + 120.0) + 24.0).max(x + text_w * 0.6);
-        let viz = Rect::from_min_max(pos2(vx, r.bottom() - 24.0 - 120.0), pos2(r.right() - 24.0, r.bottom() - 24.0));
-        if viz.width() > 120.0 {
-            self.spectrum.paint(&p, viz, &t);
-        }
-    }
-
-    fn paint_art(&mut self, p: &egui::Painter, album: usize, title: &str, r: Rect, radius: f32) {
-        let t = self.t;
-        let file = self.lib.albums.get(album).map(|a| a.cover_from.clone()).unwrap_or_default();
-        match self.art.get(album, &file, title, &t) {
-            Some((tex, _)) => w::image(p, tex, r, radius),
-            None => {
-                p.rect_filled(r, radius, t.p.surface_raised);
-            }
-        }
-    }
-
-    /// `.og-panel` with the track list inside.
-    fn track_panel(&mut self, ui: &mut Ui, r: Rect, src: GlassSource, list: Vec<usize>, show_album: bool) {
-        let t = self.t;
-        w::glass(ui.painter(), src, r, &t, t.c.corner, false);
-        let inner = r.shrink(crate::theme::SPACE_3);
-        // Columns: # | title 3fr | artist 2fr | album 2fr | format 72 | time 56 | like 32.
-        let gap = 12.0;
-        let pad = 12.0;
-        let fixed = 40.0 + 72.0 + 56.0 + 32.0 + 6.0 * gap + 2.0 * pad;
-        let unit = ((inner.width() - fixed) / if show_album { 7.0 } else { 5.0 }).max(10.0);
-        let mut cols = vec![40.0, 3.0 * unit, 2.0 * unit];
-        cols.push(if show_album { 2.0 * unit } else { 0.0 });
-        cols.extend([72.0, 56.0, 32.0]);
-        let xs: Vec<f32> = {
-            let mut x = inner.left() + pad;
-            cols.iter()
-                .map(|wd| {
-                    let at = x;
-                    if *wd > 0.0 {
-                        x += wd + gap;
-                    }
-                    at
-                })
-                .collect()
-        };
-        // Header.
-        let p = ui.painter().clone();
-        let head = Rect::from_min_size(inner.min, vec2(inner.width(), 32.0));
-        for (i, label) in ["#", "Title", "Artist", "Album", "Format", "Time", ""].iter().enumerate() {
-            if cols[i] <= 0.0 || label.is_empty() {
-                continue;
-            }
-            let g = w::spaced(&p, &label.to_uppercase(), w::font_sb(11.0), t.p.ink_faint, 0.88, cols[i]);
-            if i == 5 {
-                w::put_right(&p, g, xs[i] + cols[i], head.center().y);
-            } else if i == 0 {
-                w::put(&p, g, xs[i] + 8.0, head.center().y);
-            } else {
-                w::put(&p, g, xs[i], head.center().y);
-            }
-        }
-        p.line_segment([pos2(head.left(), head.bottom() - 0.5), pos2(head.right(), head.bottom() - 0.5)], egui::Stroke::new(1.0, t.p.line));
-
-        let body = Rect::from_min_max(pos2(inner.left(), head.bottom() + 4.0), inner.max);
-        let playing = self.status.state == State::Playing;
-        let mut play: Option<usize> = None;
-        let mut select: Option<usize> = None;
-        let mut like: Option<PathBuf> = None;
-        let time = self.time;
-        let (current, selected) = (self.current, self.selected);
-        ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::vertical().id_salt(("tracks", show_album)).auto_shrink(false).show_rows(ui, ROW_H, list.len(), |ui, range| {
-                for row in range {
-                    let ti = list[row];
-                    let (rr, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
-                    let tr = &self.lib.tracks[ti];
-                    let is_cur = current == Some(ti);
-                    let p = ui.painter();
-                    let hovered = resp.hovered();
-                    if is_cur || selected == Some(ti) {
-                        w::fill(p, rr, &t, t.c.corner_sm, t.p.accent_soft);
-                    } else if hovered {
-                        w::fill(p, rr, &t, t.c.corner_sm, alpha(t.p.surface_raised, 0.9));
-                    }
-                    let cy = rr.center().y;
-                    let dx = rr.left() - inner.left();
-                    let x = |i: usize| xs[i] + dx;
-                    // Number, or the live bars, or a play button on hover.
-                    let num = Rect::from_min_size(pos2(x(0), rr.top()), vec2(40.0, ROW_H));
-                    if hovered {
-                        let r = ui.interact(Rect::from_center_size(num.center(), vec2(32.0, 32.0)), ui.scope_id().with(("rowplay", ti)), Sense::click());
-                        self.icons.paint(ui.ctx(), ui.painter(), if is_cur && playing { "pause" } else { "play" }, r.rect, 16.0, if r.hovered() { t.p.ink } else { t.p.ink_muted });
-                        if r.clicked() {
-                            play = Some(row);
-                        }
-                    } else if is_cur {
-                        w::live(ui.painter(), &t, num.center(), time, playing);
-                    } else {
-                        let g = w::line(ui.painter(), &(row + 1).to_string(), w::mono(12.0), t.p.ink_faint, 40.0);
-                        w::put(ui.painter(), g, num.left() + 8.0, cy);
-                    }
-                    let p = ui.painter();
-                    let title_c = if is_cur { t.p.accent_ink } else { t.p.ink };
-                    w::put(p, w::line(p, &tr.title, w::font_sb(14.0), title_c, cols[1]), x(1), cy);
-                    w::put(p, w::line(p, &tr.artist, w::font(14.0), t.p.ink_muted, cols[2]), x(2), cy);
-                    if show_album {
-                        w::put(p, w::line(p, &tr.album, w::font(14.0), t.p.ink_muted, cols[3]), x(3), cy);
-                    }
-                    w::badge(p, &t, tr.codec, tr.detail().as_deref(), x(4), cy, tr.lossless());
-                    w::put_right(p, w::line(p, &clock(tr.duration), w::mono(12.0), t.p.ink_faint, 56.0), x(5) + 56.0, cy);
-                    let liked = self.liked.contains(&tr.path);
-                    if hovered || liked {
-                        let lr = Rect::from_center_size(pos2(x(6) + 16.0, cy), vec2(32.0, 32.0));
-                        let r = ui.interact(lr, ui.scope_id().with(("like", ti)), Sense::click());
-                        let c = if liked { t.p.accent_ink } else if r.hovered() { t.p.ink } else { t.p.ink_muted };
-                        self.icons.paint(ui.ctx(), ui.painter(), "heart", lr, 16.0, c);
-                        if liked {
-                            // Filled heart: draw the outline again thicker.
-                            self.icons.paint(ui.ctx(), ui.painter(), "heart", lr.shrink(1.0), 14.0, c);
-                        }
-                        if r.clicked() {
-                            like = Some(tr.path.clone());
-                        }
-                    }
-                    if resp.double_clicked() {
-                        play = Some(row);
-                    } else if resp.clicked() {
-                        select = Some(ti);
-                    }
-                }
-            });
-        });
-        if let Some(path) = like {
-            if !self.liked.remove(&path) {
-                self.liked.insert(path);
-            }
-        } else if let Some(row) = play {
-            let ti = list[row];
-            if self.current == Some(ti) {
-                self.player.toggle();
-            } else {
-                self.play_list(list, row);
-            }
-        } else if let Some(s) = select {
-            self.selected = Some(s);
-        }
-    }
-
-    fn albums(&mut self, ui: &mut Ui, inner: Rect) {
-        let t = self.t;
-        let p = ui.painter().clone();
-        w::overline(&p, &t, "Library", inner.left(), inner.top() + 7.0);
-        let title = w::display(&p, &t, "Albums", 30.0, inner.left(), inner.top() + 18.0, inner.width(), t.p.ink);
-        let body = Rect::from_min_max(pos2(inner.left(), title.bottom() + 24.0), inner.max);
-        let tile = crate::theme::ART_MD;
-        let gap = crate::theme::SPACE_5;
-        let per_row = (((body.width() + gap) / (tile + gap)).floor() as usize).max(1);
-        let n = self.lib.albums.len();
-        let rows = n.div_ceil(per_row);
-        let row_h = tile + 8.0 + 20.0 + 16.0 + gap;
-        let mut open: Option<usize> = None;
-        let mut play: Option<usize> = None;
-        ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::vertical().id_salt("albums").auto_shrink(false).show_rows(ui, row_h, rows, |ui, range| {
-                for row in range {
-                    let (rr, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
-                    for col in 0..per_row {
-                        let a = row * per_row + col;
-                        if a >= n {
-                            break;
-                        }
-                        let x = rr.left() + col as f32 * (tile + gap);
-                        let art = Rect::from_min_size(pos2(x, rr.top()), vec2(tile, tile));
-                        let whole = Rect::from_min_size(art.min, vec2(tile, row_h - gap));
-                        let resp = ui.interact(whole, ui.scope_id().with(("tile", a)), Sense::click());
-                        w::hover_cursor(ui, &resp);
-                        let al = &self.lib.albums[a];
-                        let (title, artist, year) = (al.title.clone(), al.artist.clone(), al.year);
-                        let p = ui.painter().clone();
-                        self.paint_art(&p, a, &title, art, t.c.corner);
-                        if resp.hovered() {
-                            let br = Rect::from_min_size(art.max - vec2(48.0, 48.0), vec2(40.0, 40.0));
-                            let pr = w::play_button(ui, &mut self.icons, &t, &format!("tile-play-{a}"), br, false);
-                            if pr.clicked() {
-                                play = Some(a);
-                            }
-                        }
-                        w::put(&p, w::line(&p, &title, w::font_sb(14.0), t.p.ink, tile), x, art.bottom() + 8.0 + 10.0);
-                        let sub = match year {
-                            Some(y) => format!("{artist} · {y}"),
-                            None => artist,
-                        };
-                        w::put(&p, w::line(&p, &sub, w::font(12.0), t.p.ink_muted, tile), x, art.bottom() + 8.0 + 20.0 + 8.0);
-                        if resp.clicked() && play.is_none() {
-                            open = Some(a);
-                        }
-                    }
-                }
-            });
-        });
-        if let Some(a) = play {
-            let list = self.lib.albums[a].tracks.clone();
-            self.play_list(list, 0);
-        } else if let Some(a) = open {
-            self.view = View::Album(a);
-        }
-    }
-
-    /// Theme picker: each card in its own theme's colours and face.
-    fn themes(&mut self, ui: &mut Ui, inner: Rect, src: GlassSource) {
-        let t = self.t;
-        let p = ui.painter().clone();
-        w::overline(&p, &t, "Appearance", inner.left(), inner.top() + 7.0);
-        let title = w::display(&p, &t, "Themes", 30.0, inner.left(), inner.top() + 18.0, inner.width(), t.p.ink);
-        let top = title.bottom() + 24.0;
-        let gap = crate::theme::SPACE_3;
-        let per_row = 4usize;
-        let cw = (inner.width() - gap * (per_row - 1) as f32) / per_row as f32;
-        let ch = 132.0;
-        let mut pick = None;
-        for (i, th) in Theme::all().enumerate() {
-            let (row, col) = (i / per_row, i % per_row);
-            let r = Rect::from_min_size(pos2(inner.left() + col as f32 * (cw + gap), top + row as f32 * (ch + gap)), vec2(cw, ch));
-            let resp = ui.interact(r, ui.scope_id().with(("theme", i)), Sense::click());
+        let g = w::line(&p, &toast.msg, w::font(13.0), t.p.ink, 520.0);
+        let undo_w = if toast.undo.is_some() { 64.0 } else { 0.0 };
+        let r = Rect::from_center_size(anchor, g.size() + vec2(24.0 + undo_w, 16.0));
+        w::fill(&p, r, &t, t.c.corner_sm, t.p.surface_raised);
+        p.rect_stroke(r, t.c.corner_sm, egui::Stroke::new(1.0, t.p.line_strong), egui::StrokeKind::Inside);
+        w::put(&p, g, r.left() + 12.0, r.center().y);
+        if toast.undo.is_some() {
+            let ur = Rect::from_min_max(pos2(r.right() - undo_w, r.top()), r.max);
+            let resp = ui.interact(ur, egui::Id::unique("toast-undo"), egui::Sense::click());
             w::hover_cursor(ui, &resp);
-            let p = ui.painter();
-            let _ = src;
-            w::fill(p, r, &th, th.c.corner, th.p.bg);
-            // A strip of the theme's scene colours.
-            let band = Rect::from_min_size(r.min, vec2(r.width(), 6.0));
-            let sw = r.width() / 4.0;
-            for (k, c) in [th.p.accent, th.p.viz_mid, th.p.book, th.p.viz_peak].into_iter().enumerate() {
-                p.rect_filled(Rect::from_min_size(band.min + vec2(k as f32 * sw, 0.0), vec2(sw, 6.0)), 0.0, c);
-            }
-            let card = Rect::from_min_max(pos2(r.left() + 12.0, r.top() + 18.0), r.max - vec2(12.0, 12.0));
-            w::fill(p, card, &th, th.c.corner_sm, th.p.surface);
-            w::display(p, &th, th.name, 17.0, card.left() + 12.0, card.top() + 10.0, card.width() - 24.0, th.p.ink);
-            let sub = w::line(p, THEME_NOTES[i], w::font(12.0), th.p.ink_muted, card.width() - 24.0);
-            w::put(p, sub, card.left() + 12.0, card.top() + 46.0);
-            // Mini player: play dot and a seek line.
-            let cy = card.bottom() - 22.0;
-            p.circle_filled(pos2(card.left() + 24.0, cy), 12.0, th.p.accent);
-            self.icons.paint(ui.ctx(), p, "play", Rect::from_center_size(pos2(card.left() + 25.0, cy), vec2(12.0, 12.0)), 12.0, th.p.on_accent);
-            let track = Rect::from_min_max(pos2(card.left() + 46.0, cy - 2.0), pos2(card.right() - 12.0, cy + 2.0));
-            p.rect_filled(track, 2.0, th.p.surface_sunken);
-            p.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * 0.42, 4.0)), 2.0, th.p.accent);
-            let edge = if th.index == t.index { egui::Stroke::new(2.0, t.p.focus) } else if resp.hovered() { egui::Stroke::new(1.0, t.p.line_strong) } else { egui::Stroke::new(1.0, t.p.line) };
-            let pts = w::outline(r, th.c.corner, th.c.chamfer);
-            let mut closed = pts.clone();
-            closed.push(pts[0]);
-            p.add(egui::Shape::line(closed, edge));
-            if resp.clicked() {
-                pick = Some(i);
+            let g = w::line(&p, "Undo", w::font_sb(13.0), if resp.hovered() { t.p.ink } else { t.p.accent_ink }, 60.0);
+            w::put(&p, g, ur.left() + 8.0, ur.center().y);
+            if resp.clicked()
+                && let Some(Toast { undo: Some(u), .. }) = self.toast.take()
+            {
+                self.undo(u);
             }
         }
-        if let Some(i) = pick {
-            self.set_theme(ui.ctx(), i);
-        }
-    }
-
-    // ---------- player bar ----------
-
-    fn player_bar(&mut self, ui: &mut Ui, r: Rect) {
-        let t = self.t;
-        let p = ui.painter().clone();
-        let inner = Rect::from_min_max(pos2(r.left() + 16.0, r.top()), pos2(r.right() - 16.0, r.bottom()));
-        let gap = 24.0;
-        let unit = (inner.width() - 2.0 * gap) / 4.0;
-        let (lw, cw) = (unit.max(220.0), (2.0 * unit).max(320.0));
-        let left = Rect::from_min_size(inner.min, vec2(lw, r.height()));
-        let center = Rect::from_min_size(pos2(left.right() + gap, r.top()), vec2(cw, r.height()));
-        let right = Rect::from_min_max(pos2(center.right() + gap, r.top()), inner.max);
-        let cy = r.center().y;
-        let playing = self.status.state == State::Playing;
-
-        // Now playing.
-        if let Some(cur) = self.current {
-            let tr = self.lib.tracks[cur].clone();
-            let art = Rect::from_min_size(pos2(left.left(), cy - 20.0), vec2(40.0, 40.0));
-            let title = self.lib.albums.get(tr.album_index).map(|a| a.title.clone()).unwrap_or_default();
-            self.paint_art(&p, tr.album_index, &title, art, crate::theme::RADIUS_XS.min(t.c.corner.max(0.0)));
-            let tx = art.right() + 12.0;
-            let tw = left.right() - tx - 40.0;
-            w::put(&p, w::line(&p, &tr.title, w::font_sb(14.0), t.p.ink, tw), tx, cy - 9.0);
-            let sub = if tr.artist.is_empty() { tr.album.clone() } else { format!("{} · {}", tr.artist, tr.album) };
-            w::put(&p, w::line(&p, &sub, w::font(12.0), t.p.ink_muted, tw), tx, cy + 10.0);
-            let liked = self.liked.contains(&tr.path);
-            let lr = Rect::from_center_size(pos2(left.right() - 16.0, cy), vec2(32.0, 32.0));
-            if w::icon_button(ui, &mut self.icons, &t, "bar-like", lr, "heart", 18.0, liked).clicked() && !self.liked.remove(&tr.path) {
-                self.liked.insert(tr.path.clone());
-            }
-        }
-
-        // Transport.
-        let ty = r.top() + 8.0 + 20.0;
-        let cx = center.center().x;
-        let play_r = Rect::from_center_size(pos2(cx, ty), vec2(40.0, 40.0));
-        if w::play_button(ui, &mut self.icons, &t, "bar-play", play_r, playing).clicked() {
-            self.toggle();
-        }
-        let prev = Rect::from_center_size(pos2(play_r.left() - 8.0 - 18.0, ty), vec2(36.0, 36.0));
-        let next = Rect::from_center_size(pos2(play_r.right() + 8.0 + 18.0, ty), vec2(36.0, 36.0));
-        if w::icon_button(ui, &mut self.icons, &t, "bar-prev", prev, "prev", 20.0, false).clicked() {
-            self.player.prev();
-        }
-        if w::icon_button(ui, &mut self.icons, &t, "bar-next", next, "next", 20.0, false).clicked() {
-            self.player.next();
-        }
-        let shuf = Rect::from_center_size(pos2(prev.left() - 8.0 - 16.0, ty), vec2(32.0, 32.0));
-        let rep = Rect::from_center_size(pos2(next.right() + 8.0 + 16.0, ty), vec2(32.0, 32.0));
-        if w::icon_button(ui, &mut self.icons, &t, "bar-shuffle", shuf, "shuffle", 18.0, self.shuffle).clicked() {
-            self.shuffle = !self.shuffle;
-        }
-        let rep_icon = if self.repeat == Repeat::One { "repeat-one" } else { "repeat" };
-        if w::icon_button(ui, &mut self.icons, &t, "bar-repeat", rep, rep_icon, 18.0, self.repeat != Repeat::Off).clicked() {
-            self.repeat = match self.repeat {
-                Repeat::Off => Repeat::All,
-                Repeat::All => Repeat::One,
-                Repeat::One => Repeat::Off,
-            };
-        }
-
-        // Seek: times either side of the waveform.
-        let sy = r.bottom() - 8.0 - 10.0;
-        let dur = self.status.duration.unwrap_or(0.0);
-        let pos = self.seek_drag.map(|f| f as f64 * dur).unwrap_or(self.status.position);
-        let tl = w::line(&p, &clock(pos), w::mono(12.0), t.p.ink_faint, 60.0);
-        let tlw = tl.size().x.max(34.0);
-        w::put_right(&p, tl, center.left() + tlw, sy);
-        let tr_ = w::line(&p, &clock(dur), w::mono(12.0), t.p.ink_faint, 60.0);
-        w::put(&p, tr_, center.right() - tlw, sy);
-        let seek = Rect::from_min_max(pos2(center.left() + tlw + 12.0, sy - 10.0), pos2(center.right() - tlw - 12.0, sy + 10.0));
-        self.seek_bar(ui, seek, pos, dur);
-
-        // Right: format, output mode, volume.
-        let vol_w = 150.0;
-        let vol = Rect::from_min_max(pos2(right.right() - vol_w, cy - 16.0), pos2(right.right(), cy + 16.0));
-        let v = self.settings.volume;
-        let vicon = if v == 0.0 { "mute" } else if v < 0.5 { "volume-low" } else { "volume" };
-        let vb = Rect::from_min_size(vol.min, vec2(32.0, 32.0));
-        if w::icon_button(ui, &mut self.icons, &t, "bar-mute", vb, vicon, 18.0, false).clicked() {
-            self.set_volume(if v > 0.0 { 0.0 } else { 0.8 });
-        }
-        let sr = Rect::from_min_max(pos2(vb.right() + 4.0, vol.top()), vol.max);
-        let (_, nv) = w::slider(ui, &t, "bar-volume", sr, v, false);
-        if let Some(nv) = nv {
-            self.set_volume(nv);
-        }
-        let ex = Rect::from_min_size(pos2(vol.left() - 4.0 - 32.0, cy - 16.0), vec2(32.0, 32.0));
-        let exclusive = self.settings.exclusive;
-        let er = w::icon_button(ui, &mut self.icons, &t, "bar-exclusive", ex, "headphones", 18.0, exclusive);
-        let tip = match &self.output {
-            Some(o) => format!(
-                "{} · {} · {} Hz · {}-bit{}\nClick for {} mode",
-                o.device,
-                if o.exclusive { "exclusive (bit-perfect)" } else { "shared" },
-                o.rate,
-                o.bits,
-                if o.float { " float" } else { "" },
-                if exclusive { "shared" } else { "exclusive" }
-            ),
-            None => format!("Click for {} mode", if exclusive { "shared" } else { "exclusive" }),
-        };
-        if er.on_hover_text(tip).clicked() {
-            self.settings.exclusive = !exclusive;
-            self.player.set_output(OutputConfig { device: self.player.output().device, exclusive: self.settings.exclusive });
-            self.settings.save();
-        }
-        if let Some(cur) = self.current {
-            let tr = &self.lib.tracks[cur];
-            let detail = tr.detail();
-            let g = w::badge(&p, &t, tr.codec, detail.as_deref(), -1000.0, -1000.0, tr.lossless());
-            let bx = ex.left() - 8.0 - g.width();
-            if bx > right.left() {
-                w::badge(&p, &t, tr.codec, detail.as_deref(), bx, cy, tr.lossless());
-            }
-        }
-    }
-
-    fn set_volume(&mut self, v: f32) {
-        self.settings.volume = v.clamp(0.0, 1.0);
-        self.player.set_volume(self.settings.volume);
-    }
-
-    /// The seek bar: the track's waveform, played part in the accent. Drag or click to seek.
-    fn seek_bar(&mut self, ui: &mut Ui, r: Rect, pos: f64, dur: f64) {
-        let t = self.t;
-        let resp = ui.interact(r, ui.scope_id().with("seek"), Sense::click_and_drag());
-        w::hover_cursor(ui, &resp);
-        let p = ui.painter();
-        let k = if dur > 0.0 { (pos / dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
-        let split = r.left() + r.width() * k;
-        let active = resp.hovered() || resp.dragged();
-        match &self.wave.peaks {
-            Some(peaks) if dur > 0.0 => {
-                let step = 3.0;
-                let n = (r.width() / step).floor() as usize;
-                for i in 0..n {
-                    let x = r.left() + i as f32 * step;
-                    let a = (i * peaks.len()) / n.max(1);
-                    let b = (((i + 1) * peaks.len()) / n.max(1)).max(a + 1).min(peaks.len());
-                    let v = peaks[a..b].iter().fold(0f32, |m, &x| m.max(x));
-                    let h = (v * r.height()).max(2.0);
-                    let c = if x + 1.0 < split { t.p.accent } else if active { t.p.line_strong } else { alpha(t.p.line_strong, 0.8) };
-                    p.rect_filled(Rect::from_center_size(pos2(x + 1.0, r.center().y), vec2(2.0, h)), 1.0, c);
-                }
-            }
-            _ => {
-                let track = Rect::from_center_size(r.center(), vec2(r.width(), 4.0));
-                p.rect_filled(track, 2.0, t.p.surface_sunken);
-                p.rect_stroke(track, 2.0, egui::Stroke::new(1.0, t.p.line), egui::StrokeKind::Inside);
-                p.rect_filled(Rect::from_min_max(track.min, pos2(split, track.bottom())), 2.0, t.p.accent);
-            }
-        }
-        if active && dur > 0.0 {
-            p.line_segment([pos2(split, r.top() - 2.0), pos2(split, r.bottom() + 2.0)], egui::Stroke::new(2.0, t.p.ink));
-            if let Some(hp) = resp.hover_pos() {
-                let f = ((hp.x - r.left()) / r.width()).clamp(0.0, 1.0);
-                let tip = w::line(p, &clock(f as f64 * dur), w::mono(11.0), t.p.ink, 80.0);
-                let tr = Rect::from_center_size(pos2(hp.x, r.top() - 14.0), tip.size() + vec2(12.0, 4.0));
-                p.rect_filled(tr, crate::theme::RADIUS_XS, t.p.surface_raised);
-                w::put(p, tip, tr.left() + 6.0, tr.center().y);
-            }
-        }
-        if dur > 0.0 {
-            let at = resp.interact_pointer_pos().map(|pp| ((pp.x - r.left()) / r.width()).clamp(0.0, 1.0));
-            if resp.dragged() {
-                self.seek_drag = at;
-            }
-            if resp.drag_stopped() || resp.clicked() {
-                if let Some(f) = at.or(self.seek_drag) {
-                    self.player.seek(f as f64 * dur);
-                    self.last_timeline = Instant::now() - Duration::from_secs(60);
-                }
-                self.seek_drag = None;
-            }
-        }
-    }
-
-    // ---------- self-test ----------
-
-    fn selftest(&mut self, ctx: &egui::Context) {
-        let Some(mut st) = self.selftest.take() else { return };
-        st.frames += 1;
-        let n = theme::THEME_COUNT;
-        let ready = self.scan.is_none() && self.scene.settled();
-        if !st.started_play && self.scan.is_none() && !self.lib.albums.is_empty() {
-            st.started_play = true;
-            self.view = View::Album(0);
-            let list = self.lib.albums[0].tracks.clone();
-            self.play_list(list, 0);
-            st.log += &format!("library: {} tracks, {} albums, read in {} ms\n", self.lib.tracks.len(), self.lib.albums.len(), self.lib.scan_ms);
-        }
-        // Steps: one shot per theme on the album page, then the songs, albums and themes views.
-        let total = n + 3;
-        let shots_done = st.shots.load(std::sync::atomic::Ordering::Relaxed);
-        if st.step < total && ready && st.frames > 45 && shots_done == st.asked {
-            if st.step < n && self.t.index != st.step {
-                self.set_theme(ctx, st.step);
-                st.frames = 0;
-            } else {
-                let name = if st.step < n {
-                    format!("theme-{}.png", self.t.id)
-                } else {
-                    let v = [View::Songs, View::Albums, View::Themes][st.step - n];
-                    if self.view != v {
-                        self.view = v;
-                        st.frames = 30;
-                        self.selftest = Some(st);
-                        return;
-                    }
-                    format!("view-{}.png", ["songs", "albums", "themes"][st.step - n])
-                };
-                st.log += &format!("{name}: scene rendered in {:.1} ms\n", self.scene.last_render_ms);
-                let (dir, shots) = (st.dir.clone(), st.shots.clone());
-                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
-                    let [wd, ht] = img.size;
-                    let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-                    if let Some(buf) = image::RgbaImage::from_raw(wd as u32, ht as u32, rgba) {
-                        let _ = buf.save(dir.join(&name));
-                    }
-                    shots.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                })));
-                st.asked += 1;
-                st.step += 1;
-                st.frames = 0;
-            }
-        }
-        // Soak: ONGAKU_SELFTEST_SOAK=<seconds> plays that long, then pauses that long, and logs
-        // how often the window repainted in each (CPU is measured from outside).
-        let soak_secs: f64 = std::env::var("ONGAKU_SELFTEST_SOAK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
-        if st.step >= total && shots_done == st.asked && soak_secs > 0.0 {
-            match st.soak {
-                None => {
-                    self.view = View::Album(0);
-                    self.set_theme(ctx, 6);
-                    self.player.play();
-                    st.log += &format!("soak: playing from {:.1} s
-", self.t0.elapsed().as_secs_f64());
-                    st.soak = Some((0, Instant::now(), self.perf.frames));
-                }
-                Some((0, at, f0)) if at.elapsed().as_secs_f64() > soak_secs => {
-                    let fps = (self.perf.frames - f0) as f64 / at.elapsed().as_secs_f64();
-                    st.log += &format!("soak: {fps:.1} frames/s while playing
-soak: paused from {:.1} s
-", self.t0.elapsed().as_secs_f64());
-                    self.player.pause();
-                    st.soak = Some((1, Instant::now(), self.perf.frames));
-                }
-                Some((1, at, f0)) if at.elapsed().as_secs_f64() > soak_secs => {
-                    let fps = (self.perf.frames - f0) as f64 / at.elapsed().as_secs_f64();
-                    st.log += &format!("soak: {fps:.2} frames/s while paused
-");
-                    st.soak = Some((2, Instant::now(), self.perf.frames));
-                }
-                _ => {}
-            }
-            if st.soak.is_some_and(|s| s.0 < 2) {
-                self.selftest = Some(st);
-                if self.status.state != State::Playing {
-                    // Wake now and then to move the soak along without repainting every frame.
-                    ctx.request_repaint_after(Duration::from_millis(500));
-                }
-                return;
-            }
-        }
-        if st.step >= total && shots_done == st.asked {
-            let avg = self.perf.total / self.perf.frames.max(1) as f64;
-            st.log += &format!(
-                "first frame {:.0} ms after launch\nframes {}: average {:.2} ms, worst {:.2} ms of UI work\n",
-                self.first_frame.unwrap_or(0.0),
-                self.perf.frames,
-                avg,
-                self.perf.worst
-            );
-            let _ = std::fs::write(st.dir.join("selftest.txt"), &st.log);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-        self.selftest = Some(st);
-        ctx.request_repaint();
+        ui.ctx().request_repaint_after(Duration::from_millis(500));
     }
 }
 
@@ -1093,47 +941,10 @@ soak: paused from {:.1} s
 /// near a tenth of a core; display-rate animation is a later setting.
 const LIVE_FRAME: Duration = Duration::from_micros(16_600);
 
-const THEME_NOTES: [&str; theme::THEME_COUNT] = [
-    "Dark and quiet, for long sessions",
-    "Paper, ink and ruled lines",
-    "A hi-fi front panel, phosphor green",
-    "Warm tape, cream and orange",
-    "Black, white and a laser",
-    "Coffee house, lamplight, wood",
-    "A city at night in the rain",
-    "Sunset grid, neon and chrome",
-];
-
-/// `.og-hero` glass: solid on the left, fading out over the right half.
-fn glass_fade(painter: &egui::Painter, src: GlassSource, r: Rect, t: &Theme) {
-    let stops = [(0.0, 1.0), (0.55, 1.0), (1.0, 0.0)];
-    let strip = |tex: Option<(egui::TextureId, egui::Vec2)>, color: Color32| {
-        let mut m = match tex {
-            Some((id, _)) => egui::Mesh::with_texture(id),
-            None => egui::Mesh::default(),
-        };
-        for (i, (f, a)) in stops.iter().enumerate() {
-            let x = r.left() + r.width() * f;
-            let c = color.gamma_multiply(*a);
-            for y in [r.top(), r.bottom()] {
-                let uv = match tex {
-                    Some((_, size)) => pos2((x - src.window.left()) / size.x, (y - src.window.top()) / size.y),
-                    None => egui::epaint::WHITE_UV,
-                };
-                m.vertices.push(egui::epaint::Vertex { pos: pos2(x, y), uv, color: c });
-            }
-            if i > 0 {
-                let b = (i as u32 - 1) * 2;
-                m.add_triangle(b, b + 1, b + 2);
-                m.add_triangle(b + 1, b + 3, b + 2);
-            }
-        }
-        painter.add(egui::Shape::mesh(m));
-    };
-    if src.tex.is_some() {
-        strip(src.tex, Color32::WHITE);
-    }
-    strip(None, t.glass_fill());
+/// A number below `n` from the clock.
+pub(crate) fn random(n: usize) -> usize {
+    let x = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as u64 ^ d.as_secs()).unwrap_or(7);
+    (x.wrapping_mul(0x9E3779B97F4A7C15) >> 33) as usize % n.max(1)
 }
 
 /// Fisher–Yates with a small xorshift seeded from the clock.
@@ -1165,52 +976,36 @@ impl eframe::App for App {
         }
         let t = self.t;
         let win = ui.max_rect();
+        let deck = self.settings.deck;
 
         // Scene, tinted by the cover that's playing.
-        let tint = match self.current {
+        let tint = match self.current() {
             Some(c) => {
                 let a = self.lib.tracks[c].album_index;
-                let title = self.lib.albums.get(a).map(|x| x.title.clone()).unwrap_or_default();
-                self.art.tint(a, &title, &t)
+                match self.lib.albums.get(a) {
+                    Some(al) => self.art.tint(al.key, &al.title, &t),
+                    None => t.p.accent,
+                }
             }
             None => t.p.accent,
         };
-        let spec = Spec { theme: t.index, w: win.width().round() as u32, h: win.height().round() as u32, scale: ctx.pixels_per_point(), tint };
+        let spec = Spec { theme: t.index, w: win.width().round() as u32, h: win.height().round() as u32, scale: ctx.pixels_per_point(), tint, deck };
         self.scene.want(&ctx, spec);
         let painter = ui.painter().clone();
         self.scene.paint(&painter, win, t.p.bg);
         if scene::has_live(&t) {
-            scene::paint_live(&painter, win, &t, self.time, playing);
+            scene::paint_live(&painter, win, &t, self.time, playing, deck);
         }
         let src = GlassSource { tex: self.scene.glass_source(), window: win };
 
         self.spectrum.update(&self.player, playing, dt);
-        self.wave.want(self.current.map(|c| self.lib.tracks[c].path.as_path()));
-
-        let side = Rect::from_min_size(win.min, vec2(SIDEBAR_W, win.height() - PLAYERBAR_H));
-        let bar = Rect::from_min_max(pos2(win.left(), win.bottom() - PLAYERBAR_H), win.max);
-        let main = Rect::from_min_max(pos2(side.right(), win.top()), pos2(win.right(), bar.top()));
-        w::glass(&painter, src, side, &t, 0.0, false);
-        painter.line_segment([pos2(side.right() - 0.5, side.top()), pos2(side.right() - 0.5, side.bottom())], egui::Stroke::new(1.0, t.p.line));
-        w::glass(&painter, src, bar, &t, 0.0, false);
-        painter.line_segment([pos2(bar.left(), bar.top() + 0.5), pos2(bar.right(), bar.top() + 0.5)], egui::Stroke::new(1.0, t.p.line));
-
-        self.sidebar(ui, side);
-        self.main_view(ui, main, src);
-        self.player_bar(ui, bar);
-
-        if let Some((msg, at)) = &self.toast {
-            if at.elapsed() > Duration::from_secs(6) {
-                self.toast = None;
-            } else {
-                let g = w::line(&painter, msg, w::font(13.0), t.p.ink, 560.0);
-                let r = Rect::from_center_size(pos2(main.center().x, bar.top() - 32.0), g.size() + vec2(24.0, 14.0));
-                w::fill(&painter, r, &t, t.c.corner_sm, t.p.surface_raised);
-                painter.rect_stroke(r, t.c.corner_sm, egui::Stroke::new(1.0, t.p.line_strong), egui::StrokeKind::Inside);
-                w::put(&painter, g, r.left() + 12.0, r.center().y);
-                ctx.request_repaint_after(Duration::from_millis(500));
-            }
+        if deck {
+            self.strip.update(&self.player, playing, dt);
         }
+        self.wave.want(self.current().map(|c| self.lib.tracks[c].path.as_path()));
+
+        let toast_at = if deck { self.deck(ui, win, src) } else { self.modern(ui, win, src) };
+        self.toast_ui(ui, toast_at);
 
         self.selftest(&ctx);
 
@@ -1219,14 +1014,14 @@ impl eframe::App for App {
         // nothing is drawn: one tick a second keeps the media overlay's track up to date.
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         if minimized {
-            if playing || self.scan.is_some() {
+            if playing || self.scanning.is_some() {
                 ctx.request_repaint_after(Duration::from_secs(1));
             }
         } else if playing {
             ctx.request_repaint_after(LIVE_FRAME);
-        } else if self.spectrum.settling() || self.scene.fading() {
+        } else if self.spectrum.settling() || self.strip.settling() || self.scene.fading() {
             ctx.request_repaint_after(Duration::from_millis(16));
-        } else if self.scan.is_some() {
+        } else if self.scanning.is_some() || !self.loaded {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         let ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -1241,8 +1036,161 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if self.selftest.is_none() {
-            self.settings.save();
+        self.save_session();
+        self.save_settings();
+    }
+}
+
+// ---------- self-test ----------
+
+impl App {
+    /// `ONGAKU_SELFTEST=<dir>`: screenshots every theme on an album page, then every view and the
+    /// Deck in three themes, with timings; `ONGAKU_SELFTEST_SOAK=<s>` adds a playing and a paused
+    /// phase. The library store lives in `<dir>/data` so a run never touches yours.
+    fn selftest(&mut self, ctx: &egui::Context) {
+        let Some(mut st) = self.selftest.take() else { return };
+        st.frames += 1;
+        let n = theme::THEME_COUNT;
+        let ready = self.loaded && self.scanning.is_none() && self.scene.settled();
+        if !st.started && ready && !self.lib.albums.is_empty() {
+            st.started = true;
+            // A liked song or two and a playlist, so those views have something in them.
+            let some: Vec<usize> = (0..self.lib.tracks.len()).step_by(3).take(6).collect();
+            for &i in &some[..2] {
+                let p = self.lib.tracks[i].path.clone();
+                self.toggle_like(&p);
+            }
+            let id = self.new_playlist(&some);
+            if let Some(p) = self.playlists.iter_mut().find(|p| p.id == id) {
+                p.name = "Late drive".into();
+            }
+            // A real album (ONGAKU_FAKE adds invented ones that can't play).
+            let real = self.lib.albums.iter().position(|a| self.lib.tracks[a.tracks[0]].path.exists()).unwrap_or(0);
+            self.view = View::Album(real);
+            let list = self.lib.albums[real].tracks.clone();
+            self.play_list(list, 0);
+            let q = self.lib.index.search("la");
+            st.log += &format!(
+                "library: {} tracks, {} albums, {} artists, {} folders, built in {:.1} ms\nsearch \"la\": {} songs, {} albums, {} artists in {:.2} ms\n",
+                self.lib.tracks.len(),
+                self.lib.albums.len(),
+                self.lib.artists.len(),
+                self.lib.folders.len(),
+                self.lib.build_ms,
+                q.songs.len(),
+                q.albums.len(),
+                q.artists.len(),
+                q.ms
+            );
+            for query in ["a", "night", "hana kurose", "zzzz"] {
+                let h = self.lib.index.search(query);
+                st.log += &format!("search \"{query}\": {} songs in {:.2} ms\n", h.songs.len(), h.ms);
+            }
         }
+        // Steps: one shot per theme on the album page, then views, then the Deck.
+        let views: [(&str, View, bool, Option<usize>); 12] = [
+            ("songs", View::Songs, false, None),
+            ("albums", View::Albums, false, None),
+            ("artists", View::Artists, false, None),
+            ("artist", View::Artist(0), false, None),
+            ("folders", View::Folders(None), false, None),
+            ("playlists", View::Playlists, false, None),
+            ("playlist", View::Playlist(self.playlists.first().map_or(0, |p| p.id)), false, None),
+            ("search", View::Search, false, None),
+            ("themes", View::Themes, false, None),
+            ("deck-synthwave", View::Songs, true, Some(7)),
+            ("deck-netrunner", View::Songs, true, Some(6)),
+            ("deck-studio", View::Songs, true, Some(0)),
+        ];
+        let total = n + views.len();
+        let shots_done = st.shots.load(std::sync::atomic::Ordering::Relaxed);
+        if st.started && st.step < total && ready && st.frames > 45 && shots_done == st.asked {
+            let name = if st.step < n {
+                if self.t.index != st.step {
+                    self.set_theme(ctx, st.step);
+                    st.frames = 0;
+                    self.selftest = Some(st);
+                    return;
+                }
+                format!("theme-{}.png", self.t.id)
+            } else {
+                let (name, v, deck, th) = views[st.step - n];
+                let want_search = if v == View::Search { "la" } else { "" };
+                if self.view != v || self.settings.deck != deck || th.is_some_and(|i| self.t.index != i) || self.search != want_search {
+                    self.view = v;
+                    self.settings.deck = deck;
+                    self.search = want_search.into();
+                    if let Some(i) = th {
+                        self.set_theme(ctx, i);
+                    } else if self.t.index != 0 && st.step == n {
+                        self.set_theme(ctx, 0);
+                    }
+                    st.frames = 0;
+                    self.selftest = Some(st);
+                    return;
+                }
+                format!("view-{name}.png")
+            };
+            st.log += &format!("{name}: scene rendered in {:.1} ms\n", self.scene.last_render_ms);
+            let (dir, shots) = (st.dir.clone(), st.shots.clone());
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+                let [wd, ht] = img.size;
+                let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+                if let Some(buf) = image::RgbaImage::from_raw(wd as u32, ht as u32, rgba) {
+                    let _ = buf.save(dir.join(&name));
+                }
+                shots.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            })));
+            st.asked += 1;
+            st.step += 1;
+            st.frames = 0;
+        }
+        let soak_secs: f64 = std::env::var("ONGAKU_SELFTEST_SOAK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        if st.step >= total && shots_done == st.asked && soak_secs > 0.0 {
+            match st.soak {
+                None => {
+                    self.view = View::Album(0);
+                    self.settings.deck = false;
+                    self.set_theme(ctx, 6);
+                    self.player.play();
+                    st.log += &format!("soak: playing from {:.1} s\n", self.t0.elapsed().as_secs_f64());
+                    st.soak = Some((0, Instant::now(), self.perf.frames));
+                }
+                Some((0, at, f0)) if at.elapsed().as_secs_f64() > soak_secs => {
+                    let fps = (self.perf.frames - f0) as f64 / at.elapsed().as_secs_f64();
+                    st.log += &format!("soak: {fps:.1} frames/s while playing\nsoak: paused from {:.1} s\n", self.t0.elapsed().as_secs_f64());
+                    self.player.pause();
+                    st.soak = Some((1, Instant::now(), self.perf.frames));
+                }
+                Some((1, at, f0)) if at.elapsed().as_secs_f64() > soak_secs => {
+                    let fps = (self.perf.frames - f0) as f64 / at.elapsed().as_secs_f64();
+                    st.log += &format!("soak: {fps:.2} frames/s while paused\n");
+                    st.soak = Some((2, Instant::now(), self.perf.frames));
+                }
+                _ => {}
+            }
+            if st.soak.is_some_and(|s| s.0 < 2) {
+                self.selftest = Some(st);
+                if self.status.state != State::Playing {
+                    ctx.request_repaint_after(Duration::from_millis(500));
+                }
+                return;
+            }
+        }
+        if st.step >= total && shots_done == st.asked && !st.finished {
+            st.finished = true;
+            let avg = self.perf.total / self.perf.frames.max(1) as f64;
+            st.log += &format!(
+                "first frame {:.0} ms after launch\nframes {}: average {:.2} ms, worst {:.2} ms of UI work\n",
+                self.first_frame.unwrap_or(0.0),
+                self.perf.frames,
+                avg,
+                self.perf.worst
+            );
+            let _ = std::fs::write(st.dir.join("selftest.txt"), &st.log);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        self.selftest = Some(st);
+        ctx.request_repaint();
     }
 }

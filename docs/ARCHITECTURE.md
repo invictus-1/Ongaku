@@ -13,7 +13,7 @@ Ongaku is a native Windows 11 app written in Rust, with no webview. The design s
 | Speed with pitch kept | `signalsmith-stretch` | Audiobook speeds from 0.5× to 3× without chipmunk voices |
 | DSP | own biquads (10-band EQ), ReplayGain, crossfade, a small radix-2 FFT for the visualizer | Small and predictable |
 | Tags + art | `lofty` | Reads everything common, including chapters in M4B |
-| Library | `rusqlite` (bundled SQLite, WAL) + an in-memory search index (milestone 3; the Shell reads folders straight into memory) | Fast to start, instant search |
+| Library | `rusqlite` (bundled SQLite, WAL) + an in-memory search index | Fast to start, instant search |
 | Scene | `resvg` (SVG on the CPU, `tiny-skia`) | The still part of each theme's scene is built as SVG from the theme's colours and rendered off the UI thread |
 | Windows integration | `windows` crate: SMTC (media overlay and media keys), taskbar thumbnail buttons, tray, global hotkeys, single instance | Native behaviour |
 
@@ -24,8 +24,9 @@ ongaku.exe
 ├─ ui thread        egui frame loop; redraws only on input, a timer tick, or audio events
 ├─ audio thread     decode → DSP (EQ, ReplayGain, stretch) → WASAPI; lock-free ring buffers
 ├─ analysis         FFT levels for the visualizer (sent to UI ~60 Hz while visible)
-├─ library worker   folder scan, tags, art thumbnails, waveform peaks (1 KB per track)
-└─ store            SQLite: tracks, playlists, play counts, book progress, bookmarks
+├─ library worker   store load, rescan, tags, then waveform peaks at background priority (600 B per track)
+├─ art loader       covers decoded once and cached as JPEG thumbnails in %LOCALAPPDATA%\Ongaku\art
+└─ store            SQLite in %LOCALAPPDATA%\Ongaku\library.db: tracks, peaks, likes, plays, playlists, session
 ```
 
 - **Themes** are generated at build time: `build.rs` reads `design/project/tokens.json` and emits a Rust table for the eight built-in themes. Custom theme files (`%APPDATA%\Ongaku\themes\*.json`) are read at runtime, contrast-checked and hot-reloaded.
@@ -49,11 +50,21 @@ ongaku.exe
    - **Layout**: sidebar (brand, search, Songs, Albums, Themes, Add folder), the album page (hero with cover, actions and visualizer, then the track list), Songs, the Albums grid, and the player bar (now playing, transport, shuffle, repeat, waveform seek, format badge, exclusive-mode toggle, volume). Glass panels show the blurred scene; Netrunner's panels are chamfered.
    - **Library**: folders from the command line, drag and drop or Add folder are read on worker threads with `lofty` (21 demo tracks in 5 ms) and grouped into albums. Covers come from embedded art or the folder, decoded off the UI thread; the cover's main colour tints the scene. Albums without art get the design's placeholder compositions.
    - **Visualizer**: the engine keeps the audio it has sent to the device and where the listener is (`Player::recent_audio`), so the spectrum shows what is audible now. Each theme draws it its own way (bars, line, segments, peaks, rain, mirror).
-   - **Waveform seek**: peaks are decoded on a worker thread when a track starts (milestone 3 stores them during the scan).
-   - **Checks**: `ONGAKU_SELFTEST=<dir>` screenshots every theme and view and logs timings; `ONGAKU_SELFTEST_SOAK=<s>` adds a playing and a paused phase. Measured on this machine at 1.5× scale: first frame 240–350 ms after launch, 0.15 ms of UI work per frame, about 10% of one core while playing at 60 fps, 0% paused.
+   - **Waveform seek**: peaks are decoded on a worker thread when a track starts, unless the store already has them (milestone 3).
+   - **Checks**: `ONGAKU_SELFTEST=<dir>` screenshots every theme and view and logs timings, with its own store in `<dir>\data` and nothing saved to your settings; `ONGAKU_SELFTEST_SOAK=<s>` adds a playing and a paused phase. Measured on this machine at 1.5× scale: first frame 240–350 ms after launch, 0.15 ms of UI work per frame, about 10% of one core while playing at 60 fps, 0% paused.
    The design's fonts (Geist, Geist Mono, Bricolage Grotesque, Newsreader, DotGothic16, Rajdhani, Audiowide) are built into the exe from `crates/ongaku-app/assets/fonts`; the variable ones are set to each weight and width through egui's axis tweaks, and display text sits on Bricolage's baseline whatever the face. Yu Gothic and Segoe UI Symbol still come from Windows for Japanese and symbols. A release must ship the `*-OFL.txt` licence files next to the exe.
-   Still open: memory settles near 140 MB but peaks around 190 MB while themes change (scene renders and the GL driver), over the 150 MB budget. Theme motion details (hover, press, entrance and swap animations, the theme sweep) and keyboard navigation of the lists are not in yet. Liked songs are not saved yet.
+   Still open: memory settles near 140 MB but peaks around 190 MB while themes change (scene renders and the GL driver), over the 150 MB budget. Theme motion details (hover, press, entrance and swap animations, the theme sweep) are not in yet.
 3. **Library**: folder scan, tags, art cache, search, albums, artists, playlists, and the Deck layout.
+   *Done* (first pass):
+   - **Store**: `store.rs` keeps tracks (with their mtime and size), waveform peaks, liked songs, play counts, playlists and the session in SQLite (WAL; each thread opens its own connection). At launch the stored library is shown first. A rescan then stats every file and reads tags only for new or changed ones, in parallel. A root that is offline (an unplugged drive) keeps its songs. A second launch on the demo library rescans in 1 ms with nothing changed.
+   - **Library**: `library.rs` builds albums (by album artist, or by folder and title so "feat." credits don't split one), artists (album artists and track artists, not "Various artists") and the folder tree, sharing each name through `Arc<str>`. After the scan the peaks pass runs at Windows background priority. The waveform then comes from the store, so it draws at once.
+   - **Art**: covers are decoded off the UI thread at two sizes (256 and 512 px) and cached on disk as JPEG, keyed by album and file time. Albums with no art are remembered, so their files aren't opened again. The memory cache keeps 160 thumbnails and evicts the least recently used.
+   - **Search**: an in-memory index of folded text (lower case, accents removed, full-width to ASCII, katakana to hiragana) searched with `memchr`. Every word must match, and title matches rank first. Results are grouped into artists, albums and songs.
+   - **Views**: Songs, Albums, Artists and an artist's page, Folders (with breadcrumbs; one root opens straight into its contents), Playlists, a playlist (rename, delete, drag to reorder, remove with Undo), Liked songs, Queue and Search. Every row has a menu: Play, Play next, Add to queue, Add to playlist, Go to album or artist, Show in Explorer, Remove. Lists are virtualized, and their rows are cached until the library, likes, playlists or queue change.
+   - **Deck**: the second layout from the design: the now-playing panel, the list with a quick filter, tabs for the queue, all songs, liked songs and each playlist, the full-width visualizer strip, and the big transport with waveform seek. Switch layouts in Themes or from the Deck's palette button.
+   - **Keyboard and session**: Ctrl+K or Ctrl+F searches. Up, Down, Page Up, Page Down, Home, End, Enter and Delete work in the current list. Space plays or pauses, the arrows seek 5 s, Ctrl+arrows skip, Alt+Left or the mouse back button goes back, and Ctrl+1 to 8 pick a theme. The queue, the song, the position, the view and the Deck tab come back paused at the next launch (`Player::set_queue_paused`; queue edits use `Player::edit_queue`, which never interrupts the song). A play counts at half the song or 30 s.
+   - **At 100,000 songs** (`cargo test --release -p ongaku-app -- --ignored --nocapture hundred_thousand`, and `ONGAKU_FAKE=100000` with `ONGAKU_SELFTEST` for the real window): written to the store in 0.7 s, read back in 0.14 s, built in 0.19 s; search takes 0.2–2.8 ms per keystroke; UI work stays at 0.16 ms per frame on average. Memory rises by about 45 MB (working set about 200 MB against about 155 MB for the demo library).
+   Still open: the 150 MB memory budget is missed, mostly by the scene and GL driver rather than the library. Sorting by column, multi-select, smart playlists and watching folders for changes (a rescan happens at launch and on Add folder) are not done. The demo library has no cover art, so its screenshots show placeholders; a unit test covers folder art, the JPEG cache and the no-art marker, and embedded art goes through the same path after `lofty` reads it.
 4. **Audiobooks**: shelf, book player, chapters, bookmarks, speed, sleep timer.
 5. **Make it yours**: settings, custom themes, hotkeys, mini-player, EQ.
 6. **Ship**: the animated installer (a small native `ongaku-setup.exe` that shares the theme and scene code; the app payload is appended zstd-compressed and streamed out while the UI animates; per-user install, no admin prompt, ≤ 2 s), uninstaller, signed self-update (as in Dōga), portable mode, CI.

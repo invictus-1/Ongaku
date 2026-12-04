@@ -10,7 +10,7 @@ Most desktop music players feel decades old. Ongaku aims to be quick and smooth 
 - **Audiobooks**: a separate shelf that remembers your place in every book, plus chapters, bookmarks with notes, speed control with pitch kept, and a sleep timer.
 - **Sound left alone**: gapless playback, optional crossfade, ReplayGain, and bit-perfect WASAPI exclusive output.
 
-> **Status:** early. The design system, the audio engine and a first pass of the window are done: all eight themes, the Modern layout, albums, the visualizer and waveform seek. The library store, audiobooks and settings come next.
+> **Status:** early. Done so far: the design system, the audio engine, all eight themes, both layouts (Modern and Deck), and the library: a SQLite store with quick rescans, albums, artists, folders, playlists, liked songs, search as you type, keyboard navigation, and the session restored at launch. Audiobooks and settings come next.
 
 ## Repository
 
@@ -19,7 +19,7 @@ Most desktop music players feel decades old. Ongaku aims to be quick and smooth 
 | `design/project/` | The design system: tokens (`tokens.json`), the brand book and sections (`*.md`), reference components with live previews (`components/`), icons and logos (`assets/`) |
 | `design/tools/` | Generators: `gen-tokens.mjs` (palettes + contrast check), `build.mjs` (component bundle + icon SVGs), `cards.mjs` (previews), `harness.mjs` (local preview pages) |
 | `design/src/` | Source of the reference component bundle |
-| `crates/ongaku-app/` | The app (`ongaku.exe`): window, themes, scenes, layout, library reading |
+| `crates/ongaku-app/` | The app (`ongaku.exe`): window, themes, scenes, both layouts, the library store, search and views |
 | `crates/ongaku-engine/` | The audio engine: gapless decoding, WASAPI shared and exclusive output, the visualizer tap |
 | `crates/ongaku-media/` | The Windows media overlay and media keys |
 | `docs/ARCHITECTURE.md` | How the app is put together |

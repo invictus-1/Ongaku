@@ -1,8 +1,9 @@
-//! Cover art: decoded off the UI thread, kept as textures, with the cover's colour for the scene.
-//! Albums without a cover get the design's placeholder art, drawn in the theme's colours.
+//! Cover art: decoded off the UI thread at two sizes, kept on disk as small JPEGs so each cover is
+//! decoded from its file once, and in memory only while it is on screen (least recently used go
+//! first). Albums without a cover get the design's placeholder art, drawn in the theme's colours.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crossbeam_channel::{Receiver, Sender};
 use egui::{Color32, ColorImage, TextureHandle, TextureId, TextureOptions};
@@ -10,24 +11,57 @@ use resvg::{tiny_skia, usvg};
 
 use crate::theme::{Theme, hex};
 
-/// Longest side of a decoded cover, in pixels: enough for the 320 px now-playing art at 1.5×.
-const COVER_PX: u32 = 512;
+/// Thumbnails for tiles, rows and the player bar (art-md at 1.5×); large for the hero and Deck.
+const THUMB_PX: u32 = 256;
+const LARGE_PX: u32 = 512;
 const PLACEHOLDER_PX: u32 = 256;
+/// Textures kept: enough for a screen of tiles and some scrolling either way.
+const KEEP_THUMBS: usize = 160;
+const KEEP_LARGE: usize = 6;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Size {
+    Thumb,
+    Large,
+}
+
+impl Size {
+    fn px(self) -> u32 {
+        match self {
+            Size::Thumb => THUMB_PX,
+            Size::Large => LARGE_PX,
+        }
+    }
+
+    /// The size to load for art drawn `points` wide.
+    pub fn for_points(points: f32, ppp: f32) -> Self {
+        if points * ppp <= THUMB_PX as f32 + 8.0 { Size::Thumb } else { Size::Large }
+    }
+}
+
+/// What identifies an album's cover: its stable key, a file to read it from, and that file's
+/// modified time (a new cover means a new cache entry).
+#[derive(Clone, Copy)]
+pub struct CoverRef<'a> {
+    pub key: u64,
+    pub file: &'a Path,
+    pub stamp: i64,
+    pub title: &'a str,
+}
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 enum Key {
-    Cover(usize),
+    Cover(u64, Size),
     Placeholder(u32, usize),
     Logo(usize),
 }
 
 enum Job {
-    Cover { generation: u64, album: usize, file: PathBuf },
+    Cover { key: u64, size: Size, file: PathBuf, stamp: i64 },
     Placeholder { hash: u32, theme: usize },
 }
 
 struct Done {
-    generation: u64,
     key: Key,
     image: Option<(ColorImage, Option<Color32>)>,
 }
@@ -41,14 +75,28 @@ enum Entry {
 pub struct ArtCache {
     tx: Sender<Job>,
     rx: Receiver<Done>,
-    map: HashMap<Key, Entry>,
-    generation: u64,
+    map: HashMap<Key, (Entry, u64)>,
+    frame: u64,
+}
+
+fn cache_dir() -> PathBuf {
+    crate::store::data_dir().join("art")
+}
+
+fn cache_file(key: u64, stamp: i64, size: Size) -> PathBuf {
+    cache_dir().join(format!("{key:016x}-{stamp:x}-{}.jpg", size.px()))
+}
+
+/// The large cached cover for the media overlay, if it has been made.
+pub fn cached_large(c: CoverRef) -> Option<Vec<u8>> {
+    std::fs::read(cache_file(c.key, c.stamp, Size::Large)).ok()
 }
 
 impl ArtCache {
     pub fn new(ctx: &egui::Context) -> Self {
         let (tx, jobs) = crossbeam_channel::unbounded::<Job>();
         let (dtx, rx) = crossbeam_channel::unbounded::<Done>();
+        let _ = std::fs::create_dir_all(cache_dir());
         for i in 0..2 {
             let (jobs, dtx, ctx) = (jobs.clone(), dtx.clone(), ctx.clone());
             std::thread::Builder::new()
@@ -56,8 +104,8 @@ impl ArtCache {
                 .spawn(move || {
                     while let Ok(job) = jobs.recv() {
                         let done = match job {
-                            Job::Cover { generation, album, file } => Done { generation, key: Key::Cover(album), image: load_cover(&file) },
-                            Job::Placeholder { hash, theme } => Done { generation: u64::MAX, key: Key::Placeholder(hash, theme), image: Some((placeholder(hash, &Theme::get(theme)), None)) },
+                            Job::Cover { key, size, file, stamp } => Done { key: Key::Cover(key, size), image: load_cover(key, size, &file, stamp) },
+                            Job::Placeholder { hash, theme } => Done { key: Key::Placeholder(hash, theme), image: Some((placeholder(hash, &Theme::get(theme)), None)) },
                         };
                         if dtx.send(done).is_err() {
                             break;
@@ -67,51 +115,82 @@ impl ArtCache {
                 })
                 .expect("art thread");
         }
-        Self { tx, rx, map: HashMap::new(), generation: 0 }
+        Self { tx, rx, map: HashMap::new(), frame: 0 }
     }
 
-    /// Forget every cover (a new library was loaded). Placeholders stay.
-    pub fn reset(&mut self) {
-        self.generation += 1;
-        self.map.retain(|k, _| matches!(k, Key::Placeholder(..) | Key::Logo(..)));
-    }
-
+    /// Takes finished images and lets go of textures not drawn for a while.
     pub fn poll(&mut self, ctx: &egui::Context) {
+        self.frame += 1;
         while let Ok(d) = self.rx.try_recv() {
-            if d.generation != u64::MAX && d.generation != self.generation {
-                continue;
-            }
             let name = format!("{:?}", d.key);
             let entry = match d.image {
                 Some((img, tint)) => Entry::Ready(ctx.load_texture(name, img, TextureOptions::LINEAR), tint),
                 None => Entry::Missing,
             };
-            self.map.insert(d.key, entry);
+            let used = self.map.get(&d.key).map_or(self.frame, |e| e.1);
+            self.map.insert(d.key, (entry, used));
+        }
+        for (keep, pick) in [(KEEP_THUMBS, Size::Thumb), (KEEP_LARGE, Size::Large)] {
+            let mut ready: Vec<(u64, Key)> = self
+                .map
+                .iter()
+                .filter(|(k, e)| matches!(e.0, Entry::Ready(..)) && (matches!(k, Key::Cover(_, s) if *s == pick) || (pick == Size::Thumb && matches!(k, Key::Placeholder(..)))))
+                .map(|(k, e)| (e.1, k.clone()))
+                .collect();
+            if ready.len() > keep {
+                ready.sort_by_key(|r| r.0);
+                // Newest first; past the first `keep`, drop what wasn't drawn in the last frames.
+                for (used, k) in ready.iter().rev().skip(keep) {
+                    if used + 2 < self.frame {
+                        self.map.remove(k);
+                    }
+                }
+            }
         }
     }
 
-    /// The cover of `album` (asking for it if needed), or its placeholder; with the cover's colour.
-    pub fn get(&mut self, album: usize, file: &std::path::Path, title: &str, theme: &Theme) -> Option<(TextureId, Option<Color32>)> {
-        let key = Key::Cover(album);
-        match self.map.get(&key) {
-            Some(Entry::Ready(t, tint)) => return Some((t.id(), *tint)),
-            Some(Entry::Loading) => {}
-            Some(Entry::Missing) => return self.placeholder(title, theme).map(|id| (id, None)),
-            None => {
-                self.map.insert(key, Entry::Loading);
-                let _ = self.tx.send(Job::Cover { generation: self.generation, album, file: file.to_path_buf() });
+    /// The cover at `size` (asking for it if needed), or the other size while it loads, or the
+    /// placeholder when there is none; with the cover's colour.
+    pub fn get(&mut self, c: CoverRef, size: Size, theme: &Theme) -> Option<(TextureId, Option<Color32>)> {
+        let frame = self.frame;
+        let key = Key::Cover(c.key, size);
+        let state = match self.map.get_mut(&key) {
+            Some((e, used)) => {
+                *used = frame;
+                match e {
+                    Entry::Ready(t, tint) => return Some((t.id(), *tint)),
+                    Entry::Loading => 0,
+                    Entry::Missing => 1,
+                }
             }
+            None => {
+                self.map.insert(key, (Entry::Loading, frame));
+                let _ = self.tx.send(Job::Cover { key: c.key, size, file: c.file.to_path_buf(), stamp: c.stamp });
+                0
+            }
+        };
+        if state == 1 {
+            return self.placeholder(c.title, theme).map(|id| (id, None));
+        }
+        let other = Key::Cover(c.key, if size == Size::Thumb { Size::Large } else { Size::Thumb });
+        if let Some((Entry::Ready(t, tint), used)) = self.map.get_mut(&other) {
+            *used = frame;
+            return Some((t.id(), *tint));
         }
         None
     }
 
     pub fn placeholder(&mut self, title: &str, theme: &Theme) -> Option<TextureId> {
+        let frame = self.frame;
         let key = Key::Placeholder(hash(title), theme.index);
-        match self.map.get(&key) {
-            Some(Entry::Ready(t, _)) => Some(t.id()),
+        match self.map.get_mut(&key) {
+            Some((Entry::Ready(t, _), used)) => {
+                *used = frame;
+                Some(t.id())
+            }
             Some(_) => None,
             None => {
-                self.map.insert(key, Entry::Loading);
+                self.map.insert(key, (Entry::Loading, frame));
                 let _ = self.tx.send(Job::Placeholder { hash: hash(title), theme: theme.index });
                 None
             }
@@ -121,20 +200,22 @@ impl ArtCache {
     /// The Ongaku mark in this theme's accent.
     pub fn logo(&mut self, ctx: &egui::Context, t: &Theme, svg: &str) -> TextureId {
         let key = Key::Logo(t.index);
-        if let Some(Entry::Ready(tex, _)) = self.map.get(&key) {
+        if let Some((Entry::Ready(tex, _), _)) = self.map.get(&key) {
             return tex.id();
         }
         let px = (26.0 * ctx.pixels_per_point() * 2.0).ceil() as u32;
         let tex = ctx.load_texture(format!("logo-{}", t.id), render_svg(svg, px, px), TextureOptions::LINEAR);
         let id = tex.id();
-        self.map.insert(key, Entry::Ready(tex, None));
+        self.map.insert(key, (Entry::Ready(tex, None), u64::MAX));
         id
     }
 
     /// The colour a cover gives the scene; the placeholder's first colour when there is none.
-    pub fn tint(&self, album: usize, title: &str, theme: &Theme) -> Color32 {
-        if let Some(Entry::Ready(_, Some(c))) = self.map.get(&Key::Cover(album)) {
-            return *c;
+    pub fn tint(&self, key: u64, title: &str, theme: &Theme) -> Color32 {
+        for size in [Size::Large, Size::Thumb] {
+            if let Some((Entry::Ready(_, Some(c)), _)) = self.map.get(&Key::Cover(key, size)) {
+                return *c;
+            }
         }
         let set = ART_SETS[((hash(title) >> 4) as usize) % ART_SETS.len()][0];
         match set {
@@ -155,10 +236,31 @@ pub fn hash(s: &str) -> u32 {
     x
 }
 
-fn load_cover(file: &std::path::Path) -> Option<(ColorImage, Option<Color32>)> {
-    let bytes = crate::library::cover_bytes(file)?;
-    let img = image::load_from_memory(&bytes).ok()?;
-    let img = if img.width().max(img.height()) > COVER_PX { img.thumbnail(COVER_PX, COVER_PX) } else { img };
+/// The cached JPEG if there is one; otherwise the cover from the file, shrunk, cached, and
+/// marked as missing (an empty `.none` file) when the album has none.
+fn load_cover(key: u64, size: Size, file: &Path, stamp: i64) -> Option<(ColorImage, Option<Color32>)> {
+    let cached = cache_file(key, stamp, size);
+    let none = cache_dir().join(format!("{key:016x}-{stamp:x}.none"));
+    let img = if let Ok(img) = image::open(&cached) {
+        img
+    } else {
+        if none.exists() {
+            return None;
+        }
+        let Some(bytes) = crate::library::cover_bytes(file) else {
+            let _ = std::fs::write(&none, b"");
+            return None;
+        };
+        let img = image::load_from_memory(&bytes).ok()?;
+        let px = size.px();
+        let img = if img.width().max(img.height()) > px { img.thumbnail(px, px) } else { img };
+        let rgb = img.to_rgb8();
+        if let Ok(f) = std::fs::File::create(&cached) {
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(f), 90);
+            let _ = enc.encode_image(&rgb);
+        }
+        img
+    };
     let rgba = img.to_rgba8();
     let tint = dominant(&rgba);
     let size = [rgba.width() as usize, rgba.height() as usize];
@@ -273,5 +375,36 @@ mod tests {
         // Values from bundle.src.js's hash(), run in node.
         assert_eq!(super::hash("Paper Lanterns"), 1389087610);
         assert_eq!(super::hash("夜の音"), 999127508);
+    }
+
+    /// Folder art is found, shrunk, cached as JPEG and read back from the cache; an album with no
+    /// art is remembered so its files aren't opened again.
+    #[test]
+    fn covers_are_cached_and_missing_ones_remembered() {
+        use super::*;
+        let dir = std::env::temp_dir().join(format!("ongaku-art-{}", std::process::id()));
+        let (with, without) = (dir.join("with"), dir.join("without"));
+        std::fs::create_dir_all(&with).unwrap();
+        std::fs::create_dir_all(&without).unwrap();
+        // The only test that touches the data folder, so setting it here races nothing.
+        unsafe { std::env::set_var("ONGAKU_DATA", dir.join("data")) };
+        std::fs::create_dir_all(cache_dir()).unwrap();
+        image::RgbImage::from_pixel(1200, 1200, image::Rgb([255, 107, 87])).save(with.join("folder.jpg")).unwrap();
+        let (song, other) = (with.join("01.flac"), without.join("01.flac"));
+        std::fs::write(&song, b"").unwrap();
+        std::fs::write(&other, b"").unwrap();
+
+        let (img, tint) = load_cover(7, Size::Thumb, &song, 42).expect("folder art");
+        assert_eq!(img.size, [THUMB_PX as usize, THUMB_PX as usize]);
+        let c = tint.expect("a vivid cover has a tint");
+        assert!(c.r() > 200 && c.g() < 160, "tint {c:?}");
+        assert!(cache_file(7, 42, Size::Thumb).exists());
+        // From the cache now, even with the folder art gone.
+        std::fs::remove_file(with.join("folder.jpg")).unwrap();
+        assert!(load_cover(7, Size::Thumb, &song, 42).is_some());
+
+        assert!(load_cover(8, Size::Thumb, &other, 42).is_none());
+        assert!(cache_dir().join(format!("{:016x}-{:x}.none", 8, 42)).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

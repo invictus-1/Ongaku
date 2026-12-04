@@ -126,3 +126,28 @@ fn seek_is_sample_accurate() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_restored_queue_waits_then_plays_what_was_added() {
+    // The first track is long enough that read-ahead can't reach its end while paused.
+    let sig = signal(RATE as usize * 4);
+    let dir = temp_dir("edit");
+    let paths = split(&dir, &sig, &[RATE as usize * 3]);
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let player = Player::with_backend(Backend::Capture(tx)).unwrap();
+    // Restore the first track paused, then add the second while still paused.
+    player.set_queue_paused(vec![paths[0].clone()], 0, 0.0);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(rx.try_recv().is_err(), "a paused queue played");
+    player.edit_queue(paths.clone());
+    player.play();
+    loop {
+        if player.events().recv_timeout(Duration::from_secs(10)).expect("playback stalled") == Event::QueueEnded {
+            break;
+        }
+    }
+    drop(player);
+    let out: Vec<f32> = rx.try_iter().flatten().collect();
+    assert!(out == sig, "the added track did not follow gaplessly");
+    let _ = std::fs::remove_dir_all(dir);
+}

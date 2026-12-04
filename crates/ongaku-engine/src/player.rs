@@ -87,6 +87,7 @@ pub enum Backend {
 
 enum Cmd {
     Queue { paths: Vec<PathBuf>, start: usize, generation: u64 },
+    Edit { paths: Vec<PathBuf> },
     Jump { index: usize, generation: u64 },
     Seek { index: usize, seconds: f64, generation: u64 },
     Quit,
@@ -222,6 +223,31 @@ impl Player {
             *st = Status { state: State::Playing, track: Some(start), output, ..Default::default() };
         }
         let _ = self.cmd.send(Cmd::Queue { paths, start, generation });
+    }
+
+    /// Loads a queue without playing: `start` waits at `seconds`, paused, until [`Player::play`].
+    /// For restoring the last session.
+    pub fn set_queue_paused(&self, paths: Vec<PathBuf>, start: usize, seconds: f64) {
+        *self.queue_len.lock().unwrap() = paths.len();
+        let generation = self.bump();
+        self.shared.paused.store(true, Ordering::SeqCst);
+        {
+            let mut st = self.shared.status.lock().unwrap();
+            let output = st.output.take();
+            *st = Status { state: State::Paused, track: Some(start), position: seconds.max(0.0), output, ..Default::default() };
+        }
+        let _ = self.cmd.send(Cmd::Queue { paths, start, generation });
+        if seconds > 0.0 {
+            let _ = self.cmd.send(Cmd::Seek { index: start, seconds, generation });
+        }
+    }
+
+    /// Changes what comes after the track being heard without interrupting it: play next, add to
+    /// queue, remove upcoming. Entries up to and including the current track must stay where they
+    /// are, so indices already reported keep their meaning.
+    pub fn edit_queue(&self, paths: Vec<PathBuf>) {
+        *self.queue_len.lock().unwrap() = paths.len();
+        let _ = self.cmd.send(Cmd::Edit { paths });
     }
 
     pub fn play(&self) {
@@ -397,6 +423,15 @@ fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f
                     generation = g;
                     current = open(&queue, start, &ev);
                 }
+                Cmd::Edit { paths } => {
+                    // Read-ahead may already have opened the next track; reopen it if that entry changed.
+                    let reopen = current.as_ref().is_some_and(|(i, _)| queue.get(*i) != paths.get(*i));
+                    queue = paths;
+                    if reopen {
+                        let i = current.as_ref().map(|c| c.0).unwrap_or(0);
+                        current = open(&queue, i, &ev);
+                    }
+                }
                 Cmd::Jump { index, generation: g } => {
                     generation = g;
                     current = open(&queue, index, &ev);
@@ -460,6 +495,10 @@ fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f
 fn capture_thread(chunks: Receiver<Chunk>, recycle: Sender<Vec<f32>>, shared: Arc<Shared>, ev: Sender<Event>, sink: Sender<Vec<f32>>) {
     let mut heard: Option<usize> = None;
     while let Ok(c) = chunks.recv() {
+        // Like a device, hold still while paused.
+        while shared.paused.load(Ordering::SeqCst) && !shared.quit.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         if c.generation != shared.generation.load(Ordering::SeqCst) {
             let _ = recycle.try_send(c.data);
             continue;

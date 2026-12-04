@@ -275,11 +275,25 @@ impl Waveform {
         std::thread::Builder::new()
             .name("ongaku-wave".into())
             .spawn(move || {
+                // Peaks come from the store; a track the background pass hasn't reached yet is
+                // measured now and stored.
+                let store = crate::store::Store::open().ok();
                 while let Ok(mut job) = jobs.recv() {
                     while let Ok(j) = jobs.try_recv() {
                         job = j;
                     }
-                    if let Some(p) = peaks(&job.1) {
+                    let stored = store.as_ref().and_then(|s| s.peaks(&job.1)).filter(|p| !p.is_empty());
+                    let p = match stored {
+                        Some(q) => Some(dequantize(&q)),
+                        None => {
+                            let p = peaks(&job.1);
+                            if let (Some(p), Some(s)) = (&p, &store) {
+                                let _ = s.set_peaks(&job.1, &quantize(p));
+                            }
+                            p
+                        }
+                    };
+                    if let Some(p) = p {
                         let _ = dtx.send((job.0, p));
                         ctx.request_repaint();
                     }
@@ -306,9 +320,18 @@ impl Waveform {
     }
 }
 
+/// Peaks as stored: one byte per bucket.
+pub fn quantize(p: &[f32]) -> Vec<u8> {
+    p.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect()
+}
+
+pub fn dequantize(q: &[u8]) -> Vec<f32> {
+    q.iter().map(|&b| b as f32 / 255.0).collect()
+}
+
 /// Decodes the whole file and keeps the loudest sample of each bucket (scaled so the track's
 /// loudest bucket fills the height).
-fn peaks(path: &std::path::Path) -> Option<Vec<f32>> {
+pub fn peaks(path: &std::path::Path) -> Option<Vec<f32>> {
     let mut src = ongaku_engine::Source::open(path).ok()?;
     let ch = src.format.channels as usize;
     let total = src.frames.unwrap_or(0) as usize;

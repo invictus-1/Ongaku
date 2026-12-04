@@ -12,6 +12,7 @@ mod icons;
 mod library;
 mod scene;
 mod settings;
+mod store;
 mod theme;
 mod ui;
 mod viz;
@@ -23,6 +24,12 @@ fn main() -> eframe::Result {
     let t0 = Instant::now();
     let folders: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let selftest = std::env::var_os("ONGAKU_SELFTEST").map(PathBuf::from);
+    if let Some(dir) = &selftest
+        && std::env::var_os("ONGAKU_DATA").is_none()
+    {
+        // The self-test keeps its library store to itself. Nothing else runs yet.
+        unsafe { std::env::set_var("ONGAKU_DATA", dir.join("data")) };
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Ongaku")

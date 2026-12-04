@@ -299,3 +299,29 @@ pub fn image(painter: &Painter, tex: egui::TextureId, r: Rect, radius: f32) {
     painter.add(egui::epaint::RectShape::filled(r, CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8), Color32::WHITE).with_texture(tex, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
 }
 
+
+/// `.og-seg`: a few mutually exclusive options; returns the one clicked.
+pub fn segmented(ui: &mut Ui, t: &Theme, id: &str, r: Rect, options: &[&str], value: usize) -> Option<usize> {
+    let p = ui.painter().clone();
+    fill(&p, r, t, t.c.corner_sm, t.p.surface_sunken);
+    p.rect_stroke(r.shrink(0.5), t.c.corner_sm, Stroke::new(1.0, t.p.line), StrokeKind::Middle);
+    let w = r.width() / options.len().max(1) as f32;
+    let mut out = None;
+    for (i, label) in options.iter().enumerate() {
+        let cell = Rect::from_min_size(pos2(r.left() + i as f32 * w, r.top()), vec2(w, r.height()));
+        let resp = ui.interact(cell, ui.scope_id().with((id, i)), Sense::click());
+        hover_cursor(ui, &resp);
+        let on = i == value;
+        if on {
+            fill(&p, cell.shrink(3.0), t, (t.c.corner_sm - 2.0).max(0.0), t.p.surface_raised);
+        }
+        let c = if on || resp.hovered() { t.p.ink } else { t.p.ink_muted };
+        let g = line(&p, label, if on { font_sb(13.0) } else { font(13.0) }, c, w - 12.0);
+        let gw = g.size().x;
+        put(&p, g, cell.center().x - gw / 2.0, cell.center().y);
+        if resp.clicked() && !on {
+            out = Some(i);
+        }
+    }
+    out
+}

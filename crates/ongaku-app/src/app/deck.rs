@@ -1,0 +1,342 @@
+//! The Deck layout (`.og-deck`): art and now-playing on the left, the playlist with album groups
+//! in the middle, playlist tabs on the right, a full-width visualizer strip, then big transport
+//! buttons and the waveform seek bar. The scene's horizon sits above the strip.
+
+use std::sync::Arc;
+
+use egui::{Pos2, Rect, Sense, Ui, pos2, vec2};
+
+use super::lists::{Columns, Row, Source};
+use super::{App, Tab};
+use crate::library::{clock, count, minutes};
+use crate::theme::{SPACE_2, SPACE_3, SPACE_4, Theme, alpha};
+use crate::ui::{self as w, GlassSource};
+
+const NOW_W: f32 = 300.0;
+const TABS_W: f32 = 200.0;
+const STRIP_H: f32 = 72.0;
+const TRANSPORT_H: f32 = 80.0;
+const ART: f32 = 252.0;
+
+impl App {
+    pub(crate) fn deck(&mut self, ui: &mut Ui, win: Rect, src: GlassSource) -> Pos2 {
+        let inner = win.shrink(SPACE_4);
+        let transport = Rect::from_min_max(pos2(inner.left(), inner.bottom() - TRANSPORT_H), inner.max);
+        let strip = Rect::from_min_max(pos2(inner.left(), transport.top() - SPACE_4 - STRIP_H), pos2(inner.right(), transport.top() - SPACE_4));
+        let top = Rect::from_min_max(inner.min, pos2(inner.right(), strip.top() - SPACE_4));
+        let now = Rect::from_min_size(top.min, vec2(NOW_W, top.height()));
+        let tabs = Rect::from_min_max(pos2(top.right() - TABS_W, top.top()), top.max);
+        let list = Rect::from_min_max(pos2(now.right() + SPACE_4, top.top()), pos2(tabs.left() - SPACE_4, top.bottom()));
+
+        self.deck_now(ui, now, src);
+        self.deck_list(ui, list, src);
+        self.deck_tabs(ui, tabs, src);
+        let t = self.t;
+        self.strip.paint(ui.painter(), strip, &t);
+        self.deck_transport(ui, transport, src);
+        pos2(list.center().x, strip.top() - 24.0)
+    }
+
+    /// `.og-deck-now`: the logo, the art, the title in the theme's face, artist, album, format, volume.
+    fn deck_now(&mut self, ui: &mut Ui, r: Rect, src: GlassSource) {
+        let t = self.t;
+        let pad = SPACE_3;
+        let height = pad + 28.0 + SPACE_3 + ART + SPACE_3 + 28.0 + SPACE_3 + 3.0 * 24.0 + SPACE_3 + 32.0 + pad;
+        let panel = Rect::from_min_size(r.min, vec2(r.width(), height.min(r.height())));
+        w::glass(ui.painter(), src, panel, &t, t.c.corner, false);
+        let p = ui.painter().clone();
+        let x = panel.left() + pad;
+        let mut y = panel.top() + pad;
+        let logo = self.art.logo(ui.ctx(), &t, &super::logo_svg(&t));
+        w::image(&p, logo, Rect::from_min_size(pos2(x, y + 2.0), vec2(24.0, 24.0)), 0.0);
+        let word = w::display(&p, &t, "Ongaku", 20.0, x + 32.0, y, 140.0, t.p.ink);
+        w::put(&p, w::line(&p, "音楽", w::font(12.0), t.p.ink_muted, 60.0), word.right() + 8.0, word.center().y + 2.0);
+        y += 28.0 + SPACE_3;
+        let art = Rect::from_min_size(pos2(x, y), vec2(ART.min(panel.width() - 2.0 * pad), ART.min(panel.width() - 2.0 * pad)));
+        let cur = self.current();
+        match cur {
+            Some(c) => {
+                let a = self.lib.tracks[c].album_index;
+                self.paint_art(ui.ctx(), &p, a, art, t.c.corner);
+                let resp = ui.interact(art, ui.scope_id().with("deck-art"), Sense::click());
+                w::hover_cursor(ui, &resp);
+                if resp.on_hover_text("Go to album").clicked() {
+                    self.settings.deck = false;
+                    self.go(super::View::Album(a));
+                    self.save_settings();
+                }
+            }
+            None => {
+                if let Some(tex) = self.art.placeholder("Ongaku", &t) {
+                    w::image(&p, tex, art, t.c.corner);
+                }
+            }
+        }
+        y = art.bottom() + SPACE_3;
+        let width = panel.width() - 2.0 * pad;
+        let (title, artist, album, codec, detail, lossless) = match cur {
+            Some(c) => {
+                let tr = &self.lib.tracks[c];
+                (tr.title.to_string(), tr.artist.to_string(), tr.album.to_string(), tr.codec, tr.detail(), tr.lossless())
+            }
+            None => ("Nothing playing".into(), String::new(), String::new(), "", None, false),
+        };
+        // The title swaps in with the theme's face, in accent ink.
+        let tr = w::display(&p, &t, &title, 22.0, x, y, width, t.p.accent_ink);
+        y = tr.bottom() + SPACE_3;
+        for (icon, text) in [("mic", artist.as_str()), ("disc", album.as_str())] {
+            if !text.is_empty() {
+                self.icons.paint(ui.ctx(), &p, icon, Rect::from_center_size(pos2(x + 8.0, y + 10.0), vec2(16.0, 16.0)), 16.0, t.p.ink_muted);
+                w::put(&p, w::line(&p, text, w::font(14.0), t.p.ink_muted, width - 28.0), x + 24.0, y + 10.0);
+            }
+            y += 24.0;
+        }
+        if !codec.is_empty() {
+            let b = w::badge(&p, &t, codec, detail.as_deref(), x, y + 10.0, lossless);
+            let ch = self.status.format.map(|f| f.channels).unwrap_or(2);
+            let label = match ch {
+                1 => "Mono".to_string(),
+                2 => "Stereo".to_string(),
+                n => format!("{n} channels"),
+            };
+            w::put(&p, w::line(&p, &label, w::font(14.0), t.p.ink_muted, 120.0), b.right() + SPACE_2, y + 10.0);
+        }
+        y += 24.0 + SPACE_3;
+        self.volume(ui, Rect::from_min_size(pos2(x, y), vec2(width, 32.0)));
+    }
+
+    /// The tab's tracks: the queue, every song (grouped by album), liked songs or a playlist,
+    /// narrowed by the quick search.
+    fn deck_rows(&mut self) -> (Arc<Vec<Row>>, Source, String) {
+        let filter = self.deck_filter.trim().to_string();
+        let key = format!("deck:{:?}:{filter}", self.tab);
+        let (base, source): (Vec<usize>, Source) = match self.tab {
+            Tab::Queue => (self.queue.clone(), Source::Queue),
+            Tab::Songs => (Vec::new(), Source::Library),
+            Tab::Liked => (self.liked_tracks(), Source::Liked),
+            Tab::Playlist(id) => (self.playlist_tracks(id), Source::Playlist(id)),
+        };
+        let tab = self.tab;
+        let rows = self.rows_for(&key, move |s| {
+            let keep: Option<std::collections::HashSet<usize>> = (!filter.is_empty()).then(|| s.lib.index.search(&filter).songs.into_iter().collect());
+            let pass = |i: &usize| keep.as_ref().is_none_or(|k| k.contains(i));
+            if tab == Tab::Songs {
+                // Album groups: a heading row before each album's songs.
+                let mut out = Vec::with_capacity(s.lib.tracks.len() + s.lib.albums.len());
+                for (ai, al) in s.lib.albums.iter().enumerate() {
+                    let mut first = true;
+                    for &ti in al.tracks.iter().filter(|i| pass(i)) {
+                        if first {
+                            out.push(Row::Album(ai));
+                            first = false;
+                        }
+                        out.push(Row::Track(ti));
+                    }
+                }
+                out
+            } else {
+                base.iter().filter(|i| pass(i)).map(|&i| Row::Track(i)).collect()
+            }
+        });
+        // A narrowed list no longer lines up with the queue or the playlist's order.
+        let source = if self.deck_filter.trim().is_empty() { source } else { Source::Library };
+        (rows, source, key)
+    }
+
+    /// `.og-deck-list`: quick search and the count, then the list. Solid, not glass.
+    fn deck_list(&mut self, ui: &mut Ui, r: Rect, src: GlassSource) {
+        let t = self.t;
+        let p = ui.painter().clone();
+        let pts = w::outline(r, t.c.corner, t.c.chamfer);
+        p.add(egui::Shape::convex_polygon(pts.clone(), t.p.surface, egui::Stroke::NONE));
+        let mut closed = pts;
+        closed.push(closed[0]);
+        p.add(egui::Shape::line(closed, egui::Stroke::new(1.0, t.p.line)));
+        let inner = r.shrink(SPACE_3);
+        if self.lib.tracks.is_empty() {
+            if self.loaded || self.scanning.is_some() {
+                self.empty_state_deck(ui, inner);
+            }
+            return;
+        }
+        let (rows, source, _key) = self.deck_rows();
+        let fr = Rect::from_min_size(inner.min, vec2((inner.width() * 0.5).clamp(200.0, 360.0), 36.0));
+        self.filter_field(ui, fr);
+        let tracks: Vec<usize> = rows.iter().filter_map(|r| if let Row::Track(t) = r { Some(*t) } else { None }).collect();
+        let dur: f64 = tracks.iter().map(|&i| self.lib.tracks[i].duration).sum();
+        let total = format!("{} · {}", count(tracks.len(), "song", "songs"), clock(dur));
+        w::put_right(&p, w::line(&p, &total, w::mono(12.0), t.p.ink_faint, 240.0), inner.right(), fr.center().y);
+        let body = Rect::from_min_max(pos2(inner.left(), fr.bottom() + SPACE_2), inner.max);
+        if rows.is_empty() {
+            let msg = match (self.tab, self.deck_filter.is_empty()) {
+                (_, false) => "Nothing here matches.",
+                (Tab::Queue, _) => "Nothing queued. Double-click a song in All songs to start.",
+                (Tab::Liked, _) => "Press the heart beside a song to keep it here.",
+                _ => "Right-click any song and choose Add to playlist.",
+            };
+            w::put(&p, w::line(&p, msg, w::font(14.0), t.p.ink_muted, body.width()), body.left() + 12.0, body.top() + 28.0);
+            return;
+        }
+        let id = format!("deck-{:?}", self.tab);
+        let _ = src;
+        self.track_panel(ui, body, None, &id, rows, source, Columns::DECK);
+    }
+
+    fn filter_field(&mut self, ui: &mut Ui, sr: Rect) {
+        let t = self.t;
+        let p = ui.painter().clone();
+        let id = egui::Id::unique("deck-filter");
+        let focused = ui.memory(|m| m.has_focus(id));
+        p.rect_filled(sr, t.c.corner_sm, t.p.surface_sunken);
+        p.rect_stroke(sr.shrink(0.5), t.c.corner_sm, egui::Stroke::new(if focused { 2.0 } else { 1.0 }, if focused { t.p.focus } else { t.p.line_strong }), egui::StrokeKind::Middle);
+        self.icons.paint(ui.ctx(), &p, "search", Rect::from_center_size(pos2(sr.left() + 20.0, sr.center().y), vec2(16.0, 16.0)), 16.0, t.p.ink_faint);
+        let edit = egui::TextEdit::singleline(&mut self.deck_filter)
+            .id(id)
+            .hint_text(egui::RichText::new("Quick search").color(t.p.ink_faint))
+            .frame(egui::Frame::NONE)
+            .font(w::font(14.0))
+            .text_color(t.p.ink);
+        let er = Rect::from_min_max(pos2(sr.left() + 34.0, sr.top() + 8.0), pos2(sr.right() - 36.0, sr.bottom() - 8.0));
+        ui.put(er, edit);
+        if !self.deck_filter.is_empty() {
+            let cr = Rect::from_center_size(pos2(sr.right() - 18.0, sr.center().y), vec2(28.0, 28.0));
+            if w::icon_button(ui, &mut self.icons, &t, "deck-filter-clear", cr, "close", 14.0, false).clicked() {
+                self.deck_filter.clear();
+            }
+        }
+    }
+
+    fn empty_state_deck(&mut self, ui: &mut Ui, inner: Rect) {
+        let t = self.t;
+        let p = ui.painter().clone();
+        let x = inner.left() + 24.0;
+        let y = inner.top() + 24.0;
+        if let Some((done, total)) = self.scanning {
+            w::display(&p, &t, "Reading your music", 30.0, x, y, inner.width() - 48.0, t.p.ink);
+            let msg = if total > 0 { format!("{done} of {total} files") } else { "Looking for files…".into() };
+            w::put(&p, w::line(&p, &msg, w::font(14.0), t.p.ink_muted, 380.0), x, y + 64.0);
+            return;
+        }
+        w::display(&p, &t, "Add your music", 30.0, x, y, inner.width() - 48.0, t.p.ink);
+        w::put(&p, w::line(&p, "Choose a folder, or drop one on this window.", w::font(14.0), t.p.ink_muted, 400.0), x, y + 64.0);
+        let (resp, _) = w::button(ui, &mut self.icons, &t, "deck-empty-add", pos2(x, y + 92.0), "Choose folder", Some("folder"), true);
+        if resp.clicked()
+            && let Some(dir) = rfd::FileDialog::new().set_title("Add a music folder").pick_folder()
+        {
+            self.add_folders(ui.ctx(), vec![dir]);
+        }
+    }
+
+    /// `.og-deck-tabs`: the queue, all songs, liked songs and every playlist.
+    fn deck_tabs(&mut self, ui: &mut Ui, r: Rect, src: GlassSource) {
+        let t = self.t;
+        let mut tabs: Vec<(Tab, String)> = vec![(Tab::Queue, "Now playing".into()), (Tab::Songs, "All songs".into()), (Tab::Liked, "Liked songs".into())];
+        tabs.extend(self.playlists.iter().map(|p| (Tab::Playlist(p.id), p.name.clone())));
+        let mut y = r.top();
+        let mut pick = None;
+        for (tab, name) in &tabs {
+            let br = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 36.0));
+            if br.bottom() > r.bottom() - 44.0 {
+                break;
+            }
+            let resp = ui.interact(br, ui.scope_id().with(("deck-tab", format!("{tab:?}"))), Sense::click());
+            w::hover_cursor(ui, &resp);
+            tab_button(ui.painter(), src, br, &t, name, self.tab == *tab, resp.hovered());
+            if resp.clicked() {
+                pick = Some(*tab);
+            }
+            y += 36.0 + SPACE_2;
+        }
+        // New playlist, under the tabs.
+        let nr = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 36.0));
+        let resp = ui.interact(nr, ui.scope_id().with("deck-new"), Sense::click());
+        w::hover_cursor(ui, &resp);
+        let p = ui.painter();
+        if resp.hovered() {
+            w::fill(p, nr, &t, t.c.corner_sm, alpha(t.p.ink, 0.06));
+        }
+        self.icons.paint(ui.ctx(), p, "plus", Rect::from_center_size(pos2(nr.left() + 18.0, nr.center().y), vec2(16.0, 16.0)), 16.0, t.p.ink_muted);
+        w::put(p, w::line(p, "New playlist", w::font(14.0), t.p.ink_muted, nr.width() - 40.0), nr.left() + 36.0, nr.center().y);
+        if resp.clicked() {
+            let id = self.new_playlist(&[]);
+            pick = Some(Tab::Playlist(id));
+        }
+        if let Some(tab) = pick {
+            self.tab = tab;
+            self.deck_filter.clear();
+        }
+    }
+
+    /// `.og-deck-transport`: shuffle, repeat, previous, play, next, the waveform, then output and
+    /// the theme menu.
+    fn deck_transport(&mut self, ui: &mut Ui, r: Rect, src: GlassSource) {
+        let t = self.t;
+        w::glass(ui.painter(), src, r, &t, t.c.corner, false);
+        let cy = r.center().y;
+        let x0 = r.left() + SPACE_3;
+        // Shuffle and repeat, then the big three: laid out as `transport` does, from the left.
+        let span = 36.0 + 8.0 + 44.0 + 8.0 + 64.0 + 8.0 + 44.0 + 8.0 + 36.0;
+        let used = self.transport(ui, pos2(x0 + span / 2.0, cy), true);
+        let right_w = 2.0 * 36.0 + SPACE_2;
+        let menu = Rect::from_min_size(pos2(r.right() - SPACE_3 - 36.0, cy - 18.0), vec2(36.0, 36.0));
+        let out = menu.translate(vec2(-36.0 - SPACE_2, 0.0));
+        let wave = Rect::from_min_max(pos2(used.right() + SPACE_4, cy - 22.0), pos2(r.right() - SPACE_3 - right_w - SPACE_4, cy + 22.0));
+        let dur = self.status.duration.unwrap_or(0.0);
+        let pos = self.seek_drag.map(|f| f as f64 * dur).unwrap_or(self.status.position);
+        let p = ui.painter().clone();
+        let tl = w::line(&p, &clock(pos), w::mono(12.0), t.p.ink_faint, 60.0);
+        let tw = tl.size().x.max(34.0);
+        w::put(&p, tl, wave.left(), cy);
+        w::put_right(&p, w::line(&p, &clock(dur), w::mono(12.0), t.p.ink_faint, 60.0), wave.right(), cy);
+        let seek = Rect::from_min_max(pos2(wave.left() + tw + 12.0, wave.top()), pos2(wave.right() - tw - 12.0, wave.bottom()));
+        if seek.width() > 60.0 {
+            self.seek_bar(ui, seek, pos, dur);
+        }
+        self.output_button(ui, out);
+        let resp = w::icon_button(ui, &mut self.icons, &t, "deck-themes", menu, "palette", 18.0, false).on_hover_text("Themes and layout");
+        let mut pick: Option<usize> = None;
+        let mut modern = false;
+        egui::Popup::menu(&resp).show(|ui| {
+            ui.set_min_width(200.0);
+            for th in Theme::all() {
+                let label = if th.index == t.index { format!("✓  {}", th.name) } else { format!("    {}", th.name) };
+                if ui.button(label).clicked() {
+                    pick = Some(th.index);
+                }
+            }
+            ui.separator();
+            if ui.button("Modern layout").clicked() {
+                modern = true;
+            }
+        });
+        if let Some(i) = pick {
+            self.set_theme(ui.ctx(), i);
+        }
+        if modern {
+            self.settings.deck = false;
+            self.save_settings();
+        }
+        let _ = minutes;
+    }
+}
+
+/// `.og-deck-tab`: glass, the current one filled with `viz-mid` and the theme's glow.
+fn tab_button(p: &egui::Painter, src: GlassSource, r: Rect, t: &Theme, label: &str, current: bool, hovered: bool) {
+    if current {
+        if let Some(g) = t.c.glow {
+            w::fill(p, r.expand(3.0), t, t.c.corner_sm + 3.0, alpha(g, 0.3));
+        }
+        w::fill(p, r, t, t.c.corner_sm, t.p.viz_mid);
+    } else {
+        w::glass(p, src, r, t, t.c.corner_sm, false);
+        if hovered {
+            w::fill(p, r, t, t.c.corner_sm, t.p.surface_raised);
+        }
+        let pts = w::outline(r.shrink(0.5), t.c.corner_sm, if t.c.chamfer > 0.0 { 6.0 } else { 0.0 });
+        let mut closed = pts.clone();
+        closed.push(pts[0]);
+        p.add(egui::Shape::line(closed, egui::Stroke::new(1.0, t.p.line_strong)));
+    }
+    let c = if current { t.p.bg } else { t.p.ink };
+    w::put(p, w::line(p, label, w::font_sb(14.0), c, r.width() - 24.0), r.left() + SPACE_3, r.center().y);
+}
