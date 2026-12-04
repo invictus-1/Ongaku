@@ -1,0 +1,13 @@
+<!-- @dsCard group="Library" height=560 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Sidebar — preview</title></head>
+<body>
+<div id="root" class="og-pad"></div>
+<script>
+var O = window.Ongaku, h = React.createElement, useState = React.useState;
+function Demo(){ var a=useState('albums'); var items=O.nav.map(function(i){ return Object.assign({},i,{count:{songs:'8,412',albums:'694',shelf:'23'}[i.id]}); }); return h('div',{style:{height:520,margin:-16}}, h(O.Sidebar,{active:a[0],onSelect:a[1],items:items})); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

@@ -1,0 +1,41 @@
+# Architecture
+
+Ongaku is a native Windows 11 app written in Rust, with no webview. The design system in `design/project/` is the specification: the native UI must match its reference components in every theme.
+
+## Stack
+
+| Concern | Choice | Why |
+| --- | --- | --- |
+| Window + UI | `eframe`/`egui` on the `wgpu` backend (D3D12/Vulkan), custom painting for every widget | Immediate mode is fast for long, virtualized lists. Every widget is drawn by us, so themes can change shape (chamfers, glow), not just colour. The same stack works in Shōrui. |
+| Decoding | `symphonia` (FLAC, MP3, AAC/M4A/M4B, ALAC, WAV, AIFF, Vorbis) + `libopus` binding for Opus | Pure Rust for most formats, and fast |
+| Output | `wasapi` (shared and exclusive, event-driven) | Bit-perfect exclusive mode, low latency, and device change handling |
+| Resampling | `rubato` | Only when shared mode needs it. Exclusive mode never resamples. |
+| Speed with pitch kept | `signalsmith-stretch` | Audiobook speeds from 0.5× to 3× without chipmunk voices |
+| DSP | own biquads (10-band EQ), ReplayGain, crossfade, `realfft` for the visualizer | Small and predictable |
+| Tags + art | `lofty` | Reads everything common, including chapters in M4B |
+| Library | `rusqlite` (bundled SQLite, WAL) + an in-memory search index | Fast to start, instant search |
+| Windows integration | `windows` crate: SMTC (media overlay and media keys), taskbar thumbnail buttons, tray, global hotkeys, single instance | Native behaviour |
+
+## Shape
+
+```
+ongaku.exe
+├─ ui thread        egui frame loop; redraws only on input, a timer tick, or audio events
+├─ audio thread     decode → DSP (EQ, ReplayGain, stretch) → WASAPI; lock-free ring buffers
+├─ analysis         FFT levels for the visualizer (sent to UI ~60 Hz while visible)
+├─ library worker   folder scan, tags, art thumbnails, waveform peaks (1 KB per track)
+└─ store            SQLite: tracks, playlists, play counts, book progress, bookmarks
+```
+
+- **Themes** are generated at build time: `build.rs` reads `design/project/tokens.json` and emits a Rust table for the eight built-in themes. Custom theme files (`%APPDATA%\Ongaku\themes\*.json`) are read at runtime, contrast-checked and hot-reloaded.
+- **Audiobook progress** is saved every 5 s while playing, and on pause, seek, quit and Windows sleep. Writes are atomic (`.tmp`, then rename). A book is matched by its duration, chapter count and tags, not by path.
+- **Budgets** (see `design/project/performance.md`): ≤ 600 ms cold start, ≤ 50 ms to first sound, 0 ms gaps, ≤ 16 ms search, < 1% CPU when minimized, < 150 MB with 100k songs.
+
+## Milestones
+
+1. **Engine**: open a file, play gaplessly through a folder, WASAPI shared and exclusive, seek, volume, and SMTC/media keys.
+2. **Shell**: the window, theme table from tokens, Modern layout, player bar, track list, the visualizer and waveform seek.
+3. **Library**: folder scan, tags, art cache, search, albums, artists, playlists, and the Deck layout.
+4. **Audiobooks**: shelf, book player, chapters, bookmarks, speed, sleep timer.
+5. **Make it yours**: settings, custom themes, hotkeys, mini-player, EQ.
+6. **Ship**: installer, signed self-update (as in Dōga), portable mode, CI.

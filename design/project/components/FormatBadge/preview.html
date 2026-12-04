@@ -1,0 +1,13 @@
+<!-- @dsCard group="Library" height=80 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>FormatBadge — preview</title></head>
+<body>
+<div id="root" class="og-pad"></div>
+<script>
+var O = window.Ongaku, h = React.createElement, useState = React.useState;
+function Demo(){ return h('div',{className:'og-row'}, h(O.FormatBadge,{codec:'FLAC',detail:'24/96'}), h(O.FormatBadge,{codec:'ALAC',detail:'16/44'}), h(O.FormatBadge,{codec:'MP3',detail:'320k'}), h(O.FormatBadge,{codec:'OPUS',detail:'160k'}), h(O.FormatBadge,{codec:'M4B',detail:'64k',kind:'book'})); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

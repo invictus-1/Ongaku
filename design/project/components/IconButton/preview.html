@@ -1,0 +1,13 @@
+<!-- @dsCard group="Controls" height=96 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>IconButton — preview</title></head>
+<body>
+<div id="root" class="og-pad"></div>
+<script>
+var O = window.Ongaku, h = React.createElement, useState = React.useState;
+function Demo(){ var s=useState(true), on=s[0], set=s[1]; var p=useState(false); return h('div',{className:'og-row'}, h(O.IconButton,{icon:'shuffle',label:'Shuffle',active:on,onClick:function(){set(!on);}}), h(O.IconButton,{icon:'prev',label:'Previous'}), h(O.IconButton,{icon:p[0]?'pause':'play',variant:'play',label:p[0]?'Pause':'Play',onClick:function(){p[1](!p[0]);}}), h(O.IconButton,{icon:'next',label:'Next'}), h(O.IconButton,{icon:'repeat',label:'Repeat',active:false}), h(O.IconButton,{icon:'skip-back',label:'Back 30 seconds',badge:30}), h(O.IconButton,{icon:'play',variant:'play',tone:'book',size:'lg',label:'Play book'}), h(O.IconButton,{icon:'skip-fwd',label:'Forward 30 seconds',badge:30})); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

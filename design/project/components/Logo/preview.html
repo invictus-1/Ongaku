@@ -1,0 +1,13 @@
+<!-- @dsCard group="Foundations" height=150 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Logo — preview</title></head>
+<body>
+<div id="root" class="og-pad"></div>
+<script>
+var O = window.Ongaku, h = React.createElement, useState = React.useState;
+function Demo(){ return h('div',{className:'og-row',style:{gap:32,alignItems:'center'}}, h(O.Logo,{size:56,kanji:true}), h(O.Logo,{size:32}), h(O.Logo,{size:24,wordmark:false}), h('img',{src:'/_blob/cc3661b7e33fdc914db936696489f594',width:64,height:64,alt:'App icon'})); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+<!-- @dsCard group="Personalize" height=360 width=960 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>ThemePicker — preview</title></head>
+<body>
+<div id="root" class="og-pad"></div>
+<script>
+var O = window.Ongaku, h = React.createElement, useState = React.useState;
+function Demo(){ var t=useState('studio'); return h(O.ThemePicker,{value:t[0],onChange:t[1]}); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

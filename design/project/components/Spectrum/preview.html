@@ -1,0 +1,13 @@
+<!-- @dsCard group="Playback" height=300 width=960 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Spectrum — preview</title></head>
+<body>
+<div id="root" class="og-pad"></div>
+<script>
+var O = window.Ongaku, h = React.createElement, useState = React.useState;
+function Demo(){ var p=useState(true), v=useState('auto'); return h('div',{className:'og-stack'}, h('div',{className:'og-row'}, h(O.IconButton,{icon:p[0]?'pause':'play',variant:'play',label:p[0]?'Pause':'Play',onClick:function(){p[1](!p[0]);}}), h(O.Segmented,{label:'Style',value:v[0],onChange:v[1],options:['auto','bars','segments','peaks','line','rain','mirror'].map(function(x){return {value:x,label:x==='auto'?'Theme':x[0].toUpperCase()+x.slice(1)};})})), h('div',{style:{background:'var(--surface-sunken)',borderRadius:'var(--og-corner)',padding:12}}, h(O.Spectrum,{key:v[0],variant:v[0],playing:p[0],height:96,bars:v[0]==='rain'?160:40})), h('span',{className:'og-overline'},'Full-width strip'), h(O.Spectrum,{variant:'rain',playing:p[0],height:56,bars:192})); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

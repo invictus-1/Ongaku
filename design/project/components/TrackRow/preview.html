@@ -1,0 +1,13 @@
+<!-- @dsCard group="Library" height=140 width=1000 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>TrackRow — preview</title></head>
+<body>
+<div id="root" class="og-pad"></div>
+<script>
+var O = window.Ongaku, h = React.createElement, useState = React.useState;
+function Demo(){ var p=useState(true), l=useState(true); var t=O.demo.tracks; return h('div',{className:'og-tracks'}, h(O.TrackRow,{track:t[0],index:1,current:true,playing:p[0],liked:l[0],onPlay:function(){p[1](!p[0]);},onLike:l[1]}), h(O.TrackRow,{track:t[1],index:2,selected:true}), h(O.TrackRow,{track:t[2],index:3,compact:true})); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

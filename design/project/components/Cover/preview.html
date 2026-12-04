@@ -1,0 +1,60 @@
+<!-- @dsCard height=288 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ongaku</title>
+<style>
+  html, body { margin: 0; height: 100%; }
+  body { background: var(--bg); color: var(--ink); font-family: var(--font-sans); overflow: hidden; }
+  .cover { position: relative; height: 288px; overflow: hidden; }
+  .art { position: absolute; top: 0; left: 480px; width: 480px; height: 288px; overflow: hidden; }
+  .art svg { display: block; width: 480px; height: 288px; }
+  .accent { fill: var(--accent); }
+  .book { fill: var(--book); }
+  .deep { fill: var(--ink); }
+  .warm { fill: var(--viz-mid); }
+  .cut { fill: var(--bg); }
+  .blk { rx: var(--radius-md); }
+  .pill { rx: 4px; }
+  .words { position: absolute; left: var(--space-6); bottom: var(--space-6); max-width: 440px; }
+  .name { margin: 0; font-family: var(--og-display); font-weight: var(--og-display-weight); font-style: var(--og-display-style); font-stretch: var(--og-display-stretch); letter-spacing: var(--og-display-track); font-size: 112px; line-height: .92; color: var(--ink); }
+  .tag { margin: var(--space-3) 0 0 4px; font-size: 14px; line-height: 20px; color: var(--ink-muted); }
+</style>
+</head>
+<body>
+<div class="cover">
+<div class="art" aria-hidden="true">
+<svg viewBox="0 0 480 288" width="480" height="288">
+<!--
+  blocks      accent 144×232 slab bled off the top (music, the identity colour) · book 128×112 (audiobooks) · ink 176×176 bleeding off the right edge · viz-mid 320×32 strip for relief (accent-soft would vanish on the dark ground) — ≈35% of 960×288
+  arrangement one tall accent slab with satellites, every bottom on one baseline space-6 + space-2 above the edge, space-4 gutters
+  pattern     a literal motif, the spectrum: space-2-wide pills (radius-pill = half the width) at a space-4 pitch rising from one baseline, cut out of the slab and the book block in the ground colour, lit in accent on the ink block
+  scales      sides in space-4 multiples; gutters space-4; pitch space-4; block corners radius-md; pills 8 wide with rx 4
+-->
+<rect class="accent blk" x="24" y="-16" width="144" height="232" rx="10"/>
+<rect class="book blk" x="184" y="104" width="128" height="112" rx="10"/>
+<rect class="deep blk" x="328" y="40" width="176" height="176" rx="10"/>
+<rect class="warm blk" x="184" y="232" width="320" height="32" rx="10"/>
+<rect class="cut pill" x="40" y="152" width="8" height="48" rx="4"/>
+<rect class="cut pill" x="56" y="104" width="8" height="96" rx="4"/>
+<rect class="cut pill" x="72" y="128" width="8" height="72" rx="4"/>
+<rect class="cut pill" x="88" y="72" width="8" height="128" rx="4"/>
+<rect class="cut pill" x="104" y="112" width="8" height="88" rx="4"/>
+<rect class="cut pill" x="120" y="144" width="8" height="56" rx="4"/>
+<rect class="cut pill" x="136" y="96" width="8" height="104" rx="4"/>
+<rect class="cut pill" x="200" y="144" width="8" height="56" rx="4"/>
+<rect class="cut pill" x="216" y="168" width="8" height="32" rx="4"/>
+<rect class="accent pill" x="344" y="160" width="8" height="40" rx="4"/>
+<rect class="accent pill" x="360" y="120" width="8" height="80" rx="4"/>
+<rect class="accent pill" x="376" y="80" width="8" height="120" rx="4"/>
+<rect class="accent pill" x="392" y="136" width="8" height="64" rx="4"/>
+</svg>
+</div>
+<div class="words">
+<h1 class="name">Ongaku</h1>
+<p class="tag">Every song, every chapter, right where you left it.</p>
+</div>
+</div>
+</body>
+</html>

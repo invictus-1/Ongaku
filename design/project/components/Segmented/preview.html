@@ -1,0 +1,13 @@
+<!-- @dsCard group="Controls" height=110 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Segmented — preview</title></head>
+<body>
+<div id="root" class="og-pad"></div>
+<script>
+var O = window.Ongaku, h = React.createElement, useState = React.useState;
+function Demo(){ var a=useState('grid'), b=useState('albums'); return h('div',{className:'og-stack'}, h(O.Segmented,{label:'Layout',value:a[0],onChange:a[1],options:[{value:'grid',label:'Grid',icon:'grid'},{value:'list',label:'List',icon:'list'}]}), h(O.Segmented,{label:'Sort',value:b[0],onChange:b[1],options:[{value:'albums',label:'Album'},{value:'artist',label:'Artist'},{value:'added',label:'Date added'},{value:'year',label:'Year'}]})); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

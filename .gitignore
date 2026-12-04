@@ -1,0 +1,9 @@
+/target/
+**/target/
+design/.harness/
+.claude/
+design/.claude/
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

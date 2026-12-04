@@ -1,0 +1,13 @@
+<!-- @dsCard group="Controls" height=120 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Button — preview</title></head>
+<body>
+<div id="root" class="og-pad"></div>
+<script>
+var O = window.Ongaku, h = React.createElement, useState = React.useState;
+function Demo(){ return h('div',{className:'og-stack'}, h('div',{className:'og-row'}, h(O.Button,{variant:'primary',icon:'play'},'Play album'), h(O.Button,{icon:'plus'},'Add to queue'), h(O.Button,{variant:'ghost'},'Cancel'), h(O.Button,{disabled:true},'Disabled')), h('div',{className:'og-row'}, h(O.Button,{variant:'primary',tone:'book',icon:'play',size:'sm'},'Resume'), h(O.Button,{size:'sm',icon:'bookmark-add'},'Bookmark'))); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+<!-- @dsCard group="Playback" height=150 width=960 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>WaveSeek — preview</title></head>
+<body>
+<div id="root" class="og-pad"></div>
+<script>
+var O = window.Ongaku, h = React.createElement, useState = React.useState;
+function Demo(){ var a=useState(83), b=useState(1260); return h('div',{className:'og-stack',style:{gap:20,paddingTop:20}}, h(O.WaveSeek,{peaks:O.demo.peaks,position:a[0],duration:221,onSeek:a[1]}), h(O.WaveSeek,{peaks:O.demo.peaks.slice().reverse(),position:b[0],duration:2575,onSeek:b[1],tone:'book',height:32,marks:[{time:400},{time:1900}]})); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

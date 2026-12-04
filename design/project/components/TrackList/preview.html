@@ -1,0 +1,13 @@
+<!-- @dsCard group="Library" height=340 width=1000 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>TrackList — preview</title></head>
+<body>
+<div id="root" class="og-pad"></div>
+<script>
+var O = window.Ongaku, h = React.createElement, useState = React.useState;
+function Demo(){ var c=useState('t2'), p=useState(true), s=useState('t4'), l=useState({t2:true,t7:true}); return h(O.TrackList,{tracks:O.demo.tracks,currentId:c[0],playing:p[0],selectedId:s[0],liked:l[0],onPlay:function(id){ if(id===c[0]) p[1](!p[0]); else { c[1](id); p[1](true);} },onSelect:s[1],onLike:function(id,v){ var n=Object.assign({},l[0]); n[id]=v; l[1](n); }}); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

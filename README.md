@@ -1,0 +1,35 @@
+# Ongaku 音楽
+
+A fast, good-looking music and audiobook player for Windows 11.
+
+Most desktop music players feel decades old. Ongaku aims to be quick and smooth above all, and still nice to look at:
+
+- **Snappy**: opens in under a second, searches as you type, and scrolls a 100,000-song library at full frame rate. It is native Rust with no webview.
+- **Themes with character**: eight built-in themes (Studio, Liner notes, Hi-Fi, Cassette, Club, Kissa, Netrunner, Synthwave), each with its own fonts, corners, background texture and visualizer. You can also write your own theme files.
+- **Two layouts**: *Modern* (sidebar, view and player bar) or *Deck* (art panel, playlist, playlist tabs, a full-width visualizer strip, big transport and a waveform seek bar).
+- **Audiobooks**: a separate shelf that remembers your place in every book, plus chapters, bookmarks with notes, speed control with pitch kept, and a sleep timer.
+- **Sound left alone**: gapless playback, optional crossfade, ReplayGain, and bit-perfect WASAPI exclusive output.
+
+> **Status:** early. The design system is done. The player itself is being built.
+
+## Repository
+
+| Path | What |
+| --- | --- |
+| `design/project/` | The design system: tokens (`tokens.json`), the brand book and sections (`*.md`), reference components with live previews (`components/`), icons and logos (`assets/`) |
+| `design/tools/` | Generators: `gen-tokens.mjs` (palettes + contrast check), `build.mjs` (component bundle + icon SVGs), `cards.mjs` (previews), `harness.mjs` (local preview pages) |
+| `design/src/` | Source of the reference component bundle |
+| `docs/ARCHITECTURE.md` | How the app is put together |
+
+To work on the design system you need Node 20+:
+
+```powershell
+node design/tools/gen-tokens.mjs   # palettes -> tokens.json, fails on any contrast miss
+node design/tools/build.mjs        # bundle.js + icon SVGs
+node design/tools/cards.mjs        # component previews and guidelines
+node design/tools/harness.mjs      # local preview pages in design/.harness/
+```
+
+## License
+
+MIT
