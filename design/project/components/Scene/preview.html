@@ -1,0 +1,15 @@
+<!-- @dsCard group="Foundations" height=520 width=1100 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Scene — preview</title></head>
+<body>
+<div id="root" class="og-pad"></div>
+<script>
+var O = window.Ongaku, h = React.createElement, useState = React.useState;
+function Demo(){ var th=useState('synthwave'), pl=useState(true); return h('div',{'data-theme':th[0]}, h(O.Scene,{playing:pl[0],style:{height:488,borderRadius:'var(--og-corner)',overflow:'hidden',padding:16,boxSizing:'border-box',display:'flex',flexDirection:'column',gap:12}},
+  h('div',{className:'og-glass og-row',style:{padding:12,borderRadius:'var(--og-corner)'}}, h(O.IconButton,{icon:pl[0]?'pause':'play',variant:'play',label:pl[0]?'Pause':'Play',onClick:function(){pl[1](!pl[0]);}}), h(O.Segmented,{label:'Theme',value:th[0],onChange:function(v){O.switchTheme(function(){th[1](v);});},options:O.themes.map(function(t){return {value:t.id,label:t.name};})})),
+  h('div',{className:'og-glass og-enter',key:th[0],style:{padding:16,borderRadius:'var(--og-corner)',maxWidth:360}}, h('div',{className:'og-display',style:{fontSize:24,lineHeight:'30px'}},O.themes.filter(function(t){return t.id===th[0];})[0].name), h('div',{style:{color:'var(--ink-muted)'}},O.themes.filter(function(t){return t.id===th[0];})[0].room)))); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

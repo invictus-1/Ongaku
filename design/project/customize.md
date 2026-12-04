@@ -12,7 +12,12 @@ Ongaku is meant to be customized, and every option is cheap. A change applies in
 | Visualizer strip | On or off, height 48–120px, above or below the transport | On in Deck |
 | Seek bar | Waveform or line | Waveform in Deck, line in Modern |
 | Glow | On, soft or off (Netrunner and Synthwave) | On |
-| Motif | On or off (the theme's background texture) | On |
+| Scene | Full (moves with the music), Still, or Plain (the theme's colours only) | Full |
+| Scene follows album | The scene's glow takes the playing album's colour | On |
+| Glass | Clear, Frosted or Solid (how much of the scene shows through panels) | Frosted |
+| Window material | Theme scene, or Windows Mica / Acrylic behind the glass | Theme scene |
+| Motion | Full, Reduced (fades only) or Off. Follows Windows *Animation effects* until you change it | Full |
+| Entrance style | Theme default, or any theme's entrance (glitch, scan, flicker, pop, slide, rise) | Theme default |
 | Accent override | Any colour. Ongaku derives `accent-ink`, `accent-soft` and `on-accent` from it and refuses a colour that can't reach 4.5:1 for text, saying why | Theme accent |
 | Density | Comfortable (`row-h`) or compact (`row-h-compact`) | Comfortable |
 | Text size | 90–130% | 100% |
@@ -20,7 +25,7 @@ Ongaku is meant to be customized, and every option is cheap. A change applies in
 
 ## Custom themes
 
-- A theme is a small JSON file in `%APPDATA%\Ongaku\themes\`. It has the same token names as `tokens.json` plus the character values (corners, chamfer, display font, motif, visualizer, glow). "Duplicate theme" in Settings writes one for you to edit.
+- A theme is a small JSON file in `%APPDATA%\Ongaku\themes\`. It has the same token names as `tokens.json` plus the character values (corners, chamfer, display font, motif, visualizer, glow), the scene (which layers are on, their colours, the horizon and sun position, glass strength) and the entrance. "Duplicate theme" in Settings writes one for you to edit.
 - Ongaku reloads a theme file as soon as you save it, and checks its contrast with the same rules as the built-in themes. A failing pair is listed in Settings with the fix, and the theme still loads.
 - Themes can be shared by sending the file. Built-in themes can't be overwritten, only duplicated.
 

@@ -169,41 +169,41 @@ const C = {
 - See the Themes section for what each theme changes.`,
     code: `function Demo(){ var t=useState('studio'); return h(O.ThemePicker,{value:t[0],onChange:t[1]}); }` },
 
-  LibraryScreen: { group: 'Screens', height: 720, width: 1280, page: true, readme: `A full window, composed from the components: Sidebar, an album hero with the theme motif, a TrackList and the PlayerBar.`,
+  LibraryScreen: { group: 'Screens', height: 720, width: 1280, page: true, readme: `A full window, composed from the components on a \`Scene\`: the Sidebar, an album hero that fades into the scene, the TrackList on glass and the PlayerBar. Every region that holds text is glass; the scene shows in the gaps and through the glass. Play a different song to see the scene take its colour from the album.`,
     code: `function Demo(){ var a=useState('albums'), c=useState('t1'), pl=useState(true), pos=useState(83), q=useState(''), lk=useState({t1:true}), v=useState(0.7), sh=useState(false), rp=useState('off');
   var cur=O.demo.tracks.filter(function(t){return t.id===c[0];})[0];
-  return h('div',{className:'og-app'},
+  return h(O.Scene,{className:'og-app',playing:pl[0],tint:O.artTint(cur.album)},
     h(O.Sidebar,{active:a[0],onSelect:a[1],search:h(O.SearchField,{value:q[0],onChange:q[1]})}),
     h('main',{className:'og-view'},
-      h('div',{className:'og-hero'}, h(O.Art,{title:'Paper Lanterns',size:168}), h('div',{className:'og-hero-text'}, h('span',{className:'og-overline'},'Album'), h('h1',{className:'og-view-title og-display',style:{fontSize:44,lineHeight:'48px'}},'Paper Lanterns'), h('span',{className:'og-view-sub'},'Hana Kurose \\u00b7 2024 \\u00b7 7 songs \\u00b7 28 min'), h('div',{className:'og-row',style:{marginTop:8}}, h(O.Button,{variant:'primary',icon:'play'},'Play'), h(O.Button,{icon:'shuffle'},'Shuffle'), h(O.FormatBadge,{codec:'FLAC',detail:'24/96'}))), h('div',{style:{flex:1,alignSelf:'stretch',minWidth:120}}, h(O.Spectrum,{playing:pl[0],height:120}))),
-      h(O.TrackList,{tracks:O.demo.tracks,currentId:c[0],playing:pl[0],liked:lk[0],onPlay:function(id){ if(id===c[0]) pl[1](!pl[0]); else {c[1](id); pl[1](true); pos[1](0);} },onLike:function(id,val){var n=Object.assign({},lk[0]); n[id]=val; lk[1](n);}})),
+      h('div',{className:'og-hero og-enter'}, h(O.Art,{title:'Paper Lanterns',size:168}), h('div',{className:'og-hero-text'}, h('span',{className:'og-overline'},'Album'), h('h1',{className:'og-view-title og-display',style:{fontSize:44,lineHeight:'48px'}},'Paper Lanterns'), h('span',{className:'og-view-sub'},'Hana Kurose \\u00b7 2024 \\u00b7 7 songs \\u00b7 28 min'), h('div',{className:'og-row',style:{marginTop:8}}, h(O.Button,{variant:'primary',icon:'play'},'Play'), h(O.Button,{icon:'shuffle'},'Shuffle'), h(O.FormatBadge,{codec:'FLAC',detail:'24/96'}))), h('div',{style:{flex:1,alignSelf:'stretch',minWidth:120}}, h(O.Spectrum,{playing:pl[0],height:120}))),
+      h('div',{className:'og-panel og-enter',style:{'--i':2}}, h(O.TrackList,{tracks:O.demo.tracks,currentId:c[0],playing:pl[0],liked:lk[0],onPlay:function(id){ if(id===c[0]) pl[1](!pl[0]); else {c[1](id); pl[1](true); pos[1](0);} },onLike:function(id,val){var n=Object.assign({},lk[0]); n[id]=val; lk[1](n);}}))),
     h(O.PlayerBar,{track:cur,playing:pl[0],onPlayPause:function(){pl[1](!pl[0]);},position:pos[0],duration:cur.duration,onSeek:pos[1],liked:lk[0][c[0]],onLike:function(val){var n=Object.assign({},lk[0]); n[c[0]]=val; lk[1](n);},volume:v[0],onVolume:v[1],shuffle:sh[0],onShuffle:sh[1],repeat:rp[0],onRepeat:rp[1]})); }` },
 
-  DeckScreen: { group: 'Screens', height: 760, width: 1280, page: true, readme: `The **Deck** layout is the classic arrangement for people who like AIMP-style players: art and now-playing details on the left, the playlist with album groups in the centre, playlist tabs on the right, a full-width visualizer strip, then big transport buttons and a waveform seek bar. Try it in Netrunner or Synthwave. Layout (Deck or Modern) is a setting, independent of the theme.`,
+  DeckScreen: { group: 'Screens', height: 760, width: 1280, page: true, readme: `The **Deck** layout is the classic arrangement for people who like AIMP-style players: art and now-playing details on the left, the playlist with album groups in the centre, playlist tabs on the right, a full-width visualizer strip, then big transport buttons and a waveform seek bar. It sits on the theme's \`Scene\`: in Synthwave the strip rises from a horizon over a grid floor that rolls while music plays, with the sun setting behind the playlist tabs; in Netrunner a neon city glows behind the glass panels. Try Next and Previous to see the art and title swap in. Layout (Deck or Modern) is a setting, independent of the theme.`,
     code: `function Demo(){ var c=useState('d2'), pl=useState(true), pos=useState(18), v=useState(1), tab=useState('City nights'), lk=useState({d1:true}), rp=useState(false), sh=useState(false);
   var cur=O.demo.deck.filter(function(t){return t.id===c[0];})[0];
-  return h('div',{className:'og-deck'},
-    h('section',{className:'og-deck-now'}, h(O.Logo,{size:24,kanji:true}), h(O.Art,{title:cur.album,size:280}),
-      h('div',{className:'og-deck-title og-display og-ellipsis'},cur.title),
+  return h(O.Scene,{className:'og-deck',playing:pl[0],tint:O.artTint(cur.album)},
+    h('section',{className:'og-deck-now og-enter og-swap',key:cur.id}, h(O.Logo,{size:24,kanji:true}), h(O.Art,{title:cur.album,size:252}),
+      h('div',{className:'og-deck-title og-display og-ellipsis og-swap-text'},cur.title),
       h('div',{className:'og-deck-meta'}, h('span',null,h(O.Icon,{name:'mic',size:16}),cur.artist), h('span',null,h(O.Icon,{name:'disc',size:16}),cur.album), h('span',null,h(O.FormatBadge,{codec:cur.codec,detail:cur.detail}),'Stereo')),
       h(O.Volume,{value:v[0],onChange:v[1]})),
-    h('section',{className:'og-deck-list'}, h('div',{className:'og-row',style:{justifyContent:'space-between'}}, h(O.SearchField,{value:'',placeholder:'Quick search'}), h('span',{className:'og-time'},'8 songs \u00b7 33:51')),
+    h('section',{className:'og-deck-list og-enter',style:{'--i':2}}, h('div',{className:'og-row',style:{justifyContent:'space-between'}}, h(O.SearchField,{value:'',placeholder:'Quick search'}), h('span',{className:'og-time'},'8 songs \u00b7 33:51')),
       h(O.TrackList,{tracks:O.demo.deck,currentId:c[0],playing:pl[0],liked:lk[0],onPlay:function(id){ if(id===c[0]) pl[1](!pl[0]); else {c[1](id); pl[1](true); pos[1](0);} },onLike:function(id,val){var n=Object.assign({},lk[0]); n[id]=val; lk[1](n);}})),
-    h('nav',{className:'og-deck-tabs','aria-label':'Playlists'}, ['City nights','Late drive','Focus','Kissa Sessions','Rainy day','Peak'].map(function(n){ return h('button',{key:n,type:'button',className:'og-deck-tab','aria-current':tab[0]===n?'true':undefined,onClick:function(){tab[1](n);}},n); })),
+    h('nav',{className:'og-deck-tabs','aria-label':'Playlists'}, ['City nights','Late drive','Focus','Kissa Sessions','Rainy day','Peak'].map(function(n,i){ return h('button',{key:n,type:'button',className:'og-deck-tab og-enter',style:{'--i':i+3},'aria-current':tab[0]===n?'true':undefined,onClick:function(){tab[1](n);}},n); })),
     h('div',{className:'og-deck-strip'}, h(O.Spectrum,{variant:'rain',bars:192,height:72,playing:pl[0]})),
     h('div',{className:'og-deck-transport'},
       h(O.IconButton,{icon:'shuffle',label:'Shuffle',active:sh[0],onClick:function(){sh[1](!sh[0]);}}), h(O.IconButton,{icon:'repeat',label:'Repeat',active:rp[0],onClick:function(){rp[1](!rp[0]);}}),
-      h(O.IconButton,{icon:'prev',label:'Previous',size:'lg'}), h(O.IconButton,{icon:pl[0]?'pause':'play',variant:'play',size:'lg',label:pl[0]?'Pause':'Play',onClick:function(){pl[1](!pl[0]);}}), h(O.IconButton,{icon:'next',label:'Next',size:'lg'}),
+      h(O.IconButton,{icon:'prev',label:'Previous',size:'lg',onClick:function(){var ids=O.demo.deck.filter(function(t){return t.id;}); var i=ids.findIndex(function(t){return t.id===c[0];}); c[1](ids[(i+ids.length-1)%ids.length].id); pos[1](0);}}), h(O.IconButton,{icon:pl[0]?'pause':'play',variant:'play',size:'lg',label:pl[0]?'Pause':'Play',onClick:function(){pl[1](!pl[0]);}}), h(O.IconButton,{icon:'next',label:'Next',size:'lg',onClick:function(){var ids=O.demo.deck.filter(function(t){return t.id;}); var i=ids.findIndex(function(t){return t.id===c[0];}); c[1](ids[(i+1)%ids.length].id); pos[1](0);}}),
       h('div',{style:{flex:1}}, h(O.WaveSeek,{peaks:O.demo.peaks,position:pos[0],duration:cur.duration,onSeek:pos[1],height:44})),
       h(O.IconButton,{icon:'eq',label:'Equalizer'}), h(O.IconButton,{icon:'palette',label:'Themes'}))); }` },
 
   AudiobookScreen: { group: 'Screens', height: 900, width: 1280, page: true, readme: `The audiobook side of the app: the book player, the shelf, and the chapters and bookmarks in the right panel. Everything is book-toned.`,
     code: `function Demo(){ var a=useState('shelf'), pl=useState(true), cp=useState(1310), sp=useState(1.25), sl=useState('off'), sc=useState('chapter'), ch=useState(6), v=useState(0.7); var start=14220;
-  return h('div',{className:'og-app',style:{minHeight:880}},
+  return h(O.Scene,{className:'og-app',playing:pl[0],tint:'var(--book)',style:{minHeight:880}},
     h(O.Sidebar,{active:a[0],onSelect:a[1]}),
     h('main',{className:'og-view'},
       h('div',{className:'og-view-head'}, h('h1',{className:'og-view-title og-display'},'Audiobooks'), h('span',{className:'og-view-sub'},'23 books \\u00b7 2 in progress')),
-      h('div',{className:'og-split'},
+      h('div',{className:'og-split og-enter',style:{'--i':1}},
         h('div',{className:'og-stack',style:{gap:24,minWidth:0}},
           h(O.BookPlayer,{book:{title:'The Cartographer\\u2019s Daughter',author:'E. M. Hollis',narrator:'June Okafor'},chapter:{title:O.demo.chapters[ch[0]].title,index:ch[0]+1,count:24},position:start+cp[0],duration:41400,chapterStart:start,chapterPosition:cp[0],chapterDuration:O.demo.chapters[ch[0]].duration,playing:pl[0],onPlayPause:function(){pl[1](!pl[0]);},onSkip:function(d){cp[1](Math.max(0,cp[0]+d));},onSeek:function(s,scope){cp[1](scope==='chapter'?s:s-start);},speed:sp[0],onSpeed:sp[1],sleep:sl[0],onSleep:sl[1],scope:sc[0],onScope:sc[1],marks:[{time:start+420,kind:'bookmark'}]}),
           h('span',{className:'og-overline'},'Continue listening'),
@@ -214,6 +214,46 @@ const C = {
           h('div',{className:'og-panel-head',style:{marginTop:12}}, h('span',{className:'og-overline'},'Bookmarks'), h(O.IconButton,{icon:'bookmark-add',label:'Add bookmark',size:'sm',tone:'book'})),
           h(O.BookmarkItem,{time:14640,chapter:'Ch. 7 \\u00b7 The Salt Road',note:'The map is read aloud before the river takes it.',when:'Yesterday'})))),
     h(O.PlayerBar,{mode:'book',track:{title:'The Cartographer\\u2019s Daughter',artist:'E. M. Hollis',chapter:'Ch. '+(ch[0]+1)+' '+O.demo.chapters[ch[0]].title},playing:pl[0],onPlayPause:function(){pl[1](!pl[0]);},position:cp[0],duration:O.demo.chapters[ch[0]].duration,onSeek:cp[1],onSkip:function(d){cp[1](Math.max(0,cp[0]+d));},speed:sp[0],onSpeed:sp[1],sleep:sl[0]!=='off'?'on':null,onSleep:function(){sl[1](sl[0]==='off'?30:'off');},volume:v[0],onVolume:v[1]})); }` },
+  Scene: { group: 'Foundations', height: 520, width: 1100, readme: `The background of the whole window. Each theme paints its own scene, and every view sits on it, so the window reads as one picture rather than boxes on a pattern.
+
+- **Studio**: a soft glow tinted by the playing album, and a faint 音 watermark. **Liner notes**: ruled paper fading down the page. **Hi-Fi**: the bloom of a fluorescent display over dot glass and scanlines. **Cassette**: label stripes along the top and two tape reels that turn while music plays. **Club**: two laser beams sweeping through haze. **Kissa**: warm lamplight and wood grain. **Netrunner**: a neon city with lit windows, digital rain and scanlines. **Synthwave**: a striped sun setting on the horizon, stars, and a grid floor that rolls toward you while music plays.
+- Wrap the window in \`Scene\` and pass \`playing\` and \`tint\` (the playing album's colour; \`Ongaku.artTint(title)\` for placeholder art). The tint fades over 900 ms when the album changes.
+- **Text never sits on the scene.** Anything with text goes on glass (\`--og-glass\`: \`surface\` at 84–92% with a background blur). Contrast is checked against glass over the brightest colour of every scene.
+- Layouts place the horizon with \`--og-horizon\` and the sun with \`--og-sun-x\`. The scene is drawn once per frame behind everything and moves only while music plays. It stops when the window is hidden, and under reduced motion it is still.`,
+    code: `function Demo(){ var th=useState('synthwave'), pl=useState(true); return h('div',{'data-theme':th[0]}, h(O.Scene,{playing:pl[0],style:{height:488,borderRadius:'var(--og-corner)',overflow:'hidden',padding:16,boxSizing:'border-box',display:'flex',flexDirection:'column',gap:12}},
+  h('div',{className:'og-glass og-row',style:{padding:12,borderRadius:'var(--og-corner)'}}, h(O.IconButton,{icon:pl[0]?'pause':'play',variant:'play',label:pl[0]?'Pause':'Play',onClick:function(){pl[1](!pl[0]);}}), h(O.Segmented,{label:'Theme',value:th[0],onChange:function(v){O.switchTheme(function(){th[1](v);});},options:O.themes.map(function(t){return {value:t.id,label:t.name};})})),
+  h('div',{className:'og-glass og-enter',key:th[0],style:{padding:16,borderRadius:'var(--og-corner)',maxWidth:360}}, h('div',{className:'og-display',style:{fontSize:24,lineHeight:'30px'}},O.themes.filter(function(t){return t.id===th[0];})[0].name), h('div',{style:{color:'var(--ink-muted)'}},O.themes.filter(function(t){return t.id===th[0];})[0].room)))); }` },
+
+  Motion: { group: 'Foundations', height: 760, width: 1200, page: true, readme: `Motion makes Ongaku feel quick, never slow. Every animation starts on the same frame as the input, uses only transform, opacity and clip, and never blocks a click. Each theme moves in its own way (see Motion).
+
+- **Entrances**: views, rows and panels come in with the theme's entrance (\`.og-enter\`, staggered with \`--i\`): Studio and Kissa rise, Liner notes rises slowly, Cassette pops with a spring, Club slides hard from the left, Hi-Fi flickers on like a display, Netrunner glitches in with a colour split, Synthwave scans in from the top with a flash.
+- **Play** morphs its glyph with a spring and sends out a ring. **Like** pops the heart with a small burst. **Selections** (sidebar, segmented controls) slide one indicator to the new item. **Album tiles** lift and glow in the album's colour on hover. **Track changes** swap the art and titles in. **Theme changes** sweep across from where you clicked.
+- Replay the entrances, switch themes, hover the tiles, like a song and skip tracks to try them all.`,
+    code: `function Demo(){ var th=useState('netrunner'), k=useState(0), pl=useState(true), tr=useState(1), lk=useState({}), v=useState(0.7), seg=useState('songs');
+  var tr7=O.demo.tracks, cur=tr7[tr[0]%tr7.length];
+  return h('div',{'data-theme':th[0]}, h(O.Scene,{playing:pl[0],tint:O.artTint(cur.album),style:{height:'100vh',minHeight:720,display:'grid',gridTemplateRows:'auto 1fr auto',gap:16,padding:16,boxSizing:'border-box'}},
+    h('div',{className:'og-glass og-row',style:{padding:12,borderRadius:'var(--og-corner)',justifyContent:'space-between'}},
+      h(O.Segmented,{label:'Theme',value:th[0],onChange:function(x){O.switchTheme(function(){th[1](x);});},options:O.themes.map(function(t){return {value:t.id,label:t.name};})}),
+      h(O.Button,{variant:'primary',icon:'repeat',onClick:function(){k[1](k[0]+1);}},'Replay entrances')),
+    h('div',{key:th[0]+k[0],style:{display:'grid',gridTemplateColumns:'minmax(0,1.4fr) minmax(0,1fr)',gap:16,minHeight:0}},
+      h('div',{className:'og-panel og-enter'}, h('div',{className:'og-panel-head'}, h('span',{className:'og-overline'},'Rows enter in a stagger'), h(O.Segmented,{label:'View',value:seg[0],onChange:seg[1],options:[{value:'songs',label:'Songs'},{value:'albums',label:'Albums'},{value:'artists',label:'Artists'}]})),
+        h(O.TrackList,{tracks:tr7,currentId:cur.id,playing:pl[0],liked:lk[0],onPlay:function(id){var i=tr7.findIndex(function(t){return t.id===id;}); if(i===tr[0]%tr7.length) pl[1](!pl[0]); else {tr[1](i); pl[1](true);}},onLike:function(id,x){var n=Object.assign({},lk[0]); n[id]=x; lk[1](n);}})),
+      h('div',{className:'og-panel og-enter',style:{'--i':3}}, h('span',{className:'og-overline'},'Hover the albums'), h('div',{className:'og-row',style:{gap:16,alignItems:'flex-start',padding:'8px 4px'}}, O.demo.albums.slice(0,2).map(function(a){ return h(O.AlbumTile,{key:a.title,title:a.title,artist:a.artist,year:a.year}); })))),
+    h('div',{style:{borderRadius:'var(--og-corner)',overflow:'hidden'}}, h(O.PlayerBar,{track:cur,playing:pl[0],onPlayPause:function(){pl[1](!pl[0]);},position:64,duration:cur.duration,onSeek:function(){},onNext:function(){tr[1](tr[0]+1);},onPrev:function(){tr[1](tr[0]+tr7.length-1);},liked:!!lk[0][cur.id],onLike:function(x){var n=Object.assign({},lk[0]); n[cur.id]=x; lk[1](n);},volume:v[0],onVolume:v[1]})))); }` },
+
+  Installer: { group: 'Screens', height: 540, width: 900, readme: `Setup is part of the product: it opens instantly, installs in about two seconds and animates the whole way. It is a small native window (720 × 440) on the theme's \`Scene\`.
+
+- **Welcome**: the logo's stripes slide in from alternating sides, then the panel's lines come in with the theme's entrance. One primary button, Install. Options sits beside it. "Pick a look" re-themes the installer on the spot with the circular reveal, and the app starts in that theme.
+- **Installing**: the logo is the progress meter. Its five stripes fill in turn, the percentage counts in mono, the current step swaps in below, and a rain strip plays. The scene moves while it works (the Synthwave floor rolls, the Cassette reels turn).
+- **Ready**: the sun pulses once and a check pops in. Open Ongaku launches the app straight into the library.
+- **Options**: install location, shortcuts, file types, and per-machine install (the only path that asks for admin).
+- Props: \`step\` (\`welcome\`, \`options\`, \`installing\`, \`done\`), \`progress\` (0–1), \`theme\`, \`options\`, and handlers \`onInstall\`, \`onOptions\`, \`onBack\`, \`onOption(key, value)\`, \`onTheme(id, point)\`, \`onBrowse\`, \`onLaunch\` and \`onClose\`.
+- Progress is the real copy progress, smoothed with a spring. The animation never adds time: if the copy finishes first, the meter catches up within 250 ms. Install is per user by default (\`%LOCALAPPDATA%\\\\Programs\\\\Ongaku\`), so there's no admin prompt. The uninstaller uses the same window and keeps your library and bookmarks unless you say otherwise.`,
+    code: `function Demo(){ var st=useState('welcome'), pr=useState(0), th=useState('synthwave'), op=useState({desktop:false});
+  React.useEffect(function(){ if(st[0]!=='installing') return; var t0=performance.now(), raf, to; function f(now){ var x=Math.min(1,(now-t0)/2200); pr[1](1-Math.pow(1-x,2)); if(x<1) raf=requestAnimationFrame(f); else to=setTimeout(function(){st[1]('done');},220); } raf=requestAnimationFrame(f); return function(){cancelAnimationFrame(raf); clearTimeout(to);}; },[st[0]]);
+  return h('div',{'data-theme':th[0],style:{display:'flex',flexDirection:'column',alignItems:'center',gap:12}},
+    h(O.Installer,{step:st[0],progress:pr[0],theme:th[0],options:op[0],onOption:function(key,x){var n=Object.assign({},op[0]); n[key]=x; op[1](n);},onTheme:function(id,at){O.switchTheme(function(){th[1](id);},at);},onInstall:function(){pr[1](0); st[1]('installing');},onOptions:function(){st[1]('options');},onBack:function(){st[1]('welcome');},onLaunch:function(){st[1]('welcome');},onClose:function(){st[1]('welcome');}}),
+    h(O.Button,{size:'sm',variant:'ghost',icon:'repeat',onClick:function(){pr[1](0); st[1]('welcome');}},'Start over')); }` },
 };
 
 for (const [name, c] of Object.entries(C)) {

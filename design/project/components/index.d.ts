@@ -54,7 +54,7 @@ export interface TrackRowProps { track: Track; index: number; current?: boolean;
 export declare function TrackRow(props: TrackRowProps): React.ReactElement;
 
 export interface TrackGroupHeader { header: string; meta?: string }
-export interface TrackListProps { tracks: (Track | TrackGroupHeader)[]; currentId?: string; playing?: boolean; selectedId?: string; liked?: Record<string, boolean>; compact?: boolean; label?: string; onPlay?: (id: string) => void; onSelect?: (id: string) => void; onLike?: (id: string, liked: boolean) => void }
+export interface TrackListProps { tracks: (Track | TrackGroupHeader)[]; /** rows enter in a stagger; false turns it off */ enter?: boolean; currentId?: string; playing?: boolean; selectedId?: string; liked?: Record<string, boolean>; compact?: boolean; label?: string; onPlay?: (id: string) => void; onSelect?: (id: string) => void; onLike?: (id: string, liked: boolean) => void }
 export declare function TrackList(props: TrackListProps): React.ReactElement;
 
 export interface FormatBadgeProps { codec: string; detail?: string; kind?: 'lossless' | 'lossy' | 'book'; title?: string }
@@ -86,11 +86,23 @@ export interface BookmarkItemProps { time: number; chapter: string; note?: strin
 export declare function BookmarkItem(props: BookmarkItemProps): React.ReactElement;
 
 export interface ThemeInfo { id: string; name: string; kanji: string; room: string }
-export interface ThemePickerProps { value: string; onChange: (id: string) => void; onPreview?: (id: string | null) => void; themes?: ThemeInfo[] }
+export interface Point { x: number; y: number }
+export interface ThemePickerProps { value: string; onChange: (id: string, at: Point) => void; onPreview?: (id: string | null) => void; themes?: ThemeInfo[] }
 export declare function ThemePicker(props: ThemePickerProps): React.ReactElement;
 
 export interface WaveSeekProps { peaks: number[]; position: number; duration: number; onSeek: (seconds: number) => void; marks?: Mark[]; tone?: Tone; height?: number; label?: string; className?: string }
 export declare function WaveSeek(props: WaveSeekProps): React.ReactElement;
+
+export interface SceneProps { playing?: boolean; tint?: string; as?: string; role?: string; label?: string; className?: string; style?: React.CSSProperties; children?: React.ReactNode }
+export declare function Scene(props: SceneProps): React.ReactElement;
+
+export interface InstallerOptions { startMenu?: boolean; desktop?: boolean; associate?: boolean; allUsers?: boolean; openMusic?: boolean }
+export interface InstallerProps {
+  step: 'welcome' | 'options' | 'installing' | 'done'; progress?: number; theme?: string; options?: InstallerOptions; path?: string;
+  onInstall?: () => void; onOptions?: () => void; onBack?: () => void; onOption?: (key: keyof InstallerOptions, value: boolean) => void;
+  onTheme?: (id: string, at: Point) => void; onBrowse?: () => void; onLaunch?: () => void; onClose?: () => void; style?: React.CSSProperties;
+}
+export declare function Installer(props: InstallerProps): React.ReactElement;
 
 export interface LogoProps { size?: number; wordmark?: boolean; kanji?: boolean; className?: string }
 export declare function Logo(props: LogoProps): React.ReactElement;
@@ -102,7 +114,8 @@ declare global {
       SeekBar: typeof SeekBar; Volume: typeof Volume; PlayerBar: typeof PlayerBar; Spectrum: typeof Spectrum; Equalizer: typeof Equalizer; Art: typeof Art;
       AlbumTile: typeof AlbumTile; TrackRow: typeof TrackRow; TrackList: typeof TrackList; FormatBadge: typeof FormatBadge; Sidebar: typeof Sidebar;
       SearchField: typeof SearchField; BookCard: typeof BookCard; BookPlayer: typeof BookPlayer; ChapterList: typeof ChapterList; BookmarkItem: typeof BookmarkItem;
-      ThemePicker: typeof ThemePicker; WaveSeek: typeof WaveSeek; Logo: typeof Logo;
+      ThemePicker: typeof ThemePicker; WaveSeek: typeof WaveSeek; Logo: typeof Logo; Scene: typeof Scene; Installer: typeof Installer;
+      /** Switch theme with a circular sweep from `at`. `apply` must change the theme synchronously. */ switchTheme: (apply: () => void, at?: Point) => void; artTint: (title: string) => string;
       icons: string[]; themes: ThemeInfo[]; nav: NavItem[]; eqPresets: Record<string, number[]>; speeds: number[];
       format: { time: (sec: number) => string; left: (sec: number) => string; speed: (x: number) => string };
       demo: { tracks: Track[]; albums: { title: string; artist: string; year: number }[]; books: BookCardProps[]; chapters: { title: string; duration: number }[]; peaks: number[]; deck: (Track | TrackGroupHeader)[] };

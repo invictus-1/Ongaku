@@ -1,0 +1,23 @@
+<!-- @dsCard group="Foundations" height=760 width=1200 page -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Motion — preview</title></head>
+<body>
+<div id="root"></div>
+<script>
+var O = window.Ongaku, h = React.createElement, useState = React.useState;
+function Demo(){ var th=useState('netrunner'), k=useState(0), pl=useState(true), tr=useState(1), lk=useState({}), v=useState(0.7), seg=useState('songs');
+  var tr7=O.demo.tracks, cur=tr7[tr[0]%tr7.length];
+  return h('div',{'data-theme':th[0]}, h(O.Scene,{playing:pl[0],tint:O.artTint(cur.album),style:{height:'100vh',minHeight:720,display:'grid',gridTemplateRows:'auto 1fr auto',gap:16,padding:16,boxSizing:'border-box'}},
+    h('div',{className:'og-glass og-row',style:{padding:12,borderRadius:'var(--og-corner)',justifyContent:'space-between'}},
+      h(O.Segmented,{label:'Theme',value:th[0],onChange:function(x){O.switchTheme(function(){th[1](x);});},options:O.themes.map(function(t){return {value:t.id,label:t.name};})}),
+      h(O.Button,{variant:'primary',icon:'repeat',onClick:function(){k[1](k[0]+1);}},'Replay entrances')),
+    h('div',{key:th[0]+k[0],style:{display:'grid',gridTemplateColumns:'minmax(0,1.4fr) minmax(0,1fr)',gap:16,minHeight:0}},
+      h('div',{className:'og-panel og-enter'}, h('div',{className:'og-panel-head'}, h('span',{className:'og-overline'},'Rows enter in a stagger'), h(O.Segmented,{label:'View',value:seg[0],onChange:seg[1],options:[{value:'songs',label:'Songs'},{value:'albums',label:'Albums'},{value:'artists',label:'Artists'}]})),
+        h(O.TrackList,{tracks:tr7,currentId:cur.id,playing:pl[0],liked:lk[0],onPlay:function(id){var i=tr7.findIndex(function(t){return t.id===id;}); if(i===tr[0]%tr7.length) pl[1](!pl[0]); else {tr[1](i); pl[1](true);}},onLike:function(id,x){var n=Object.assign({},lk[0]); n[id]=x; lk[1](n);}})),
+      h('div',{className:'og-panel og-enter',style:{'--i':3}}, h('span',{className:'og-overline'},'Hover the albums'), h('div',{className:'og-row',style:{gap:16,alignItems:'flex-start',padding:'8px 4px'}}, O.demo.albums.slice(0,2).map(function(a){ return h(O.AlbumTile,{key:a.title,title:a.title,artist:a.artist,year:a.year}); })))),
+    h('div',{style:{borderRadius:'var(--og-corner)',overflow:'hidden'}}, h(O.PlayerBar,{track:cur,playing:pl[0],onPlayPause:function(){pl[1](!pl[0]);},position:64,duration:cur.duration,onSeek:function(){},onNext:function(){tr[1](tr[0]+1);},onPrev:function(){tr[1](tr[0]+tr7.length-1);},liked:!!lk[0][cur.id],onLike:function(x){var n=Object.assign({},lk[0]); n[cur.id]=x; lk[1](n);},volume:v[0],onVolume:v[1]})))); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

@@ -28,6 +28,7 @@ ongaku.exe
 ```
 
 - **Themes** are generated at build time: `build.rs` reads `design/project/tokens.json` and emits a Rust table for the eight built-in themes. Custom theme files (`%APPDATA%\Ongaku\themes\*.json`) are read at runtime, contrast-checked and hot-reloaded.
+- **Scenes and motion**: each theme's scene is drawn as one GPU pass behind the UI (gradients, the Synthwave floor, the Netrunner city as instanced quads), with glass regions blurred from it. One animation clock drives springs and fades; the UI requests frames only while something moves. The theme sweep and the Netrunner glitch draw the previous frame from a texture.
 - **Audiobook progress** is saved every 5 s while playing, and on pause, seek, quit and Windows sleep. Writes are atomic (`.tmp`, then rename). A book is matched by its duration, chapter count and tags, not by path.
 - **Budgets** (see `design/project/performance.md`): ≤ 600 ms cold start, ≤ 50 ms to first sound, 0 ms gaps, ≤ 16 ms search, < 1% CPU when minimized, < 150 MB with 100k songs.
 
@@ -38,4 +39,4 @@ ongaku.exe
 3. **Library**: folder scan, tags, art cache, search, albums, artists, playlists, and the Deck layout.
 4. **Audiobooks**: shelf, book player, chapters, bookmarks, speed, sleep timer.
 5. **Make it yours**: settings, custom themes, hotkeys, mini-player, EQ.
-6. **Ship**: installer, signed self-update (as in Dōga), portable mode, CI.
+6. **Ship**: the animated installer (a small native `ongaku-setup.exe` that shares the theme and scene code; the app payload is appended zstd-compressed and streamed out while the UI animates; per-user install, no admin prompt, ≤ 2 s), uninstaller, signed self-update (as in Dōga), portable mode, CI.

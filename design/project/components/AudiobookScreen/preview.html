@@ -7,11 +7,11 @@
 <script>
 var O = window.Ongaku, h = React.createElement, useState = React.useState;
 function Demo(){ var a=useState('shelf'), pl=useState(true), cp=useState(1310), sp=useState(1.25), sl=useState('off'), sc=useState('chapter'), ch=useState(6), v=useState(0.7); var start=14220;
-  return h('div',{className:'og-app',style:{minHeight:880}},
+  return h(O.Scene,{className:'og-app',playing:pl[0],tint:'var(--book)',style:{minHeight:880}},
     h(O.Sidebar,{active:a[0],onSelect:a[1]}),
     h('main',{className:'og-view'},
       h('div',{className:'og-view-head'}, h('h1',{className:'og-view-title og-display'},'Audiobooks'), h('span',{className:'og-view-sub'},'23 books \u00b7 2 in progress')),
-      h('div',{className:'og-split'},
+      h('div',{className:'og-split og-enter',style:{'--i':1}},
         h('div',{className:'og-stack',style:{gap:24,minWidth:0}},
           h(O.BookPlayer,{book:{title:'The Cartographer\u2019s Daughter',author:'E. M. Hollis',narrator:'June Okafor'},chapter:{title:O.demo.chapters[ch[0]].title,index:ch[0]+1,count:24},position:start+cp[0],duration:41400,chapterStart:start,chapterPosition:cp[0],chapterDuration:O.demo.chapters[ch[0]].duration,playing:pl[0],onPlayPause:function(){pl[1](!pl[0]);},onSkip:function(d){cp[1](Math.max(0,cp[0]+d));},onSeek:function(s,scope){cp[1](scope==='chapter'?s:s-start);},speed:sp[0],onSpeed:sp[1],sleep:sl[0],onSleep:sl[1],scope:sc[0],onScope:sc[1],marks:[{time:start+420,kind:'bookmark'}]}),
           h('span',{className:'og-overline'},'Continue listening'),

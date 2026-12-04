@@ -8,11 +8,11 @@
 var O = window.Ongaku, h = React.createElement, useState = React.useState;
 function Demo(){ var a=useState('albums'), c=useState('t1'), pl=useState(true), pos=useState(83), q=useState(''), lk=useState({t1:true}), v=useState(0.7), sh=useState(false), rp=useState('off');
   var cur=O.demo.tracks.filter(function(t){return t.id===c[0];})[0];
-  return h('div',{className:'og-app'},
+  return h(O.Scene,{className:'og-app',playing:pl[0],tint:O.artTint(cur.album)},
     h(O.Sidebar,{active:a[0],onSelect:a[1],search:h(O.SearchField,{value:q[0],onChange:q[1]})}),
     h('main',{className:'og-view'},
-      h('div',{className:'og-hero'}, h(O.Art,{title:'Paper Lanterns',size:168}), h('div',{className:'og-hero-text'}, h('span',{className:'og-overline'},'Album'), h('h1',{className:'og-view-title og-display',style:{fontSize:44,lineHeight:'48px'}},'Paper Lanterns'), h('span',{className:'og-view-sub'},'Hana Kurose \u00b7 2024 \u00b7 7 songs \u00b7 28 min'), h('div',{className:'og-row',style:{marginTop:8}}, h(O.Button,{variant:'primary',icon:'play'},'Play'), h(O.Button,{icon:'shuffle'},'Shuffle'), h(O.FormatBadge,{codec:'FLAC',detail:'24/96'}))), h('div',{style:{flex:1,alignSelf:'stretch',minWidth:120}}, h(O.Spectrum,{playing:pl[0],height:120}))),
-      h(O.TrackList,{tracks:O.demo.tracks,currentId:c[0],playing:pl[0],liked:lk[0],onPlay:function(id){ if(id===c[0]) pl[1](!pl[0]); else {c[1](id); pl[1](true); pos[1](0);} },onLike:function(id,val){var n=Object.assign({},lk[0]); n[id]=val; lk[1](n);}})),
+      h('div',{className:'og-hero og-enter'}, h(O.Art,{title:'Paper Lanterns',size:168}), h('div',{className:'og-hero-text'}, h('span',{className:'og-overline'},'Album'), h('h1',{className:'og-view-title og-display',style:{fontSize:44,lineHeight:'48px'}},'Paper Lanterns'), h('span',{className:'og-view-sub'},'Hana Kurose \u00b7 2024 \u00b7 7 songs \u00b7 28 min'), h('div',{className:'og-row',style:{marginTop:8}}, h(O.Button,{variant:'primary',icon:'play'},'Play'), h(O.Button,{icon:'shuffle'},'Shuffle'), h(O.FormatBadge,{codec:'FLAC',detail:'24/96'}))), h('div',{style:{flex:1,alignSelf:'stretch',minWidth:120}}, h(O.Spectrum,{playing:pl[0],height:120}))),
+      h('div',{className:'og-panel og-enter',style:{'--i':2}}, h(O.TrackList,{tracks:O.demo.tracks,currentId:c[0],playing:pl[0],liked:lk[0],onPlay:function(id){ if(id===c[0]) pl[1](!pl[0]); else {c[1](id); pl[1](true); pos[1](0);} },onLike:function(id,val){var n=Object.assign({},lk[0]); n[id]=val; lk[1](n);}}))),
     h(O.PlayerBar,{track:cur,playing:pl[0],onPlayPause:function(){pl[1](!pl[0]);},position:pos[0],duration:cur.duration,onSeek:pos[1],liked:lk[0][c[0]],onLike:function(val){var n=Object.assign({},lk[0]); n[c[0]]=val; lk[1](n);},volume:v[0],onVolume:v[1],shuffle:sh[0],onShuffle:sh[1],repeat:rp[0],onRepeat:rp[1]})); }
 ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
 </script>

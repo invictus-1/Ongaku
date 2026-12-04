@@ -1,4 +1,4 @@
-Ongaku (音楽) is a local music and audiobook player for Windows 11. It is built to feel instant: it opens in under a second, search answers as you type, and scrolling stays smooth with a hundred thousand songs. The interface stays quiet and puts your library first. Audiobooks get their own shelf, with bookmarks, chapters, speed and a sleep timer. Eight themes, from quiet Studio to neon Netrunner and Synthwave, change the whole character of the app, not just its colours, and almost everything else can be customized too (see Make it yours).
+Ongaku (音楽) is a local music and audiobook player for Windows 11. It is built to feel instant: it opens in under a second, search answers as you type, and scrolling stays smooth with a hundred thousand songs. The interface stays quiet and puts your library first. Audiobooks get their own shelf, with bookmarks, chapters, speed and a sleep timer. Eight themes, from quiet Studio to neon Netrunner and Synthwave, change the whole character of the app, not just its colours: each paints its own scene behind the window and moves in its own way. Almost everything else can be customized too (see Make it yours).
 
 ## Voice
 
@@ -12,6 +12,7 @@ Ongaku (音楽) is a local music and audiobook player for Windows 11. It is buil
 
 ## Color
 
+- The window sits on the theme's **scene** (see `Scene` and Themes). Every region that holds text is **glass** (`--og-glass`: `surface` at 84–92% with a blur) so the scene flows behind the whole app but never behind words.
 - Every view is built from four surface steps: `bg` (the view), `surface` (sidebar, player bar, side panels), `surface-raised` (cards, menus) and `surface-sunken` (tracks, wells). Panels are set apart by a surface step, not by shadows. `shadow-pop` is only for menus and popovers.
 - Text: `ink` for primary text, `ink-muted` for artist and album lines, `ink-faint` for track numbers and resting durations. All three reach 4.5:1 on every surface in every theme.
 - **`accent` is music, `book` is audiobooks.** The play button, seek progress, the playing row and the active music nav item use `accent`. The resume button, book progress, chapter and bookmark markers use `book`. Never use both as fills in one control. In every theme the two also differ in lightness, so they can be told apart without seeing hue.
@@ -52,9 +53,10 @@ Ongaku (音楽) is a local music and audiobook player for Windows 11. It is buil
 
 ## Motion
 
-- 120ms for hover and press, 180ms for panels opening, and 240ms for the full-screen now-playing view. Use ease-out on entry and no bounce.
+- Ongaku is lively but never slow: 90ms for press, 160ms for hover, 280ms for panels, 420–620ms for views and theme changes. Things arriving use `--og-ease-out`, things you touch use `--og-ease-spring` (a small overshoot).
+- Each theme has its own entrance: Netrunner glitches in, Synthwave scans down, Hi-Fi flickers on, Cassette pops, Club slides. Play, like, selection, track changes and theme changes each have a signature moment. See Motion.
 - Input is never blocked by animation. If you click mid-transition, the click lands on the new state.
-- `prefers-reduced-motion` turns off the visualizer animation and panel slides, and a static level is shown instead.
+- `prefers-reduced-motion` stills the scene and the visualizer and shows everything in its final state.
 
 ## Iconography
 
@@ -72,6 +74,10 @@ Ongaku (音楽) is a local music and audiobook player for Windows 11. It is buil
 
 Ongaku is a native Rust app with no webview: it draws its own UI on the GPU. These React components are the **reference**. Each one defines layout, states, sizes and behaviour, and the native widget must match its preview pixel for pixel in every theme. `tokens.json` is read at build time into a Rust theme table, so the tokens remain the single source of every colour, size and font.
 
+## Setup
+
+The installer is part of the product, built from the same components (see `Installer`): it installs in about two seconds with no admin prompt, the logo fills as the progress meter, and you can pick your theme before the app first opens.
+
 ## Using this system
 
-Tokens become CSS custom properties (`--bg`, `--accent`, `--space-4`…) on `[data-theme="<id>"]`. Set `data-theme` on `<html>` to switch the whole app, or on any element to preview one theme inside another, as `ThemePicker` does. `components/bundle.css` adds each theme's character variables (`--og-corner`, `--og-display`, `--og-viz`, `--og-motif`…) and loads the fonts. Components are in `components/bundle.js` as `window.Ongaku`, expect React 18, and are controlled: you hold the state and pass `value`/`onChange`.
+Tokens become CSS custom properties (`--bg`, `--accent`, `--space-4`…) on `[data-theme="<id>"]`. Set `data-theme` on `<html>` to switch the whole app, or on any element to preview one theme inside another, as `ThemePicker` does. `components/bundle.css` adds each theme's character, scene and motion variables (`--og-corner`, `--og-display`, `--og-viz`, `--og-atmos`, `--og-glass`, `--og-enter`…) and loads the fonts. Wrap the window in `Scene`, and switch themes with `Ongaku.switchTheme(apply, point)` for the sweep. Components are in `components/bundle.js` as `window.Ongaku`, expect React 18, and are controlled: you hold the state and pass `value`/`onChange`.

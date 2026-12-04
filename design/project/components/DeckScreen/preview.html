@@ -8,18 +8,18 @@
 var O = window.Ongaku, h = React.createElement, useState = React.useState;
 function Demo(){ var c=useState('d2'), pl=useState(true), pos=useState(18), v=useState(1), tab=useState('City nights'), lk=useState({d1:true}), rp=useState(false), sh=useState(false);
   var cur=O.demo.deck.filter(function(t){return t.id===c[0];})[0];
-  return h('div',{className:'og-deck'},
-    h('section',{className:'og-deck-now'}, h(O.Logo,{size:24,kanji:true}), h(O.Art,{title:cur.album,size:280}),
-      h('div',{className:'og-deck-title og-display og-ellipsis'},cur.title),
+  return h(O.Scene,{className:'og-deck',playing:pl[0],tint:O.artTint(cur.album)},
+    h('section',{className:'og-deck-now og-enter og-swap',key:cur.id}, h(O.Logo,{size:24,kanji:true}), h(O.Art,{title:cur.album,size:252}),
+      h('div',{className:'og-deck-title og-display og-ellipsis og-swap-text'},cur.title),
       h('div',{className:'og-deck-meta'}, h('span',null,h(O.Icon,{name:'mic',size:16}),cur.artist), h('span',null,h(O.Icon,{name:'disc',size:16}),cur.album), h('span',null,h(O.FormatBadge,{codec:cur.codec,detail:cur.detail}),'Stereo')),
       h(O.Volume,{value:v[0],onChange:v[1]})),
-    h('section',{className:'og-deck-list'}, h('div',{className:'og-row',style:{justifyContent:'space-between'}}, h(O.SearchField,{value:'',placeholder:'Quick search'}), h('span',{className:'og-time'},'8 songs · 33:51')),
+    h('section',{className:'og-deck-list og-enter',style:{'--i':2}}, h('div',{className:'og-row',style:{justifyContent:'space-between'}}, h(O.SearchField,{value:'',placeholder:'Quick search'}), h('span',{className:'og-time'},'8 songs · 33:51')),
       h(O.TrackList,{tracks:O.demo.deck,currentId:c[0],playing:pl[0],liked:lk[0],onPlay:function(id){ if(id===c[0]) pl[1](!pl[0]); else {c[1](id); pl[1](true); pos[1](0);} },onLike:function(id,val){var n=Object.assign({},lk[0]); n[id]=val; lk[1](n);}})),
-    h('nav',{className:'og-deck-tabs','aria-label':'Playlists'}, ['City nights','Late drive','Focus','Kissa Sessions','Rainy day','Peak'].map(function(n){ return h('button',{key:n,type:'button',className:'og-deck-tab','aria-current':tab[0]===n?'true':undefined,onClick:function(){tab[1](n);}},n); })),
+    h('nav',{className:'og-deck-tabs','aria-label':'Playlists'}, ['City nights','Late drive','Focus','Kissa Sessions','Rainy day','Peak'].map(function(n,i){ return h('button',{key:n,type:'button',className:'og-deck-tab og-enter',style:{'--i':i+3},'aria-current':tab[0]===n?'true':undefined,onClick:function(){tab[1](n);}},n); })),
     h('div',{className:'og-deck-strip'}, h(O.Spectrum,{variant:'rain',bars:192,height:72,playing:pl[0]})),
     h('div',{className:'og-deck-transport'},
       h(O.IconButton,{icon:'shuffle',label:'Shuffle',active:sh[0],onClick:function(){sh[1](!sh[0]);}}), h(O.IconButton,{icon:'repeat',label:'Repeat',active:rp[0],onClick:function(){rp[1](!rp[0]);}}),
-      h(O.IconButton,{icon:'prev',label:'Previous',size:'lg'}), h(O.IconButton,{icon:pl[0]?'pause':'play',variant:'play',size:'lg',label:pl[0]?'Pause':'Play',onClick:function(){pl[1](!pl[0]);}}), h(O.IconButton,{icon:'next',label:'Next',size:'lg'}),
+      h(O.IconButton,{icon:'prev',label:'Previous',size:'lg',onClick:function(){var ids=O.demo.deck.filter(function(t){return t.id;}); var i=ids.findIndex(function(t){return t.id===c[0];}); c[1](ids[(i+ids.length-1)%ids.length].id); pos[1](0);}}), h(O.IconButton,{icon:pl[0]?'pause':'play',variant:'play',size:'lg',label:pl[0]?'Pause':'Play',onClick:function(){pl[1](!pl[0]);}}), h(O.IconButton,{icon:'next',label:'Next',size:'lg',onClick:function(){var ids=O.demo.deck.filter(function(t){return t.id;}); var i=ids.findIndex(function(t){return t.id===c[0];}); c[1](ids[(i+1)%ids.length].id); pos[1](0);}}),
       h('div',{style:{flex:1}}, h(O.WaveSeek,{peaks:O.demo.peaks,position:pos[0],duration:cur.duration,onSeek:pos[1],height:44})),
       h(O.IconButton,{icon:'eq',label:'Equalizer'}), h(O.IconButton,{icon:'palette',label:'Themes'}))); }
 ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));

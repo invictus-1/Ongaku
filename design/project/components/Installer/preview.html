@@ -1,0 +1,17 @@
+<!-- @dsCard group="Screens" height=540 width=900 -->
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Installer — preview</title></head>
+<body>
+<div id="root" class="og-pad"></div>
+<script>
+var O = window.Ongaku, h = React.createElement, useState = React.useState;
+function Demo(){ var st=useState('welcome'), pr=useState(0), th=useState('synthwave'), op=useState({desktop:false});
+  React.useEffect(function(){ if(st[0]!=='installing') return; var t0=performance.now(), raf, to; function f(now){ var x=Math.min(1,(now-t0)/2200); pr[1](1-Math.pow(1-x,2)); if(x<1) raf=requestAnimationFrame(f); else to=setTimeout(function(){st[1]('done');},220); } raf=requestAnimationFrame(f); return function(){cancelAnimationFrame(raf); clearTimeout(to);}; },[st[0]]);
+  return h('div',{'data-theme':th[0],style:{display:'flex',flexDirection:'column',alignItems:'center',gap:12}},
+    h(O.Installer,{step:st[0],progress:pr[0],theme:th[0],options:op[0],onOption:function(key,x){var n=Object.assign({},op[0]); n[key]=x; op[1](n);},onTheme:function(id,at){O.switchTheme(function(){th[1](id);},at);},onInstall:function(){pr[1](0); st[1]('installing');},onOptions:function(){st[1]('options');},onBack:function(){st[1]('welcome');},onLaunch:function(){st[1]('welcome');},onClose:function(){st[1]('welcome');}}),
+    h(O.Button,{size:'sm',variant:'ghost',icon:'repeat',onClick:function(){pr[1](0); st[1]('welcome');}},'Start over')); }
+ReactDOM.createRoot(document.getElementById('root')).render(h(Demo));
+</script>
+</body>
+</html>

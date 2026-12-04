@@ -1,9 +1,9 @@
-/* @ds-bundle: {"format":4,"namespace":"Ongaku","components":[{"name":"Icon"},{"name":"Button"},{"name":"IconButton"},{"name":"Toggle"},{"name":"Segmented"},{"name":"Slider"},{"name":"SeekBar"},{"name":"Volume"},{"name":"PlayerBar"},{"name":"Spectrum"},{"name":"Equalizer"},{"name":"Art"},{"name":"AlbumTile"},{"name":"TrackRow"},{"name":"TrackList"},{"name":"FormatBadge"},{"name":"Sidebar"},{"name":"SearchField"},{"name":"BookCard"},{"name":"BookPlayer"},{"name":"ChapterList"},{"name":"BookmarkItem"},{"name":"ThemePicker"},{"name":"WaveSeek"},{"name":"Logo"}]} */
+/* @ds-bundle: {"format":4,"namespace":"Ongaku","components":[{"name":"Icon"},{"name":"Button"},{"name":"IconButton"},{"name":"Toggle"},{"name":"Segmented"},{"name":"Slider"},{"name":"SeekBar"},{"name":"Volume"},{"name":"PlayerBar"},{"name":"Spectrum"},{"name":"Equalizer"},{"name":"Art"},{"name":"AlbumTile"},{"name":"TrackRow"},{"name":"TrackList"},{"name":"FormatBadge"},{"name":"Sidebar"},{"name":"SearchField"},{"name":"BookCard"},{"name":"BookPlayer"},{"name":"ChapterList"},{"name":"BookmarkItem"},{"name":"ThemePicker"},{"name":"WaveSeek"},{"name":"Logo"},{"name":"Scene"},{"name":"Installer"}]} */
 (function () {
   'use strict';
   var React = window.React;
   var h = React.createElement;
-  var useState = React.useState, useRef = React.useRef, useEffect = React.useEffect, useCallback = React.useCallback;
+  var useState = React.useState, useRef = React.useRef, useEffect = React.useEffect, useCallback = React.useCallback, useLayoutEffect = React.useLayoutEffect;
 
   var ICONS = __ICONS__;
 
@@ -23,6 +23,43 @@
     return (hh ? hh + ' h ' : '') + m + ' m left';
   }
   function fmtSpeed(x) { return (Math.round(x * 100) / 100).toString() + '×'; }
+  function reducedMotion() { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); }
+
+  // One indicator that slides to the selected item (Sidebar, Segmented). The first placement is instant.
+  function useIndicator(box, selector, deps) {
+    var s = useState(null), ind = s[0], setInd = s[1], placed = useRef(false);
+    useLayoutEffect(function () {
+      function measure() {
+        var el = box.current && box.current.querySelector(selector);
+        if (!el) { setInd(null); return; }
+        var next = { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight, book: el.classList.contains('og-tone-book'), instant: !placed.current };
+        placed.current = true;
+        setInd(function (o) { return o && o.x === next.x && o.y === next.y && o.w === next.w && o.h === next.h && o.book === next.book ? o : next; });
+      }
+      measure();
+      var ro = new ResizeObserver(measure); ro.observe(box.current);
+      return function () { ro.disconnect(); };
+    }, deps);
+    return ind;
+  }
+  function Indicator(p) {
+    var i = p.ind;
+    return h('span', { className: cx('og-ind', i && i.book && 'og-tone-book', !i && 'is-off'), 'aria-hidden': 'true',
+      style: i ? { width: i.w, height: i.h, transform: 'translate(' + i.x + 'px, ' + i.y + 'px)', transition: i.instant ? 'none' : undefined } : null });
+  }
+
+  // Theme switch with a circular reveal from the click point. apply() must change the theme synchronously.
+  function switchTheme(apply, at) {
+    if (!document.startViewTransition || reducedMotion()) { apply(); return; }
+    var W = window.innerWidth, H = window.innerHeight, x = at ? at.x : W / 2, y = at ? at.y : H / 2;
+    var r = Math.hypot(Math.max(x, W - x), Math.max(y, H - y));
+    var vt = document.startViewTransition(function () { if (window.ReactDOM && window.ReactDOM.flushSync) window.ReactDOM.flushSync(apply); else apply(); });
+    vt.ready.then(function () {
+      document.documentElement.animate({ clipPath: ['circle(0px at ' + x + 'px ' + y + 'px)', 'circle(' + r + 'px at ' + x + 'px ' + y + 'px)'] },
+        { duration: 620, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', pseudoElement: '::view-transition-new(root)' });
+    }).catch(function () {});
+  }
+
   function hash(str) { var x = 2166136261; str = String(str || ''); for (var i = 0; i < str.length; i++) { x ^= str.charCodeAt(i); x = Math.imul(x, 16777619); } return x >>> 0; }
 
   // ---------- Icon ----------
@@ -55,7 +92,8 @@
     return h('button', Object.assign({ type: 'button', 'aria-label': p.label, title: p.label }, rest, {
       'aria-pressed': p.active === undefined ? undefined : !!p.active,
       className: cx('og-iconbtn', 'og-iconbtn-' + size, p.variant && 'og-iconbtn-' + p.variant, p.tone === 'book' && 'og-tone-book', p.className)
-    }), h(Icon, { name: p.icon, size: isz }), p.badge != null && h('span', { className: 'og-skipnum', 'aria-hidden': 'true' }, p.badge));
+    }), h(Icon, { key: p.icon, name: p.icon, size: isz }), p.variant === 'play' && h('span', { key: 'r-' + p.icon, className: 'og-play-ring', 'aria-hidden': 'true' }),
+      p.badge != null && h('span', { className: 'og-skipnum', 'aria-hidden': 'true' }, p.badge));
   }
 
   // ---------- Toggle ----------
@@ -74,13 +112,15 @@
 
   // ---------- Segmented ----------
   function Segmented(p) {
-    var opts = p.options || [];
+    var opts = p.options || [], box = useRef(null);
+    var ind = useIndicator(box, 'button[aria-checked="true"]', [p.value, opts.length]);
     function key(e, i) {
       var d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (!d) return;
       e.preventDefault(); var n = (i + d + opts.length) % opts.length; p.onChange && p.onChange(opts[n].value);
       var btns = e.currentTarget.parentNode.querySelectorAll('button'); btns[n] && btns[n].focus();
     }
-    return h('div', { className: cx('og-seg', p.className), role: 'radiogroup', 'aria-label': p.label },
+    return h('div', { ref: box, className: cx('og-seg', ind && 'has-ind', p.className), role: 'radiogroup', 'aria-label': p.label },
+      h(Indicator, { ind: ind }),
       opts.map(function (o, i) {
         var on = o.value === p.value;
         return h('button', {
@@ -190,7 +230,8 @@
     var t = p.track || {};
     return h('div', {
       role: 'row', 'aria-selected': !!p.selected, 'aria-current': p.current ? 'true' : undefined,
-      className: cx('og-row-track', p.current && 'is-current', p.selected && 'is-selected', p.compact && 'is-compact'),
+      className: cx('og-row-track', p.current && 'is-current', p.selected && 'is-selected', p.compact && 'is-compact', p.enter != null && 'og-enter'),
+      style: p.enter != null ? { '--i': p.enter } : undefined,
       onClick: p.onSelect, onDoubleClick: p.onPlay
     },
       h('div', { className: 'og-row-num', role: 'cell' },
@@ -208,10 +249,10 @@
     return h('div', { className: 'og-tracks', role: 'table', 'aria-label': p.label || 'Songs' },
       h('div', { className: 'og-tracks-head', role: 'row' }, h('span', { role: 'columnheader', style: { textAlign: 'center' } }, '#'), h('span', { role: 'columnheader' }, 'Title'), h('span', { role: 'columnheader' }, 'Artist'), h('span', { role: 'columnheader' }, 'Album'), h('span', { role: 'columnheader' }, 'Format'), h('span', { role: 'columnheader', style: { textAlign: 'right' } }, 'Time'), h('span', { role: 'columnheader' })),
       (function () { var n = 0; return tracks.map(function (t, i) {
-        if (t.header) return h('div', { key: 'g' + i, className: 'og-tracks-group', role: 'row' }, h('span', { role: 'cell', className: 'og-ellipsis' }, t.header), h('span', { role: 'cell', className: 'og-time' }, t.meta));
+        if (t.header) return h('div', { key: 'g' + i, className: cx('og-tracks-group', p.enter !== false && 'og-enter'), style: { '--i': i }, role: 'row' }, h('span', { role: 'cell', className: 'og-ellipsis' }, t.header), h('span', { role: 'cell', className: 'og-time' }, t.meta));
         n++;
         return h(TrackRow, {
-          key: t.id || i, track: t, index: n, compact: p.compact,
+          key: t.id || i, track: t, index: n, compact: p.compact, enter: p.enter === false ? null : i,
           current: t.id === p.currentId, playing: p.playing, selected: t.id === p.selectedId, liked: p.liked && p.liked[t.id],
           onPlay: function () { p.onPlay && p.onPlay(t.id); }, onSelect: function () { p.onSelect && p.onSelect(t.id); }, onLike: function (v) { p.onLike && p.onLike(t.id, v); }
         });
@@ -413,9 +454,9 @@
     var t = p.track || {}, book = p.mode === 'book', tone = book ? 'book' : undefined;
     var repeatIcon = p.repeat === 'one' ? 'repeat-one' : 'repeat';
     return h('footer', { className: 'og-player', 'aria-label': 'Player' },
-      h('div', { className: 'og-player-now' },
-        h(Art, { title: t.title, seed: t.seed, src: t.src, size: 'sm' }),
-        h('div', { className: 'og-player-meta' },
+      h('div', { key: t.id || t.title || 'none', className: 'og-player-now og-swap' },
+        h(Art, { title: t.album || t.title, seed: t.seed, src: t.src, size: 'sm' }),
+        h('div', { className: 'og-player-meta og-swap-text' },
           h('span', { className: 'og-player-title og-ellipsis', title: t.title }, t.title || 'Nothing playing'),
           h('span', { className: 'og-player-sub og-ellipsis' }, book ? [t.artist, t.chapter].filter(Boolean).join(' · ') : [t.artist, t.album].filter(Boolean).join(' · '))),
         book ? h(IconButton, { icon: 'bookmark-add', label: 'Add bookmark (B)', size: 'sm', tone: 'book', onClick: p.onBookmark })
@@ -450,7 +491,8 @@
     { id: 'bookmarks', label: 'Bookmarks', icon: 'bookmark', group: 'books' }
   ];
   function Sidebar(p) {
-    var items = p.items || NAV;
+    var items = p.items || NAV, box = useRef(null);
+    var ind = useIndicator(box, '[aria-current="page"]', [p.active, items.length]);
     function group(g, label) {
       var list = items.filter(function (i) { return i.group === g; });
       return h('div', { className: 'og-side-group', role: 'group', 'aria-label': label },
@@ -460,7 +502,8 @@
             h(Icon, { name: i.icon, size: 18 }), h('span', { className: 'og-nav-label' }, i.label), i.count != null && h('span', { className: 'og-nav-count' }, i.count));
         }));
     }
-    return h('nav', { className: 'og-side', 'aria-label': 'Main' },
+    return h('nav', { ref: box, className: cx('og-side', ind && 'has-ind'), 'aria-label': 'Main' },
+      h(Indicator, { ind: ind }),
       h('div', { className: 'og-side-brand' }, h(Logo, { size: 26, kanji: true })),
       p.search,
       group('library', 'Library'), group('books', 'Audiobooks'),
@@ -569,12 +612,119 @@
     var themes = p.themes || THEMES;
     return h('div', { className: 'og-themes', role: 'radiogroup', 'aria-label': 'Theme' },
       themes.map(function (t) {
-        return h('button', { key: t.id, type: 'button', role: 'radio', 'aria-checked': p.value === t.id, 'data-theme': t.id, className: 'og-theme', onClick: function () { p.onChange && p.onChange(t.id); }, onMouseEnter: function () { p.onPreview && p.onPreview(t.id); }, onMouseLeave: function () { p.onPreview && p.onPreview(null); } },
+        return h('button', { key: t.id, type: 'button', role: 'radio', 'aria-checked': p.value === t.id, 'data-theme': t.id, className: 'og-theme', onClick: function (e) { p.onChange && p.onChange(t.id, { x: e.clientX, y: e.clientY }); }, onMouseEnter: function () { p.onPreview && p.onPreview(t.id); }, onMouseLeave: function () { p.onPreview && p.onPreview(null); } },
           h('span', { className: 'og-theme-hero' }, h('span', { className: 'og-theme-kanji', 'aria-hidden': 'true' }, t.kanji),
             h('span', { className: 'og-theme-swatches', 'aria-hidden': 'true' }, h('i', { style: { background: 'var(--accent)' } }), h('i', { style: { background: 'var(--viz-mid)' } }), h('i', { style: { background: 'var(--book)' } }))),
           h('span', { className: 'og-theme-bar', 'aria-hidden': 'true' }, h('span', { className: 'og-theme-dot' }, h(Icon, { name: 'play', size: 12 })), h('span', { className: 'og-theme-track' }, h('i'))),
           h('span', { className: 'og-theme-text' }, h('span', { className: 'og-theme-name', style: { display: 'block' } }, t.name), h('span', { className: 'og-theme-room' }, t.room)));
       }));
+  }
+
+  // ---------- Scene ----------
+  // One continuous background for the whole window. Every theme has its own scene (see themes.md);
+  // all layers are drawn and the theme turns them on with --og-s-* variables.
+  function rnd(seed) { var x = seed; return function () { x = (x * 9301 + 49297) % 233280; return x / 233280; }; }
+  var CITY = (function () {
+    var r = rnd(11), far = [], near = [], win = [], edge = [], x = 0, k = 0;
+    while (x < 1600) { var w = 40 + Math.floor(r() * 60), hh = 140 + Math.floor(r() * 200); far.push(h('rect', { key: 'f' + k++, x: x, y: 400 - hh, width: w, height: hh })); x += w + Math.floor(r() * 6); }
+    x = -10; k = 0;
+    while (x < 1600) {
+      var nw = 54 + Math.floor(r() * 80), nh = 70 + Math.floor(r() * 190), top = 400 - nh;
+      near.push(h('rect', { key: 'n' + k, x: x, y: top, width: nw, height: nh }));
+      if (r() < 0.45) edge.push(h('rect', { key: 'e' + k, x: x, y: top, width: nw, height: 2 }));
+      if (r() < 0.3) near.push(h('rect', { key: 'a' + k, x: x + nw / 2 - 1, y: top - 26, width: 2, height: 26 }));
+      for (var wy = top + 12; wy < 392; wy += 12) for (var wx = x + 8; wx < x + nw - 8; wx += 10) {
+        var q = r(); if (q < 0.16) win.push(h('rect', { key: 'w' + win.length, x: wx, y: wy, width: 4, height: 5, className: 'w ' + (q < 0.09 ? 'w1' : q < 0.13 ? 'w2' : 'w3') + (r() < 0.08 ? ' blink' : ''), style: { animationDelay: -Math.floor(r() * 50) / 10 + 's' } }));
+      }
+      x += nw + Math.floor(r() * 8); k++;
+    }
+    return h('svg', { className: 'og-scene-city', viewBox: '0 0 1600 400', preserveAspectRatio: 'xMidYMax slice' },
+      h('g', { className: 'c-far' }, far), h('g', { className: 'c-near' }, near), h('g', { className: 'c-edge' }, edge), h('g', null, win));
+  })();
+  var RAIN = (function () {
+    var r = rnd(5), out = [];
+    for (var i = 0; i < 38; i++) { var x = (r() * 100).toFixed(2) + '%', len = 30 + Math.floor(r() * 90); out.push(h('line', { key: i, x1: x, x2: x, y1: 0, y2: len, style: { '--d': (1.6 + r() * 2.8).toFixed(2) + 's', '--dl': (-r() * 4).toFixed(2) + 's' } })); }
+    return h('svg', { className: 'og-scene-rain' }, out);
+  })();
+  function reel(cx0, key) {
+    var spokes = []; for (var i = 0; i < 3; i++) spokes.push(h('rect', { key: i, x: cx0 - 3, y: 80 - 30, width: 6, height: 20, rx: 2, transform: 'rotate(' + i * 120 + ' ' + cx0 + ' 80)' }));
+    return h('g', { key: key, className: 'og-reel' }, h('circle', { cx: cx0, cy: 80, r: 58, fill: 'none', stroke: 'currentColor', strokeWidth: 3 }), h('circle', { cx: cx0, cy: 80, r: 34, fill: 'none', stroke: 'currentColor', strokeWidth: 10, strokeDasharray: '6 8' }), h('circle', { cx: cx0, cy: 80, r: 14, fill: 'currentColor' }), h('g', { fill: 'currentColor' }, spokes));
+  }
+  var REELS = h('div', { className: 'og-scene-reels' }, h('svg', { viewBox: '0 0 420 170' },
+    h('rect', { x: 2, y: 2, width: 416, height: 156, rx: 22, fill: 'none', stroke: 'currentColor', strokeWidth: 3 }),
+    h('rect', { x: 112, y: 54, width: 196, height: 52, rx: 26, fill: 'none', stroke: 'currentColor', strokeWidth: 2 }),
+    reel(106, 'a'), reel(314, 'b')));
+  var SCENE_BG = h('div', { className: 'og-scene-bg', 'aria-hidden': 'true' },
+    h('div', { className: 'og-scene-atmos' }), h('div', { className: 'og-scene-texture' }), h('div', { className: 'og-scene-mark' }),
+    h('div', { className: 'og-scene-sky' }, h('div', { className: 'og-scene-sunglow' }), h('div', { className: 'og-scene-sun' })), h('div', { className: 'og-scene-stars' }),
+    h('div', { className: 'og-scene-floor' }, h('div', { className: 'og-scene-grid' })),
+    CITY, RAIN, h('div', { className: 'og-scene-beam' }), h('div', { className: 'og-scene-beam b2' }), h('div', { className: 'og-scene-band' }), REELS, h('div', { className: 'og-scene-scan' }));
+  function Scene(p) {
+    var style = Object.assign({}, p.style); if (p.tint) style['--og-tint'] = p.tint;
+    return h(p.as || 'div', { className: cx('og-scene', p.playing && 'is-playing', p.className), style: style, role: p.role, 'aria-label': p.label }, SCENE_BG, p.children);
+  }
+  // The colour a cover contributes to the scene. The app takes the cover's dominant colour (clamped so contrast holds);
+  // the placeholder art uses its first theme colour.
+  function artTint(title) { var set = ART_SETS[(hash(title) >>> 4) % ART_SETS.length][0]; return { a1: 'var(--accent)', a2: 'var(--book)', a5: 'var(--viz-mid)' }[set] || 'var(--accent)'; }
+
+  // ---------- Sun (the logo as a progress meter) ----------
+  function barPath(b, i) { return 'M0 ' + b[0] + 'h64v' + b[1] + 'H0z' + (i === 0 ? 'M27 9v10l9-5z' : ''); }
+  function Sun(p) {
+    var size = p.size || 112, prog = p.progress == null ? 1 : clamp(p.progress, 0, 1), n = LOGO_BARS.length;
+    var id = useRef('og-s' + Math.random().toString(36).slice(2, 8)).current;
+    return h('svg', { className: cx('og-sun', p.intro && 'is-intro', p.done && 'is-done', p.className), width: size, height: size, viewBox: '0 0 64 64', role: 'img', 'aria-label': p.label || 'Ongaku' },
+      h('defs', null, h('clipPath', { id: id }, h('circle', { cx: 32, cy: 32, r: 26 })),
+        LOGO_BARS.map(function (b, i) { return h('clipPath', { key: i, id: id + '-' + i }, h('rect', { className: 'og-sun-fillrect', x: 0, y: 0, height: 64, style: { width: 64 * clamp(prog * n - i, 0, 1) } })); })),
+      h('g', { clipPath: 'url(#' + id + ')' }, LOGO_BARS.map(function (b, i) {
+        var d = barPath(b, i);
+        return h('g', { key: i, className: 'og-sun-bar', style: { '--i': i, '--dir': i % 2 ? 1 : -1 } },
+          h('path', { className: 'og-sun-rest', fillRule: 'evenodd', d: d }), h('path', { className: 'og-sun-fill', fillRule: 'evenodd', d: d, clipPath: 'url(#' + id + '-' + i + ')' }));
+      })));
+  }
+
+  // ---------- Installer ----------
+  var SETUP_STEPS = ['Unpacking', 'Copying fonts and themes', 'Adding the Start menu shortcut', 'Registering file types', 'Finishing'];
+  function Installer(p) {
+    var step = p.step || 'welcome', prog = clamp(p.progress || 0, 0, 1), o = p.options || {};
+    var si = Math.min(SETUP_STEPS.length - 1, Math.floor(prog * SETUP_STEPS.length));
+    function opt(k, label, desc) { return h(Toggle, { key: k, label: label, description: desc, checked: o[k] !== false, onChange: function (v) { p.onOption && p.onOption(k, v); } }); }
+    function e(i, el) { return h('div', { key: i, className: 'og-enter', style: { '--i': i } }, el); }
+    var hero = step === 'done' ? h('div', { className: 'og-setup-done' }, h(Sun, { size: 152, done: true }), h('span', { className: 'og-setup-check' }, h(Icon, { name: 'check', size: 20 })))
+      : h(Sun, { size: 152, progress: step === 'installing' ? prog : 1, intro: step === 'welcome' });
+    var body;
+    if (step === 'welcome') body = [
+      e(0, h('h1', { className: 'og-setup-title og-display' }, 'Ongaku')),
+      e(1, h('p', { className: 'og-setup-sub' }, 'Music and audiobooks, right where you left them.')),
+      e(2, h('div', { className: 'og-setup-actions' }, h(Button, { variant: 'primary', className: 'og-btn-lg', onClick: p.onInstall }, 'Install'), h(Button, { variant: 'ghost', onClick: p.onOptions }, 'Options'))),
+      e(3, h('p', { className: 'og-setup-note' }, 'Installs for your account in about two seconds. No admin prompt.')),
+      e(4, h('div', { className: 'og-setup-looks' }, h('span', { className: 'og-overline' }, 'Pick a look'),
+        h('div', { className: 'og-setup-dots', role: 'radiogroup', 'aria-label': 'Theme' }, THEMES.map(function (t) {
+          return h('button', { key: t.id, type: 'button', role: 'radio', 'aria-checked': p.theme === t.id, 'aria-label': t.name, title: t.name, 'data-theme': t.id, className: 'og-setup-dot', onClick: function (ev) { p.onTheme && p.onTheme(t.id, { x: ev.clientX, y: ev.clientY }); } }, t.kanji);
+        }))))
+    ];
+    else if (step === 'options') body = [
+      e(0, h('h2', { className: 'og-setup-h2 og-display' }, 'Options')),
+      e(1, h('div', { className: 'og-setup-path' }, h(Icon, { name: 'folder', size: 18 }), h('div', { className: 'og-setup-pathtext' }, h('span', { className: 'og-overline' }, 'Install to'), h('span', { className: 'og-ellipsis' }, p.path || '%LOCALAPPDATA%\\Programs\\Ongaku')), h(Button, { size: 'sm', onClick: p.onBrowse }, 'Change'))),
+      e(2, h('div', { className: 'og-setup-opts' }, opt('startMenu', 'Start menu shortcut'), opt('desktop', 'Desktop shortcut'), opt('associate', 'Open music and audiobook files with Ongaku'),
+        h(Toggle, { key: 'all', label: 'Install for everyone on this PC', description: 'Asks for administrator permission.', checked: !!o.allUsers, onChange: function (v) { p.onOption && p.onOption('allUsers', v); } }))),
+      e(3, h('div', { className: 'og-setup-actions' }, h(Button, { variant: 'primary', className: 'og-btn-lg', onClick: p.onInstall }, 'Install'), h(Button, { variant: 'ghost', onClick: p.onBack }, 'Back')))
+    ];
+    else if (step === 'installing') body = [
+      e(0, h('div', { className: 'og-setup-pct', role: 'progressbar', 'aria-label': 'Installing', 'aria-valuenow': Math.round(prog * 100), 'aria-valuemin': 0, 'aria-valuemax': 100 }, h('strong', null, Math.round(prog * 100)), h('span', null, '%'))),
+      e(1, h('div', { className: 'og-setup-status' }, h('span', { key: si, className: 'og-setup-status-text' }, SETUP_STEPS[si] + '…'))),
+      e(2, h('div', { className: 'og-setup-strip' }, h(Spectrum, { variant: 'rain', bars: 72, height: 40, playing: true })))
+    ];
+    else body = [
+      e(0, h('h1', { className: 'og-setup-title og-display' }, 'Ready')),
+      e(1, h('p', { className: 'og-setup-sub' }, 'Ongaku is in your Start menu. Your library opens in under a second.')),
+      e(2, h('div', { className: 'og-setup-opts' }, opt('openMusic', 'Look in my Music folder on first start'))),
+      e(3, h('div', { className: 'og-setup-actions' }, h(Button, { variant: 'primary', className: 'og-btn-lg', icon: 'play', onClick: p.onLaunch }, 'Open Ongaku'), h(Button, { variant: 'ghost', onClick: p.onClose }, 'Close')))
+    ];
+    return h(Scene, { className: 'og-setup', playing: step === 'installing' || step === 'done', role: 'dialog', label: 'Ongaku Setup', style: p.style },
+      h('div', { className: 'og-setup-bar' }, h(Logo, { size: 16, wordmark: false }), h('span', null, 'Ongaku Setup'), h('span', { style: { flex: 1 } }), h(IconButton, { icon: 'close', label: 'Close', size: 'sm', iconSize: 16, onClick: p.onClose })),
+      h('div', { className: 'og-setup-main' },
+        h('div', { className: 'og-setup-hero' }, hero),
+        h('div', { key: step, className: 'og-setup-panel og-glass is-' + step }, body)));
   }
 
   // ---------- demo data (invented; for previews only) ----------
@@ -627,7 +777,8 @@
     Icon: Icon, Button: Button, IconButton: IconButton, Toggle: Toggle, Segmented: Segmented, Slider: Slider, SeekBar: SeekBar, Volume: Volume,
     PlayerBar: PlayerBar, Spectrum: Spectrum, Equalizer: Equalizer, Art: Art, AlbumTile: AlbumTile, TrackRow: TrackRow, TrackList: TrackList,
     FormatBadge: FormatBadge, Sidebar: Sidebar, SearchField: SearchField, BookCard: BookCard, BookPlayer: BookPlayer, ChapterList: ChapterList,
-    BookmarkItem: BookmarkItem, ThemePicker: ThemePicker, WaveSeek: WaveSeek, Logo: Logo,
+    BookmarkItem: BookmarkItem, ThemePicker: ThemePicker, WaveSeek: WaveSeek, Logo: Logo, Scene: Scene, Installer: Installer,
+    switchTheme: switchTheme, artTint: artTint,
     icons: Object.keys(ICONS), themes: THEMES, nav: NAV, eqPresets: EQ_PRESETS, speeds: SPEEDS,
     format: { time: fmtTime, left: fmtLeft, speed: fmtSpeed }, demo: demo
   };

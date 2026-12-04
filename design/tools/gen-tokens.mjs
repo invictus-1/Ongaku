@@ -103,6 +103,32 @@ for (const t of themes.map((x) => x.id)) {
   const lr = ratio(hex(P.accent[1][t], t), hex(P.book[1][t], t));
   console.log(`${t}: accent/book lightness ratio ${lr.toFixed(2)}`); if (lr < 1.5) { fails++; console.log('FAIL lightness'); }
 }
+// Text sits on glass (surface at GLASS %) over the scene. Check it over the brightest scene colours,
+// and over ink (Kissa's watermark is ink at 4.5%, well under the 16% the worst glass lets through).
+const GLASS = { studio: 86, liner: 90, hifi: 86, cassette: 90, club: 92, kissa: 86, netrunner: 84, synthwave: 88 };
+const mixHex = (a, b, wa) => '#' + [0, 2, 4].map((i) => Math.round(parseInt(a.slice(1 + i, 3 + i), 16) * wa + parseInt(b.slice(1 + i, 3 + i), 16) * (1 - wa)).toString(16).padStart(2, '0')).join('');
+for (const t of themes.map((x) => x.id)) {
+  const surf = hex(P.surface[1][t], t);
+  const bg = hex(P.bg[1][t], t), c = (k) => hex(P[k][1][t], t);
+  // What each scene can put behind glass, at the strength it is drawn (see tools/scene.mjs).
+  const UNDER = {
+    studio: [mixHex(c('accent'), bg, 0.24), mixHex(c('book'), bg, 0.14)],
+    liner: [mixHex(c('accent'), bg, 0.12), c('line')],
+    hifi: [mixHex(c('accent'), bg, 0.18), mixHex(c('book'), bg, 0.12)],
+    cassette: [c('accent'), c('viz-mid'), c('book')],
+    club: [mixHex(c('accent'), bg, 0.9), mixHex(c('book'), bg, 0.8)],
+    kissa: [mixHex(c('viz-mid'), bg, 0.24), mixHex(c('book'), bg, 0.1)],
+    netrunner: [mixHex(c('accent'), bg, 0.22), mixHex(c('book'), bg, 0.3), mixHex(c('viz-mid'), bg, 0.3)],
+    synthwave: [c('viz-peak'), c('viz-mid'), c('accent')],
+  }[t];
+  for (const under of [bg, ...UNDER]) {
+    const glass = mixHex(surf, under, GLASS[t] / 100);
+    for (const [f, min] of [['ink', 4.5], ['ink-muted', 4.5], ['ink-faint', 4.5], ['accent-ink', 4.5], ['book-ink', 4.5]]) {
+      const r = ratio(hex(P[f][1][t], t), glass);
+      if (r < min) { fails++; console.log(`FAIL ${t}: ${f} on glass over ${under} = ${r.toFixed(2)}`); }
+    }
+  }
+}
 console.log(fails ? `${fails} failing pairs` : 'all pairs pass');
 
 // ---------- write ----------
