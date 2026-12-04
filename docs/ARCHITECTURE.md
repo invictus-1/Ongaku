@@ -35,7 +35,13 @@ ongaku.exe
 ## Milestones
 
 1. **Engine**: open a file, play gaplessly through a folder, WASAPI shared and exclusive, seek, volume, and SMTC/media keys.
-   *Started*: `crates/ongaku-engine` decodes with symphonia, reads ahead across tracks for gapless play (tested sample for sample), skips broken files without a gap, seeks sample-accurately, and plays through WASAPI shared mode with a smoothed perceptual volume. To try it, run `cargo run --release -p ongaku-engine --example ongaku-play -- <folder>`. Still to do: exclusive mode, device changes, and SMTC/media keys.
+   *Done* (core): `crates/ongaku-engine` decodes with symphonia and reads ahead across tracks for gapless play (tested sample for sample). It skips broken files without a gap and seeks sample-accurately. Output is WASAPI in either mode:
+   - **Shared**: Windows converts to its mix format. Volume is a smoothed perceptual curve.
+   - **Exclusive**: the device plays each track at its own rate in the best format it takes (32-bit int, float, 24-in-32, packed 24, 16). Samples pass through untouched at 100% volume, so it is bit-perfect (tested). If the device refuses, the track plays in shared mode and `OutputInfo::note` says why in plain words.
+   - **Devices**: pick one by id or follow the Windows default. Switching devices or modes mid-song carries on from what you were hearing. Device notifications reopen the stream when the default changes or the chosen device comes back. A lost device falls back to the default, and an output that can't open keeps retrying.
+   - **`crates/ongaku-media`**: the Windows media overlay and media keys (SMTC) without a window. It shows the title, album, art and timeline, and passes play, pause, next, previous and seek back to the player.
+   To try it, run `cargo run --release -p ongaku-engine --example ongaku-play -- <folder> [--exclusive] [--device <name>]`.
+   The overlay names the app after the executable until the installer registers an AppUserModelID (milestone 6). Still open: unplugging a device was tested only through notifications, not physically. Resampling for devices that can't play a rate in exclusive mode is not done yet: those tracks fall back to shared mode.
 2. **Shell**: the window, theme table from tokens, Modern layout, player bar, track list, the visualizer and waveform seek.
 3. **Library**: folder scan, tags, art cache, search, albums, artists, playlists, and the Deck layout.
 4. **Audiobooks**: shelf, book player, chapters, bookmarks, speed, sleep timer.

@@ -8,7 +8,8 @@ mod output;
 mod player;
 mod source;
 
-pub use player::{Backend, Event, Player, State, Status};
+pub use output::{OutputDevice, output_devices};
+pub use player::{Backend, Event, OutputConfig, OutputInfo, Player, State, Status};
 pub use source::{Format, Source};
 
 /// File extensions the engine reads.

@@ -9,7 +9,9 @@ repository.workspace = true
 [dependencies]
 symphonia = { version = "0.6", features = ["all"] }
 wasapi = "0.28"
-rtrb = "0.4"
 crossbeam-channel = "0.5"
 anyhow = "1"
 log = "0.4"
+
+[dev-dependencies]
+ongaku-media = { path = "../ongaku-media" }

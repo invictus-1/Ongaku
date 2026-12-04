@@ -1,0 +1,21 @@
+[package]
+name = "ongaku-media"
+description = "Windows media overlay and media keys (System Media Transport Controls) for Ongaku"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow = "1"
+windows-core = "0.62"
+
+[dependencies.windows]
+version = "0.62.2"
+features = [
+    "Foundation",
+    "Media",
+    "Media_Playback",
+    "Storage_Streams",
+    "Win32_System_Com",
+]

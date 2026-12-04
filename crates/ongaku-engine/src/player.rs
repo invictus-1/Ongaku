@@ -35,6 +35,32 @@ pub struct Status {
     pub position: f64,
     pub duration: Option<f64>,
     pub format: Option<Format>,
+    /// What the output device is doing, once a track has opened it.
+    pub output: Option<OutputInfo>,
+}
+
+/// Where and how to play.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OutputConfig {
+    /// Device id from [`crate::output_devices`]. `None` follows the Windows default device.
+    pub device: Option<String>,
+    /// Exclusive mode: the device plays each track at its own rate and depth, bit-perfect at 100% volume.
+    /// Falls back to shared mode, with a note in [`OutputInfo`], when the device can't.
+    pub exclusive: bool,
+}
+
+/// The output as it is actually running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputInfo {
+    pub device: String,
+    pub exclusive: bool,
+    /// The device's sample rate and format. In shared mode Windows converts to its mix format.
+    pub rate: u32,
+    pub bits: u16,
+    pub float: bool,
+    pub channels: u16,
+    /// Why the output differs from what was asked for, if it does.
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -45,8 +71,10 @@ pub enum Event {
     QueueEnded,
     /// A track could not be played; playback moved on.
     TrackFailed { index: usize, error: String },
-    /// The output device failed or went away.
+    /// The output device can't be opened. Playback waits and retries until it can.
     OutputError(String),
+    /// The output (re)opened: a new track format, a device change, or a new [`OutputConfig`].
+    OutputChanged(OutputInfo),
 }
 
 /// Where audio goes.
@@ -79,6 +107,9 @@ pub(crate) struct Chunk {
 struct Shared {
     generation: AtomicU64,
     quit: AtomicBool,
+    /// Set when the output must reopen: a new config, or the default device changed.
+    reopen: AtomicBool,
+    config: Mutex<OutputConfig>,
     paused: AtomicBool,
     volume: AtomicU32,
     status: Mutex<Status>,
@@ -101,6 +132,8 @@ impl Player {
         let shared = Arc::new(Shared {
             generation: AtomicU64::new(0),
             quit: AtomicBool::new(false),
+            reopen: AtomicBool::new(false),
+            config: Mutex::new(OutputConfig::default()),
             paused: AtomicBool::new(false),
             volume: AtomicU32::new(1.0f32.to_bits()),
             status: Mutex::new(Status::default()),
@@ -141,7 +174,8 @@ impl Player {
         self.shared.paused.store(false, Ordering::SeqCst);
         {
             let mut st = self.shared.status.lock().unwrap();
-            *st = Status { state: State::Playing, track: Some(start), ..Default::default() };
+            let output = st.output.take();
+            *st = Status { state: State::Playing, track: Some(start), output, ..Default::default() };
         }
         let _ = self.cmd.send(Cmd::Queue { paths, start, generation });
     }
@@ -216,6 +250,26 @@ impl Player {
 
     pub fn volume(&self) -> f32 {
         f32::from_bits(self.shared.volume.load(Ordering::SeqCst))
+    }
+
+    /// Changes the output device or mode. Playback continues from what you were hearing.
+    pub fn set_output(&self, config: OutputConfig) {
+        {
+            let mut c = self.shared.config.lock().unwrap();
+            if *c == config {
+                return;
+            }
+            *c = config;
+        }
+        self.shared.reopen.store(true, Ordering::SeqCst);
+        let st = self.status();
+        if st.track.is_some() && st.state != State::Stopped {
+            self.seek(st.position);
+        }
+    }
+
+    pub fn output(&self) -> OutputConfig {
+        self.shared.config.lock().unwrap().clone()
     }
 
     pub fn status(&self) -> Status {
@@ -388,6 +442,17 @@ impl SharedView {
     pub fn paused(&self) -> bool {
         self.inner.paused.load(Ordering::SeqCst)
     }
+    pub fn config(&self) -> OutputConfig {
+        self.inner.config.lock().unwrap().clone()
+    }
+    /// Takes the reopen request, if there is one.
+    pub fn take_reopen(&self) -> bool {
+        self.inner.reopen.swap(false, Ordering::SeqCst)
+    }
+    /// A handle that device notifications can use to ask for a reopen.
+    pub fn reopen_flag(&self) -> ReopenFlag {
+        ReopenFlag(self.inner.clone())
+    }
     /// Perceptual gain for the slider value.
     pub fn gain(&self) -> f32 {
         let v = f32::from_bits(self.inner.volume.load(Ordering::Relaxed));
@@ -399,3 +464,16 @@ impl SharedView {
 }
 
 pub(crate) type OutChunk = Chunk;
+
+/// Lets a device-notification callback (on a Windows thread) ask the output to reopen.
+#[derive(Clone)]
+pub(crate) struct ReopenFlag(Arc<Shared>);
+impl ReopenFlag {
+    pub fn raise(&self) {
+        self.0.reopen.store(true, Ordering::SeqCst);
+    }
+    /// The device the user chose, if any.
+    pub fn chosen(&self) -> Option<String> {
+        self.0.config.lock().unwrap().device.clone()
+    }
+}
