@@ -1,0 +1,401 @@
+//! The player: a decoder thread that reads ahead across tracks, and an output thread that drives
+//! the device. They share audio as chunks tagged with a generation number; a seek or a jump bumps
+//! the generation, so the output drops stale audio at once instead of draining it.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use anyhow::Result;
+use crossbeam_channel::{Receiver, Sender, TryRecvError, bounded, unbounded};
+
+use crate::source::{Format, Source};
+
+/// Frames per chunk sent from the decoder to the output (about 46 ms at 44.1 kHz).
+const CHUNK_FRAMES: usize = 2048;
+/// Chunks buffered ahead of the output: about two seconds of read-ahead.
+const AHEAD_CHUNKS: usize = 48;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum State {
+    #[default]
+    Stopped,
+    Playing,
+    Paused,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Status {
+    pub state: State,
+    /// Index into the queue of the track being heard.
+    pub track: Option<usize>,
+    /// Seconds into that track, corrected for what is still in the device buffer.
+    pub position: f64,
+    pub duration: Option<f64>,
+    pub format: Option<Format>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// A new track became audible.
+    TrackChanged(usize),
+    /// The last track in the queue finished.
+    QueueEnded,
+    /// A track could not be played; playback moved on.
+    TrackFailed { index: usize, error: String },
+    /// The output device failed or went away.
+    OutputError(String),
+}
+
+/// Where audio goes.
+pub enum Backend {
+    /// The default Windows render device, shared mode, event driven.
+    Wasapi,
+    /// Every sample, as fast as it is decoded. For tests.
+    Capture(Sender<Vec<f32>>),
+}
+
+enum Cmd {
+    Queue { paths: Vec<PathBuf>, start: usize, generation: u64 },
+    Jump { index: usize, generation: u64 },
+    Seek { index: usize, seconds: f64, generation: u64 },
+    Quit,
+}
+
+pub(crate) struct Chunk {
+    pub(crate) generation: u64,
+    pub(crate) track: usize,
+    /// Frame index (within the track) of the first frame in `data`.
+    pub(crate) first_frame: u64,
+    pub(crate) format: Format,
+    pub(crate) duration: Option<f64>,
+    pub(crate) data: Vec<f32>,
+    /// The queue ends after this chunk.
+    pub(crate) last: bool,
+}
+
+struct Shared {
+    generation: AtomicU64,
+    quit: AtomicBool,
+    paused: AtomicBool,
+    volume: AtomicU32,
+    status: Mutex<Status>,
+}
+
+pub struct Player {
+    cmd: Sender<Cmd>,
+    shared: Arc<Shared>,
+    events: Receiver<Event>,
+    queue_len: Mutex<usize>,
+    threads: Vec<thread::JoinHandle<()>>,
+}
+
+impl Player {
+    pub fn new() -> Result<Self> {
+        Self::with_backend(Backend::Wasapi)
+    }
+
+    pub fn with_backend(backend: Backend) -> Result<Self> {
+        let shared = Arc::new(Shared {
+            generation: AtomicU64::new(0),
+            quit: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            volume: AtomicU32::new(1.0f32.to_bits()),
+            status: Mutex::new(Status::default()),
+        });
+        let (cmd_tx, cmd_rx) = unbounded();
+        let (chunk_tx, chunk_rx) = bounded::<Chunk>(AHEAD_CHUNKS);
+        let (recycle_tx, recycle_rx) = bounded::<Vec<f32>>(AHEAD_CHUNKS + 4);
+        let (ev_tx, ev_rx) = unbounded();
+
+        let dec = {
+            let ev = ev_tx.clone();
+            thread::Builder::new()
+                .name("ongaku-decode".into())
+                .spawn(move || decode_thread(cmd_rx, chunk_tx, recycle_rx, ev))?
+        };
+        let out = {
+            let shared = shared.clone();
+            thread::Builder::new().name("ongaku-output".into()).spawn(move || match backend {
+                Backend::Wasapi => {
+                    if let Err(e) = crate::output::run(chunk_rx, recycle_tx, shared_view(&shared), ev_tx.clone()) {
+                        let _ = ev_tx.send(Event::OutputError(format!("{e:#}")));
+                    }
+                }
+                Backend::Capture(sink) => capture_thread(chunk_rx, recycle_tx, shared, ev_tx, sink),
+            })?
+        };
+        Ok(Self { cmd: cmd_tx, shared, events: ev_rx, queue_len: Mutex::new(0), threads: vec![dec, out] })
+    }
+
+    fn bump(&self) -> u64 {
+        self.shared.generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Replaces the queue and starts playing `start`.
+    pub fn set_queue(&self, paths: Vec<PathBuf>, start: usize) {
+        *self.queue_len.lock().unwrap() = paths.len();
+        let generation = self.bump();
+        self.shared.paused.store(false, Ordering::SeqCst);
+        {
+            let mut st = self.shared.status.lock().unwrap();
+            *st = Status { state: State::Playing, track: Some(start), ..Default::default() };
+        }
+        let _ = self.cmd.send(Cmd::Queue { paths, start, generation });
+    }
+
+    pub fn play(&self) {
+        self.shared.paused.store(false, Ordering::SeqCst);
+        let mut st = self.shared.status.lock().unwrap();
+        if st.state == State::Paused {
+            st.state = State::Playing;
+        }
+    }
+
+    pub fn pause(&self) {
+        self.shared.paused.store(true, Ordering::SeqCst);
+        let mut st = self.shared.status.lock().unwrap();
+        if st.state == State::Playing {
+            st.state = State::Paused;
+        }
+    }
+
+    pub fn toggle(&self) {
+        if self.shared.paused.load(Ordering::SeqCst) { self.play() } else { self.pause() }
+    }
+
+    /// Seeks within the track being heard.
+    pub fn seek(&self, seconds: f64) {
+        let Some(index) = self.status().track else { return };
+        let generation = self.bump();
+        {
+            let mut st = self.shared.status.lock().unwrap();
+            st.position = seconds.max(0.0);
+        }
+        let _ = self.cmd.send(Cmd::Seek { index, seconds, generation });
+    }
+
+    pub fn jump(&self, index: usize) {
+        if index >= *self.queue_len.lock().unwrap() {
+            return;
+        }
+        let generation = self.bump();
+        {
+            let mut st = self.shared.status.lock().unwrap();
+            st.track = Some(index);
+            st.position = 0.0;
+            if st.state == State::Stopped {
+                st.state = State::Playing;
+            }
+        }
+        let _ = self.cmd.send(Cmd::Jump { index, generation });
+    }
+
+    pub fn next(&self) {
+        if let Some(t) = self.status().track {
+            self.jump(t + 1);
+        }
+    }
+
+    /// Restarts the track if more than 3 s in, otherwise goes to the previous one.
+    pub fn prev(&self) {
+        let st = self.status();
+        match st.track {
+            Some(t) if st.position > 3.0 || t == 0 => self.seek(0.0),
+            Some(t) => self.jump(t - 1),
+            None => {}
+        }
+    }
+
+    /// Volume on the slider's 0..1 scale. The engine maps it to a perceptual (cubic) gain.
+    pub fn set_volume(&self, v: f32) {
+        self.shared.volume.store(v.clamp(0.0, 1.0).to_bits(), Ordering::SeqCst);
+    }
+
+    pub fn volume(&self) -> f32 {
+        f32::from_bits(self.shared.volume.load(Ordering::SeqCst))
+    }
+
+    pub fn status(&self) -> Status {
+        self.shared.status.lock().unwrap().clone()
+    }
+
+    pub fn events(&self) -> &Receiver<Event> {
+        &self.events
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.shared.quit.store(true, Ordering::SeqCst);
+        let _ = self.cmd.send(Cmd::Quit);
+        self.shared.generation.fetch_add(1, Ordering::SeqCst);
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+    }
+}
+
+// ---------- decoder thread ----------
+
+fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f32>>, ev: Sender<Event>) {
+    let mut queue: Vec<PathBuf> = Vec::new();
+    let mut generation = 0u64;
+    let mut current: Option<(usize, Source)> = None;
+
+    // Opens `index`, skipping tracks that fail. Returns None at the end of the queue.
+    let open = |queue: &[PathBuf], mut index: usize, ev: &Sender<Event>| -> Option<(usize, Source)> {
+        while index < queue.len() {
+            match Source::open(&queue[index]) {
+                Ok(s) => return Some((index, s)),
+                Err(e) => {
+                    let _ = ev.send(Event::TrackFailed { index, error: format!("{e:#}") });
+                    index += 1;
+                }
+            }
+        }
+        None
+    };
+
+    loop {
+        // Block for a command when there is nothing to decode; otherwise just poll.
+        let next = if current.is_none() {
+            match cmd.recv() {
+                Ok(c) => Some(c),
+                Err(_) => return,
+            }
+        } else {
+            match cmd.try_recv() {
+                Ok(c) => Some(c),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => return,
+            }
+        };
+        if let Some(c) = next {
+            match c {
+                Cmd::Quit => return,
+                Cmd::Queue { paths, start, generation: g } => {
+                    queue = paths;
+                    generation = g;
+                    current = open(&queue, start, &ev);
+                }
+                Cmd::Jump { index, generation: g } => {
+                    generation = g;
+                    current = open(&queue, index, &ev);
+                }
+                Cmd::Seek { index, seconds, generation: g } => {
+                    generation = g;
+                    if current.as_ref().map(|c| c.0) != Some(index) {
+                        current = open(&queue, index, &ev);
+                    }
+                    if let Some((_, src)) = current.as_mut() {
+                        if let Err(e) = src.seek(seconds) {
+                            log::warn!("seek failed: {e:#}");
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        let Some((index, src)) = current.as_mut() else { continue };
+        let mut data = recycle.try_recv().unwrap_or_else(|_| Vec::with_capacity(CHUNK_FRAMES * 8));
+        data.clear();
+        let first_frame = src.position;
+        let (format, duration) = (src.format, src.duration());
+        let more = match src.read(&mut data, CHUNK_FRAMES) {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = ev.send(Event::TrackFailed { index: *index, error: format!("{e:#}") });
+                false
+            }
+        };
+        let track = *index;
+        let mut last = false;
+        if !more {
+            // Gapless: open the next track now so its first samples follow this chunk directly.
+            current = open(&queue, track + 1, &ev);
+            last = current.is_none();
+        }
+        if data.is_empty() && !last {
+            continue;
+        }
+        let mut chunk = Chunk { generation, track, first_frame, format, duration, data, last };
+        // Send, but keep answering commands while the output is full.
+        loop {
+            match out.send_timeout(chunk, Duration::from_millis(15)) {
+                Ok(()) => break,
+                Err(crossbeam_channel::SendTimeoutError::Timeout(c)) => {
+                    if !cmd.is_empty() {
+                        break; // a command supersedes this chunk
+                    }
+                    chunk = c;
+                }
+                Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) => return,
+            }
+        }
+    }
+}
+
+// ---------- capture backend (tests) ----------
+
+fn capture_thread(chunks: Receiver<Chunk>, recycle: Sender<Vec<f32>>, shared: Arc<Shared>, ev: Sender<Event>, sink: Sender<Vec<f32>>) {
+    let mut heard: Option<usize> = None;
+    while let Ok(c) = chunks.recv() {
+        if c.generation != shared.generation.load(Ordering::SeqCst) {
+            let _ = recycle.try_send(c.data);
+            continue;
+        }
+        if heard != Some(c.track) {
+            heard = Some(c.track);
+            let _ = ev.send(Event::TrackChanged(c.track));
+        }
+        {
+            let mut st = shared.status.lock().unwrap();
+            st.track = Some(c.track);
+            st.format = Some(c.format);
+            st.duration = c.duration;
+            st.position = (c.first_frame as f64 + (c.data.len() / c.format.channels as usize) as f64) / c.format.rate as f64;
+        }
+        let _ = sink.send(c.data.clone());
+        let _ = recycle.try_send(c.data);
+        if c.last {
+            shared.status.lock().unwrap().state = State::Stopped;
+            let _ = ev.send(Event::QueueEnded);
+        }
+    }
+}
+
+// ---------- what the output thread sees ----------
+
+pub(crate) struct SharedView {
+    inner: Arc<Shared>,
+}
+
+fn shared_view(s: &Arc<Shared>) -> SharedView {
+    SharedView { inner: s.clone() }
+}
+
+impl SharedView {
+    pub fn generation(&self) -> u64 {
+        self.inner.generation.load(Ordering::SeqCst)
+    }
+    pub fn quit(&self) -> bool {
+        self.inner.quit.load(Ordering::SeqCst)
+    }
+    pub fn paused(&self) -> bool {
+        self.inner.paused.load(Ordering::SeqCst)
+    }
+    /// Perceptual gain for the slider value.
+    pub fn gain(&self) -> f32 {
+        let v = f32::from_bits(self.inner.volume.load(Ordering::Relaxed));
+        v * v * v
+    }
+    pub fn update(&self, f: impl FnOnce(&mut Status)) {
+        f(&mut self.inner.status.lock().unwrap());
+    }
+}
+
+pub(crate) type OutChunk = Chunk;

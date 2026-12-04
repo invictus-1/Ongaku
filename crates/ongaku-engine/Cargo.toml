@@ -1,0 +1,15 @@
+[package]
+name = "ongaku-engine"
+description = "Ongaku's audio engine: decoding, gapless queue and WASAPI output"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+symphonia = { version = "0.6", features = ["all"] }
+wasapi = "0.28"
+rtrb = "0.4"
+crossbeam-channel = "0.5"
+anyhow = "1"
+log = "0.4"

@@ -35,6 +35,7 @@ ongaku.exe
 ## Milestones
 
 1. **Engine**: open a file, play gaplessly through a folder, WASAPI shared and exclusive, seek, volume, and SMTC/media keys.
+   *Started*: `crates/ongaku-engine` decodes with symphonia, reads ahead across tracks for gapless play (tested sample for sample), skips broken files without a gap, seeks sample-accurately, and plays through WASAPI shared mode with a smoothed perceptual volume. To try it, run `cargo run --release -p ongaku-engine --example ongaku-play -- <folder>`. Still to do: exclusive mode, device changes, and SMTC/media keys.
 2. **Shell**: the window, theme table from tokens, Modern layout, player bar, track list, the visualizer and waveform seek.
 3. **Library**: folder scan, tags, art cache, search, albums, artists, playlists, and the Deck layout.
 4. **Audiobooks**: shelf, book player, chapters, bookmarks, speed, sleep timer.
