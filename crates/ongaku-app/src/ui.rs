@@ -1,0 +1,292 @@
+//! Drawing helpers shared by the views: glass, text, buttons, badges, sliders.
+//! Widgets are painted by hand (not egui's stock widgets) so each theme's shapes come through.
+
+use std::sync::Arc;
+
+use egui::text::{LayoutJob, TextFormat, TextWrapping};
+use egui::{Color32, CornerRadius, FontFamily, FontId, Galley, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+
+use crate::icons::Icons;
+use crate::theme::{Theme, alpha, semibold};
+
+/// Where glass samples the blurred scene from.
+#[derive(Clone, Copy)]
+pub struct GlassSource {
+    pub tex: Option<(egui::TextureId, Vec2)>,
+    pub window: Rect,
+}
+
+/// The outline of a panel: rounded, square, or with Netrunner's cut corners.
+pub fn outline(r: Rect, radius: f32, chamfer: f32) -> Vec<Pos2> {
+    if chamfer > 0.0 {
+        let c = chamfer.min(r.width() / 2.0).min(r.height() / 2.0);
+        return vec![pos2(r.left() + c, r.top()), r.right_top(), pos2(r.right(), r.bottom() - c), pos2(r.right() - c, r.bottom()), r.left_bottom(), pos2(r.left(), r.top() + c)];
+    }
+    let rad = radius.min(r.width() / 2.0).min(r.height() / 2.0);
+    if rad < 0.5 {
+        return vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+    }
+    let mut pts = Vec::new();
+    let steps = 6;
+    let corners = [
+        (pos2(r.right() - rad, r.top() + rad), -90.0f32),
+        (pos2(r.right() - rad, r.bottom() - rad), 0.0),
+        (pos2(r.left() + rad, r.bottom() - rad), 90.0),
+        (pos2(r.left() + rad, r.top() + rad), 180.0),
+    ];
+    for (c, start) in corners {
+        for i in 0..=steps {
+            let a = (start + 90.0 * i as f32 / steps as f32).to_radians();
+            pts.push(c + vec2(a.cos(), a.sin()) * rad);
+        }
+    }
+    pts
+}
+
+fn fan(pts: &[Pos2], color: Color32, uv: Option<(egui::TextureId, Rect, Vec2)>) -> Mesh {
+    let mut m = match uv {
+        Some((tex, _, _)) => Mesh::with_texture(tex),
+        None => Mesh::default(),
+    };
+    let center = pts.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2()) / pts.len() as f32;
+    let to_uv = |p: Pos2| match uv {
+        Some((_, win, size)) => pos2((p.x - win.left()) / size.x, (p.y - win.top()) / size.y),
+        None => egui::epaint::WHITE_UV,
+    };
+    m.vertices.push(egui::epaint::Vertex { pos: center.to_pos2(), uv: to_uv(center.to_pos2()), color });
+    for p in pts {
+        m.vertices.push(egui::epaint::Vertex { pos: *p, uv: to_uv(*p), color });
+    }
+    let n = pts.len() as u32;
+    for i in 0..n {
+        m.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    m
+}
+
+/// A glass panel: the blurred scene behind it, the surface over that, a hairline edge.
+pub fn glass(painter: &Painter, src: GlassSource, r: Rect, t: &Theme, radius: f32, edge: bool) {
+    let pts = outline(r, radius, t.c.chamfer);
+    if let Some((tex, size)) = src.tex {
+        painter.add(Shape::mesh(fan(&pts, Color32::WHITE, Some((tex, src.window, size)))));
+    }
+    painter.add(Shape::mesh(fan(&pts, t.glass_fill(), None)));
+    if edge {
+        let mut closed = pts.clone();
+        closed.push(pts[0]);
+        painter.add(Shape::line(closed, Stroke::new(1.0, t.p.line)));
+    }
+}
+
+/// A filled shape in the theme's outline.
+pub fn fill(painter: &Painter, r: Rect, t: &Theme, radius: f32, color: Color32) {
+    if t.c.chamfer > 0.0 {
+        painter.add(Shape::mesh(fan(&outline(r, radius, t.c.chamfer.min(r.height() * 0.3)), color, None)));
+    } else {
+        painter.rect_filled(r, radius, color);
+    }
+}
+
+// ---------- text ----------
+
+pub fn font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Proportional)
+}
+pub fn font_sb(size: f32) -> FontId {
+    FontId::new(size, semibold())
+}
+pub fn mono(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Monospace)
+}
+
+/// One line, cut with an ellipsis at `max_w`.
+pub fn line(painter: &Painter, text: &str, font: FontId, color: Color32, max_w: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::single_section(text.to_owned(), TextFormat::simple(font, color));
+    job.wrap = TextWrapping::truncate_at_width(max_w.max(1.0));
+    painter.layout_job(job)
+}
+
+pub fn spaced(painter: &Painter, text: &str, font: FontId, color: Color32, spacing: f32, max_w: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::single_section(text.to_owned(), TextFormat { font_id: font, color, extra_letter_spacing: spacing, ..Default::default() });
+    job.wrap = TextWrapping::truncate_at_width(max_w.max(1.0));
+    painter.layout_job(job)
+}
+
+/// Draws a galley with its left edge at x and vertically centred on y.
+pub fn put(painter: &Painter, g: Arc<Galley>, x: f32, cy: f32) -> Rect {
+    let r = Rect::from_min_size(pos2(x, cy - g.size().y / 2.0), g.size());
+    painter.galley(r.min, g, Color32::PLACEHOLDER);
+    r
+}
+
+pub fn put_right(painter: &Painter, g: Arc<Galley>, right: f32, cy: f32) -> Rect {
+    let r = Rect::from_min_size(pos2(right - g.size().x, cy - g.size().y / 2.0), g.size());
+    painter.galley(r.min, g, Color32::PLACEHOLDER);
+    r
+}
+
+/// The overline style: 11 px capitals, spaced.
+pub fn overline(painter: &Painter, t: &Theme, text: &str, x: f32, cy: f32) -> Rect {
+    let g = spaced(painter, &text.to_uppercase(), font_sb(11.0), t.p.ink_faint, 11.0 * 0.08, 400.0);
+    put(painter, g, x, cy)
+}
+
+/// Display type in the theme's face, with its tracking, case and glow.
+pub fn display(painter: &Painter, t: &Theme, text: &str, size: f32, x: f32, top: f32, max_w: f32, color: Color32) -> Rect {
+    let font = FontId::new(size, t.display_family());
+    let s = t.display_text(text);
+    let g = spaced(painter, &s, font.clone(), color, t.c.track * size, max_w);
+    let r = Rect::from_min_size(pos2(x, top), g.size());
+    if let Some(glow) = t.c.glow {
+        let halo = spaced(painter, &s, font, glow, t.c.track * size, max_w);
+        for (dx, dy, a) in [(0.0, 0.0, 0.5), (-1.5, 0.0, 0.35), (1.5, 0.0, 0.35), (0.0, -1.5, 0.35), (0.0, 1.5, 0.35), (-3.0, 0.0, 0.15), (3.0, 0.0, 0.15)] {
+            painter.galley_with_override_text_color(r.min + vec2(dx, dy), halo.clone(), alpha(glow, a));
+        }
+    }
+    painter.galley(r.min, g, Color32::PLACEHOLDER);
+    r
+}
+
+// ---------- controls ----------
+
+pub fn hover_cursor(ui: &Ui, r: &Response) {
+    if r.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+}
+
+/// `.og-iconbtn`: a square button with an icon; `on` shows the pressed dot.
+#[allow(clippy::too_many_arguments)]
+pub fn icon_button(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, rect: Rect, icon: &'static str, icon_size: f32, on: bool) -> Response {
+    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    hover_cursor(ui, &resp);
+    let p = ui.painter();
+    let mut color = if on { t.p.accent_ink } else { t.p.ink_muted };
+    if resp.hovered() {
+        fill(p, rect, t, t.c.corner_sm, t.p.surface_raised);
+        if !on {
+            color = t.p.ink;
+        }
+    }
+    icons.paint(ui.ctx(), p, icon, rect, icon_size, color);
+    if on {
+        p.circle_filled(pos2(rect.center().x, rect.bottom() - 5.0), 2.0, color);
+    }
+    resp
+}
+
+/// `.og-iconbtn-play`: the round accent button, with the theme's glow.
+pub fn play_button(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, rect: Rect, playing: bool) -> Response {
+    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    hover_cursor(ui, &resp);
+    let p = ui.painter();
+    let c = rect.center();
+    let r = rect.width() / 2.0;
+    if let Some(g) = t.c.glow {
+        for (k, a) in [(1.45, 0.12), (1.25, 0.2), (1.1, 0.3)] {
+            p.circle_filled(c, r * k, alpha(g, a));
+        }
+    }
+    let fillc = if resp.hovered() { crate::theme::lerp_color(t.p.accent, Color32::WHITE, 0.08) } else { t.p.accent };
+    if t.c.chamfer > 0.0 {
+        fill(p, rect, t, 0.0, fillc);
+    } else {
+        p.circle_filled(c, r, fillc);
+    }
+    let size = (rect.width() * 0.45).round();
+    let offset = if playing { 0.0 } else { size * 0.06 };
+    icons.paint(ui.ctx(), p, if playing { "pause" } else { "play" }, rect.translate(vec2(offset, 0.0)), size, t.p.on_accent);
+    resp
+}
+
+/// `.og-btn`: text button with an optional icon. Returns its response; `primary` fills it.
+pub fn button(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, pos: Pos2, label: &str, icon: Option<&'static str>, primary: bool) -> (Response, Rect) {
+    let g = line(ui.painter(), label, font_sb(14.0), if primary { t.p.on_accent } else { t.p.ink }, 400.0);
+    let w = 16.0 * 2.0 + g.size().x + if icon.is_some() { 18.0 + 8.0 } else { 0.0 };
+    let rect = Rect::from_min_size(pos, vec2(w, 36.0));
+    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    hover_cursor(ui, &resp);
+    let p = ui.painter();
+    if primary {
+        let c = if resp.hovered() { crate::theme::lerp_color(t.p.accent, Color32::WHITE, 0.08) } else { t.p.accent };
+        if let Some(gl) = t.c.glow {
+            fill(p, rect.expand(3.0), t, t.c.corner_sm + 3.0, alpha(gl, 0.25));
+        }
+        fill(p, rect, t, t.c.corner_sm, c);
+    } else {
+        if resp.hovered() {
+            fill(p, rect, t, t.c.corner_sm, t.p.surface_raised);
+        }
+        let pts = outline(rect.shrink(0.5), t.c.corner_sm, if t.c.chamfer > 0.0 { 8.0 } else { 0.0 });
+        let mut closed = pts.clone();
+        closed.push(pts[0]);
+        p.add(Shape::line(closed, Stroke::new(1.0, t.p.line_strong)));
+    }
+    let mut x = rect.left() + 16.0;
+    if let Some(i) = icon {
+        icons.paint(ui.ctx(), p, i, Rect::from_center_size(pos2(x + 9.0, rect.center().y), vec2(18.0, 18.0)), 18.0, if primary { t.p.on_accent } else { t.p.ink });
+        x += 26.0;
+    }
+    put(p, g, x, rect.center().y);
+    (resp, rect)
+}
+
+/// `.og-badge`: codec and detail, filled for lossless.
+pub fn badge(painter: &Painter, t: &Theme, codec: &str, detail: Option<&str>, x: f32, cy: f32, lossless: bool) -> Rect {
+    let color = if lossless { t.p.accent_ink } else { t.p.ink_muted };
+    let mut job = LayoutJob::default();
+    let fmt = TextFormat { font_id: FontId::new(10.5, FontFamily::Monospace), color, extra_letter_spacing: 0.2, ..Default::default() };
+    job.append(codec, 0.0, fmt.clone());
+    if let Some(d) = detail {
+        job.append(d, 4.0, TextFormat { color: alpha(color, 0.8), ..fmt });
+    }
+    let g = painter.layout_job(job);
+    let r = Rect::from_min_size(pos2(x, cy - 10.0), vec2(g.size().x + 12.0, 20.0));
+    let radius = crate::theme::RADIUS_XS.min(t.c.corner_sm.max(2.0));
+    if lossless {
+        painter.rect_filled(r, radius, t.p.accent_soft);
+    } else {
+        painter.rect_stroke(r.shrink(0.5), radius, Stroke::new(1.0, t.p.line_strong), StrokeKind::Middle);
+    }
+    put(painter, g, r.left() + 6.0, cy);
+    r
+}
+
+/// `.og-slider`: a thin track that fills as it goes. Returns the new value while dragged or clicked.
+pub fn slider(ui: &mut Ui, t: &Theme, id: &str, rect: Rect, value: f32, accent_always: bool) -> (Response, Option<f32>) {
+    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click_and_drag());
+    hover_cursor(ui, &resp);
+    let p = ui.painter();
+    let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0));
+    p.rect_filled(track, 2.0, t.p.surface_sunken);
+    p.rect_stroke(track, 2.0, Stroke::new(1.0, t.p.line), StrokeKind::Inside);
+    let active = resp.hovered() || resp.dragged();
+    let v = value.clamp(0.0, 1.0);
+    let filled = Rect::from_min_max(track.min, pos2(track.left() + track.width() * v, track.bottom()));
+    p.rect_filled(filled, 2.0, if active || accent_always { t.p.accent } else { t.p.ink_muted });
+    if active {
+        p.circle_filled(pos2(filled.right(), track.center().y), 6.0, t.p.ink);
+    }
+    let new = if resp.dragged() || resp.clicked() {
+        resp.interact_pointer_pos().map(|pp| ((pp.x - track.left()) / track.width()).clamp(0.0, 1.0))
+    } else {
+        None
+    };
+    (resp, new)
+}
+
+/// The three bouncing bars beside the playing row (`.og-live`).
+pub fn live(painter: &Painter, t: &Theme, center: Pos2, time: f64, playing: bool) {
+    for i in 0..3 {
+        let phase = time * 5.0 + i as f64 * 1.7;
+        let h = if playing { 4.0 + 8.0 * (0.5 + 0.5 * (phase.sin() as f32)) } else { 4.0 };
+        let x = center.x - 5.0 + i as f32 * 4.0;
+        painter.rect_filled(Rect::from_min_max(pos2(x, center.y + 6.0 - h), pos2(x + 2.5, center.y + 6.0)), 1.0, t.p.accent_ink);
+    }
+}
+
+/// Paints a texture into a rect with the theme's corner (cover art).
+pub fn image(painter: &Painter, tex: egui::TextureId, r: Rect, radius: f32) {
+    painter.add(egui::epaint::RectShape::filled(r, CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8), Color32::WHITE).with_texture(tex, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
+}
+

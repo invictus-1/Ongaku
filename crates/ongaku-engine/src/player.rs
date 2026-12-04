@@ -113,6 +113,49 @@ struct Shared {
     paused: AtomicBool,
     volume: AtomicU32,
     status: Mutex<Status>,
+    tap: Mutex<Tap>,
+}
+
+/// Frames of mono audio kept for analysis: enough for a 4096-point FFT plus slack.
+const TAP_FRAMES: usize = 1 << 14;
+
+/// The last few hundred milliseconds sent to the device, mixed to mono before the volume, and
+/// where in it the listener is. The visualizer reads what is audible, not what was just written.
+pub(crate) struct Tap {
+    ring: Vec<f32>,
+    /// Frames pushed since the player started (the ring holds the last `TAP_FRAMES` of them).
+    end: u64,
+    /// The frame being heard now, on the same count.
+    audible: u64,
+    rate: u32,
+}
+
+impl Tap {
+    fn new() -> Self {
+        Self { ring: vec![0.0; TAP_FRAMES], end: 0, audible: 0, rate: 44_100 }
+    }
+
+    /// Appends interleaved frames, mixed to mono.
+    pub(crate) fn push(&mut self, frames: &[f32], channels: usize, rate: u32) {
+        self.rate = rate;
+        let k = 1.0 / channels as f32;
+        for f in frames.chunks_exact(channels) {
+            self.ring[(self.end as usize) % TAP_FRAMES] = f.iter().sum::<f32>() * k;
+            self.end += 1;
+        }
+    }
+
+    pub(crate) fn push_silence(&mut self, frames: usize) {
+        for _ in 0..frames {
+            self.ring[(self.end as usize) % TAP_FRAMES] = 0.0;
+            self.end += 1;
+        }
+    }
+
+    /// `behind` frames are written but not heard yet.
+    pub(crate) fn set_behind(&mut self, behind: u64) {
+        self.audible = self.end.saturating_sub(behind);
+    }
 }
 
 pub struct Player {
@@ -137,6 +180,7 @@ impl Player {
             paused: AtomicBool::new(false),
             volume: AtomicU32::new(1.0f32.to_bits()),
             status: Mutex::new(Status::default()),
+            tap: Mutex::new(Tap::new()),
         });
         let (cmd_tx, cmd_rx) = unbounded();
         let (chunk_tx, chunk_rx) = bounded::<Chunk>(AHEAD_CHUNKS);
@@ -279,6 +323,24 @@ impl Player {
     pub fn events(&self) -> &Receiver<Event> {
         &self.events
     }
+
+    /// Copies the last `frames` frames of audible audio (mono, before the volume) into `out`
+    /// and returns their sample rate. Silence when nothing plays. Cheap: call it every frame.
+    pub fn recent_audio(&self, out: &mut Vec<f32>, frames: usize) -> u32 {
+        let frames = frames.min(TAP_FRAMES / 2);
+        out.clear();
+        let t = self.shared.tap.lock().unwrap();
+        let start = t.audible.saturating_sub(frames as u64);
+        let oldest = t.end.saturating_sub(TAP_FRAMES as u64);
+        for i in start..t.audible {
+            out.push(if i < oldest { 0.0 } else { t.ring[(i as usize) % TAP_FRAMES] });
+        }
+        out.resize(frames, 0.0);
+        if start == 0 && t.audible < frames as u64 {
+            out.rotate_right(frames - t.audible as usize);
+        }
+        t.rate
+    }
 }
 
 impl Drop for Player {
@@ -413,6 +475,11 @@ fn capture_thread(chunks: Receiver<Chunk>, recycle: Sender<Vec<f32>>, shared: Ar
             st.duration = c.duration;
             st.position = (c.first_frame as f64 + (c.data.len() / c.format.channels as usize) as f64) / c.format.rate as f64;
         }
+        {
+            let mut t = shared.tap.lock().unwrap();
+            t.push(&c.data, c.format.channels as usize, c.format.rate);
+            t.set_behind(0);
+        }
         let _ = sink.send(c.data.clone());
         let _ = recycle.try_send(c.data);
         if c.last {
@@ -460,6 +527,9 @@ impl SharedView {
     }
     pub fn update(&self, f: impl FnOnce(&mut Status)) {
         f(&mut self.inner.status.lock().unwrap());
+    }
+    pub fn tap(&self) -> std::sync::MutexGuard<'_, Tap> {
+        self.inner.tap.lock().unwrap()
     }
 }
 

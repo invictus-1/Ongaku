@@ -1,0 +1,27 @@
+[package]
+name = "ongaku-app"
+description = "Ongaku: a music and audiobook player for Windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "ongaku"
+path = "src/main.rs"
+
+[dependencies]
+ongaku-engine = { path = "../ongaku-engine" }
+ongaku-media = { path = "../ongaku-media" }
+eframe = { version = "0.37.0", default-features = false, features = ["glow"] }
+egui = "0.37.0"
+resvg = { version = "0.48", default-features = false, features = ["text"] }
+lofty = "0.22.4"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+rfd = "0.18"
+anyhow = "1"
+log = "0.4"
+crossbeam-channel = "0.5"
+
+[build-dependencies]
+serde_json = "1"

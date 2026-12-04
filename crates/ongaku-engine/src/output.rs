@@ -312,6 +312,7 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
     let mut draining_last = false;
     let mut gain = sh.gain();
     let mut bytes: Vec<u8> = Vec::new();
+    let mut tapped: Vec<f32> = Vec::new(); // this pass's audio, for the analysis tap
     let mut open_error: Option<String> = None;
     let mut last_info: Option<OutputInfo> = None;
 
@@ -484,6 +485,7 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
         let target = sh.gain();
         let mut frames_out = 0usize;
         bytes.clear();
+        tapped.clear();
         while frames_out < free {
             let Some(c) = cur.as_mut() else {
                 match chunks.try_recv() {
@@ -510,6 +512,7 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
             }
             let take = ((c.data.len() - offset) / ch).min(free - frames_out);
             let frames = &c.data[offset..offset + take * ch];
+            tapped.extend_from_slice(frames);
             if gain == 1.0 && target == 1.0 {
                 // Untouched samples: bit-perfect.
                 for &s in frames {
@@ -545,6 +548,9 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
         if frames_out > 0 {
             device_try!(d.render.write_to_device(&bytes, None));
             written += frames_out as u64;
+            let mut t = sh.tap();
+            t.push(&tapped, ch, d.src.rate);
+            t.push_silence(frames_out - tapped.len() / ch);
         }
         if !d.running && written > 0 {
             device_try!(d.client.start_stream());
@@ -553,6 +559,7 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
 
         // What is audible now, mapped back to a track and a position in it.
         let audible = device_try!(d.audible(written));
+        sh.tap().set_behind(written - audible.min(written));
         while segments.len() > 1 && segments[1].start <= audible {
             segments.pop_front();
         }
