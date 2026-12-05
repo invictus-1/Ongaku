@@ -12,6 +12,7 @@ mod chapters;
 mod icons;
 mod keys;
 mod library;
+mod motion;
 mod scene;
 mod settings;
 mod store;

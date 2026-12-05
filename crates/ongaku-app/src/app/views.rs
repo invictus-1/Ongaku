@@ -10,6 +10,7 @@ use ongaku_engine::{OutputConfig, State};
 use super::lists::{Columns, Row, Source};
 use super::{App, Repeat, View};
 use crate::library::{clock, count, minutes};
+use crate::motion;
 use crate::theme::{self, ART_MD, PLAYERBAR_H, SIDEBAR_W, SPACE_3, SPACE_5, Theme, alpha};
 use crate::ui::{self as w, GlassSource};
 
@@ -35,6 +36,9 @@ impl App {
     fn sidebar(&mut self, ui: &mut Ui, r: Rect) {
         let t = self.t;
         let p = ui.painter().clone();
+        // The selection goes under the items, but is only known once they are laid out.
+        let mark_slot = p.add(egui::Shape::Noop);
+        self.nav_mark = None;
         let x = r.left() + 12.0;
         let wdt = r.width() - 24.0;
         let mut y = r.top() + 16.0;
@@ -122,6 +126,28 @@ impl App {
         if self.nav_item(ui, r, by, "Themes", "palette", None, self.view == View::Themes, false) {
             self.go(View::Themes);
         }
+
+        // One selection that glides to the new item instead of jumping.
+        let ctx = ui.ctx().clone();
+        let id = ui.make_persistent_id("nav-mark");
+        let seen = motion::hover(&ctx, id.with("seen"), self.nav_mark.is_some());
+        if let Some((mr, _)) = self.nav_mark {
+            ctx.data_mut(|d| d.insert_temp(id.with("last"), mr));
+        }
+        let last: Option<Rect> = ctx.data(|d| d.get_temp(id.with("last")));
+        if let Some(mr) = self.nav_mark.map(|m| m.0).or(last)
+            && seen > 0.0
+        {
+            let book = self.nav_mark.is_some_and(|m| m.1);
+            let y = motion::glide(&ctx, id.with("y"), mr.top(), 0.28);
+            let mr = Rect::from_min_size(pos2(mr.left(), y), mr.size());
+            let (soft, tone) = if book { (t.p.book_soft, t.p.book) } else { (t.p.accent_soft, t.p.accent) };
+            let mut shapes = vec![w::fill_shape(mr, &t, t.c.corner_sm, alpha(soft, seen))];
+            if t.c.chamfer > 0.0 || t.c.glow.is_some() {
+                shapes.push(egui::Shape::rect_filled(Rect::from_min_size(mr.min, vec2(2.0, mr.height())), 0.0, alpha(tone, seen)));
+            }
+            p.set(mark_slot, egui::Shape::Vec(shapes));
+        }
     }
 
     /// `.og-search`: returns true when the text changed.
@@ -158,23 +184,25 @@ impl App {
     fn nav_item(&mut self, ui: &mut Ui, side: Rect, y: f32, label: &str, icon: &'static str, count: Option<usize>, current: bool, book: bool) -> bool {
         let t = self.t;
         let r = Rect::from_min_size(pos2(side.left() + 12.0, y), vec2(side.width() - 24.0, 34.0));
-        let resp = ui.interact(r, ui.scope_id().with(("nav", label)), Sense::click());
+        let id = ui.scope_id().with(("nav", label));
+        let resp = ui.interact(r, id, Sense::click());
         w::hover_cursor(ui, &resp);
+        let h = motion::hover(ui.ctx(), id.with("h"), resp.hovered() && !current);
+        let s = motion::press_scale(motion::press(ui.ctx(), id.with("p"), resp.is_pointer_button_down_on()) * 0.5);
         let p = ui.painter();
-        let (soft, tone, ink) = if book { (t.p.book_soft, t.p.book, t.p.book_ink) } else { (t.p.accent_soft, t.p.accent, t.p.accent_ink) };
+        let ink = if book { t.p.book_ink } else { t.p.accent_ink };
         if current {
-            w::fill(p, r, &t, t.c.corner_sm, soft);
-            if t.c.chamfer > 0.0 || t.c.glow.is_some() {
-                p.rect_filled(Rect::from_min_size(r.min, vec2(2.0, r.height())), 0.0, tone);
-            }
-        } else if resp.hovered() {
-            w::fill(p, r, &t, t.c.corner_sm, alpha(t.p.ink, 0.05));
+            self.nav_mark = Some((r, book));
+        } else if h > 0.0 {
+            w::fill(p, r, &t, t.c.corner_sm, alpha(t.p.ink, 0.05 * h));
         }
-        let ic = if current { ink } else if resp.hovered() { t.p.ink } else { t.p.ink_muted };
-        self.icons.paint(ui.ctx(), p, icon, Rect::from_center_size(pos2(r.left() + 8.0 + 9.0, r.center().y), vec2(18.0, 18.0)), 18.0, ic);
+        // The label leans in a touch on hover (not on the themes that cut or flicker).
+        let nudge = if matches!(motion::feel(), motion::Feel::Smooth | motion::Feel::Slow | motion::Feel::Ink | motion::Feel::Bouncy) { 2.0 * h } else { 0.0 };
+        let ic = if current { ink } else { theme::lerp_color(t.p.ink_muted, t.p.ink, h) };
+        self.icons.paint_scaled(ui.ctx(), p, icon, Rect::from_center_size(pos2(r.left() + 8.0 + 9.0, r.center().y), vec2(18.0, 18.0)), 18.0, s, ic);
         let font = if current { w::font_sb(14.0) } else { w::font(14.0) };
-        let g = w::line(p, label, font, if current || resp.hovered() { t.p.ink } else { t.p.ink_muted }, r.width() - 80.0);
-        w::put(p, g, r.left() + 8.0 + 18.0 + 12.0, r.center().y);
+        let g = w::line(p, label, font, if current { t.p.ink } else { theme::lerp_color(t.p.ink_muted, t.p.ink, h) }, r.width() - 80.0);
+        w::put(p, g, r.left() + 8.0 + 18.0 + 12.0 + nudge, r.center().y);
         if let Some(n) = count {
             let g = w::line(p, &crate::library::grouped(n), w::mono(12.0), t.p.ink_faint, 60.0);
             w::put_right(p, g, r.right() - 8.0, r.center().y);
@@ -199,7 +227,26 @@ impl App {
         rows
     }
 
+    /// The view, arriving the theme's way when it changes.
     fn main_view(&mut self, ui: &mut Ui, r: Rect, src: GlassSource) {
+        let e = motion::entrance(ui.ctx(), &format!("{:?}", self.view));
+        let (opacity, clip) = (ui.opacity(), ui.clip_rect());
+        ui.multiply_opacity(e.opacity);
+        if e.reveal < 1.0 {
+            ui.set_clip_rect(clip.intersect(Rect::from_min_max(r.min, pos2(r.right(), r.top() + r.height() * e.reveal))));
+        }
+        self.main_view_at(ui, r.translate(e.offset), src);
+        ui.set_opacity(opacity);
+        ui.set_clip_rect(clip);
+        if e.reveal < 1.0 && e.reveal > 0.0 {
+            // The scan line.
+            let y = r.top() + r.height() * e.reveal;
+            let glow = self.t.c.glow.unwrap_or(self.t.p.accent);
+            ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(), y - 1.5), pos2(r.right(), y + 0.5)), 0.0, alpha(glow, 0.8));
+        }
+    }
+
+    fn main_view_at(&mut self, ui: &mut Ui, r: Rect, src: GlassSource) {
         let inner = r.shrink(SPACE_5);
         let book_view = matches!(self.view, View::Shelf | View::Book(_) | View::Bookmarks);
         if self.lib.tracks.is_empty() && !matches!(self.view, View::Themes | View::Settings | View::Stats) && !(book_view && self.loaded) {
@@ -555,7 +602,12 @@ impl App {
                         }
                         let a = albums[k];
                         let x = rr.left() + col as f32 * (tile + gap);
-                        if let Some(act) = self.album_tile(ui, a, pos2(x, rr.top()), tile, &format!("{id}-{a}")) {
+                        let arrive = motion::stagger(ui.ctx(), k);
+                        let opacity = ui.opacity();
+                        ui.multiply_opacity(arrive);
+                        let act = self.album_tile(ui, a, pos2(x, rr.top() + 10.0 * (1.0 - arrive)), tile, &format!("{id}-{a}"));
+                        ui.set_opacity(opacity);
+                        if let Some(act) = act {
                             match act {
                                 true => play = Some(a),
                                 false => open = Some(a),
@@ -577,15 +629,27 @@ impl App {
     /// One `.og-tile`; Some(true) to play it, Some(false) to open it.
     fn album_tile(&mut self, ui: &mut Ui, a: usize, at: Pos2, tile: f32, id: &str) -> Option<bool> {
         let t = self.t;
-        let art = Rect::from_min_size(at, vec2(tile, tile));
         let whole = Rect::from_min_size(at, vec2(tile, tile + 8.0 + 20.0 + 16.0));
-        let resp = ui.interact(whole, ui.scope_id().with(("tile", id)), Sense::click());
+        let tid = ui.scope_id().with(("tile", id));
+        let resp = ui.interact(whole, tid, Sense::click());
         w::hover_cursor(ui, &resp);
+        // On hover the art lifts, zooms a little inside its frame and glows in its own colour.
+        let lift = motion::hover(ui.ctx(), tid.with("lift"), resp.hovered());
+        let art = Rect::from_min_size(at - vec2(0.0, 6.0 * lift), vec2(tile, tile));
         let p = ui.painter().clone();
-        self.paint_art(ui.ctx(), &p, a, art, t.c.corner);
+        if lift > 0.0 {
+            let al = &self.lib.albums[a];
+            let glow = self.art.tint(al.key, &al.title, &t);
+            for (grow, a) in [(14.0, 0.05), (8.0, 0.08), (3.0, 0.12)] {
+                w::fill(&p, art.expand(grow).translate(vec2(0.0, 6.0)), &t, t.c.corner + grow, alpha(glow, a * lift));
+            }
+        }
+        self.paint_art_zoom(ui.ctx(), &p, a, art, t.c.corner, 1.0 + 0.04 * lift);
         let mut out = None;
-        if resp.hovered() {
-            let br = Rect::from_min_size(art.max - vec2(48.0, 48.0), vec2(40.0, 40.0));
+        if lift > 0.05 {
+            // The play button springs up.
+            let k = if motion::on() { motion::spring(lift) } else { 1.0 };
+            let br = Rect::from_center_size(art.max - vec2(28.0, 28.0 - 6.0 * (1.0 - lift)), vec2(40.0, 40.0) * k.max(0.3));
             if w::play_button(ui, &mut self.icons, &t, &format!("tile-play-{id}"), br, false).clicked() {
                 out = Some(true);
             }
@@ -970,7 +1034,15 @@ impl App {
                 (tr.title.clone(), tr.artist.clone(), tr.album.clone(), tr.album_index, tr.path.clone())
             };
             let art = Rect::from_min_size(pos2(left.left(), cy - 20.0), vec2(40.0, 40.0));
-            self.paint_art(ui.ctx(), &p, ai, art, theme::RADIUS_XS.min(t.c.corner.max(0.0)));
+            // A new track swaps in: art and title rise into place, the title the theme's way.
+            let (k, seed) = self.swap_in(ui.ctx(), "bar", cur);
+            let e = motion::ease_out(k);
+            let mut ap = p.clone();
+            ap.multiply_opacity(e);
+            self.paint_art(ui.ctx(), &ap, ai, w::scaled(art, 0.9 + 0.1 * e), theme::RADIUS_XS.min(t.c.corner.max(0.0)));
+            let title = motion::fx_text(&title, (k * 1.6).min(1.0), seed);
+            let p = &ap;
+            let cy = cy + 6.0 * (1.0 - e);
             let ar = ui.interact(art, ui.scope_id().with("bar-art"), Sense::click());
             w::hover_cursor(ui, &ar);
             if ar.on_hover_text("Go to album").clicked() {
@@ -978,9 +1050,9 @@ impl App {
             }
             let tx = art.right() + 12.0;
             let tw = left.right() - tx - 40.0;
-            w::put(&p, w::line(&p, &title, w::font_sb(14.0), t.p.ink, tw), tx, cy - 9.0);
+            w::put(p, w::line(p, &title, w::font_sb(14.0), t.p.ink, tw), tx, cy - 9.0);
             let sub = if artist.is_empty() { album.to_string() } else { format!("{artist} · {album}") };
-            w::put(&p, w::line(&p, &sub, w::font(12.0), t.p.ink_muted, tw), tx, cy + 10.0);
+            w::put(p, w::line(p, &sub, w::font(12.0), t.p.ink_muted, tw), tx, cy + 10.0);
             let liked = self.liked.contains(&path);
             let lr = Rect::from_center_size(pos2(left.right() - 16.0, cy), vec2(32.0, 32.0));
             if w::icon_button(ui, &mut self.icons, &t, "bar-like", lr, if liked { "heart-filled" } else { "heart" }, 18.0, liked).clicked() {

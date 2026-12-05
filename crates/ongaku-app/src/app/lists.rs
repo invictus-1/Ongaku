@@ -219,8 +219,12 @@ impl App {
             }
             area.show_rows(ui, row_h(), rows.len(), |ui, vis| {
                 range = (vis.start, vis.end);
+                let (first, opacity) = (vis.start, ui.opacity());
                 for row in vis {
                     let (rr, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h()), if reorder { Sense::click_and_drag() } else { Sense::click() });
+                    // Rows arrive one after another with the page; hover highlights fade.
+                    ui.set_opacity(opacity * crate::motion::stagger(ui.ctx(), row - first));
+                    let hk = crate::motion::hover(ui.ctx(), ui.scope_id().with(("row-h", row)), resp.hovered());
                     let dx = rr.left() - body.left();
                     let x = |i: usize| xs[i].0 + dx;
                     let cy = rr.center().y;
@@ -243,8 +247,8 @@ impl App {
                             let fo = &self.lib.folders[f];
                             if sel == Some(row) {
                                 w::fill(ui.painter(), rr, &t, t.c.corner_sm, t.p.accent_soft);
-                            } else if hovered {
-                                w::fill(ui.painter(), rr, &t, t.c.corner_sm, alpha(t.p.surface_raised, 0.9));
+                            } else if hk > 0.0 {
+                                w::fill(ui.painter(), rr, &t, t.c.corner_sm, alpha(t.p.surface_raised, 0.9 * hk));
                             }
                             w::hover_cursor(ui, &resp);
                             self.icons.paint(ui.ctx(), ui.painter(), "folder", Rect::from_center_size(pos2(x(0) + 16.0, cy), vec2(18.0, 18.0)), 18.0, t.p.ink_muted);
@@ -265,8 +269,8 @@ impl App {
                         Row::Artist(a) => {
                             if sel == Some(row) {
                                 w::fill(ui.painter(), rr, &t, t.c.corner_sm, t.p.accent_soft);
-                            } else if hovered {
-                                w::fill(ui.painter(), rr, &t, t.c.corner_sm, alpha(t.p.surface_raised, 0.9));
+                            } else if hk > 0.0 {
+                                w::fill(ui.painter(), rr, &t, t.c.corner_sm, alpha(t.p.surface_raised, 0.9 * hk));
                             }
                             w::hover_cursor(ui, &resp);
                             let (name, first_album, n_albums, n_songs) = {
@@ -289,8 +293,8 @@ impl App {
                         Row::Playlist(pid) => {
                             if sel == Some(row) {
                                 w::fill(ui.painter(), rr, &t, t.c.corner_sm, t.p.accent_soft);
-                            } else if hovered {
-                                w::fill(ui.painter(), rr, &t, t.c.corner_sm, alpha(t.p.surface_raised, 0.9));
+                            } else if hk > 0.0 {
+                                w::fill(ui.painter(), rr, &t, t.c.corner_sm, alpha(t.p.surface_raised, 0.9 * hk));
                             }
                             w::hover_cursor(ui, &resp);
                             let (name, n, icon) = if pid < 0 {
@@ -316,8 +320,8 @@ impl App {
                             let p = ui.painter();
                             if is_cur || sel == Some(row) {
                                 w::fill(p, rr, &t, t.c.corner_sm, t.p.accent_soft);
-                            } else if hovered {
-                                w::fill(p, rr, &t, t.c.corner_sm, alpha(t.p.surface_raised, 0.9));
+                            } else if hk > 0.0 {
+                                w::fill(p, rr, &t, t.c.corner_sm, alpha(t.p.surface_raised, 0.9 * hk));
                             }
                             if source == Source::Queue && qpos.is_some_and(|q| row < q) && !hovered {
                                 // Already played: quieter.
@@ -382,6 +386,7 @@ impl App {
                         }
                     }
                 }
+                ui.set_opacity(opacity);
             });
         });
         // A drag that ends anywhere ends; over a row it moves the item.

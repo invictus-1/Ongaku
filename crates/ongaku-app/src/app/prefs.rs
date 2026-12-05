@@ -218,6 +218,12 @@ impl App {
         if let Some(i) = self.seg_row(ui, "scene", "Scene", "Full moves with the music. Still keeps the picture and drops the motion. Plain is the theme's colours only.", &["Full", "Still", "Plain"], si, 72.0) {
             self.settings.look.scene = [SceneMode::Full, SceneMode::Still, SceneMode::Plain][i];
         }
+        use crate::settings::Motion;
+        let mi = [Motion::Full, Motion::Calm, Motion::Off].iter().position(|m| *m == self.settings.look.motion).unwrap_or(0);
+        let note = if self.os_motion { "Full: each theme's own hovers, presses, page entrances and theme reveals. Calm: only fades and glides. Off: everything appears at once." } else { "Windows' animation effects are off, so Ongaku stays still too." };
+        if let Some(i) = self.seg_row(ui, "motion", "Motion", note, &["Full", "Calm", "Off"], mi, 72.0) {
+            self.settings.look.motion = [Motion::Full, Motion::Calm, Motion::Off][i];
+        }
         if self.toggle_row(ui, "follow", "Scene follows the album", "The scene's light takes the colour of the cover playing.", self.settings.look.follow_album) {
             self.settings.look.follow_album = !self.settings.look.follow_album;
         }

@@ -84,6 +84,19 @@ pub enum Glow {
     Off,
 }
 
+/// How much the interface moves (design/project/motion.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Motion {
+    /// Every detail: hovers, presses, selections, page entrances, pops, theme reveals.
+    #[default]
+    Full,
+    /// Hovers fade and selections glide; nothing enters, pops or glitches.
+    Calm,
+    /// Everything appears in its final state.
+    Off,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SceneMode {
@@ -122,11 +135,12 @@ pub struct Look {
     pub compact: bool,
     /// Interface size, in percent (90 to 130).
     pub size: u32,
+    pub motion: Motion,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { visualizer: VizPick::Theme, strip: true, glow: Glow::On, scene: SceneMode::Full, follow_album: true, glass: Glass::Frosted, accent: None, compact: false, size: 100 }
+        Self { visualizer: VizPick::Theme, strip: true, glow: Glow::On, scene: SceneMode::Full, follow_album: true, glass: Glass::Frosted, accent: None, compact: false, size: 100, motion: Motion::Full }
     }
 }
 

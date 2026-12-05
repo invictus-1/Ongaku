@@ -185,6 +185,9 @@ pub struct App {
     stats_scroll: Option<f32>,
     /// Where the last page header put its subtitle, for the sort control beside it.
     pub(crate) header_sub: egui::Rect,
+    /// The sidebar item for the view on screen (and whether it's an audiobook one), for the
+    /// selection that glides between items.
+    nav_mark: Option<(egui::Rect, bool)>,
     lists: Lists,
     status: Status,
     spectrum: Spectrum,
@@ -214,6 +217,10 @@ pub struct App {
     /// A self-test run: nothing it does is saved (`selftest` is taken out while a step runs, so it
     /// can't be the check).
     testing: bool,
+    /// Windows' animation effects are on (read at launch).
+    pub(crate) os_motion: bool,
+    /// The theme switch being revealed.
+    switch: Option<crate::motion::Switch>,
     /// Bumped whenever the library, likes, playlists, queue or query change: cached rows rebuild.
     rev: u64,
     rows_cache: std::collections::HashMap<String, (u64, std::sync::Arc<Vec<Row>>)>,
@@ -354,6 +361,7 @@ impl App {
             stats_view: None,
             stats_scroll: None,
             header_sub: egui::Rect::NOTHING,
+            nav_mark: None,
             lists: Lists::default(),
             status: Status::default(),
             spectrum: Spectrum::new(32),
@@ -380,6 +388,8 @@ impl App {
             last_timeline: Instant::now(),
             restored: false,
             testing: selftest.is_some(),
+            os_motion: os_animations(),
+            switch: None,
             rev: 0,
             rows_cache: Default::default(),
             selftest: selftest.map(|dir| {
@@ -408,6 +418,12 @@ impl App {
     }
 
     fn set_theme(&mut self, ctx: &egui::Context, index: usize) {
+        // The old theme's colour goes away from where the new one was picked.
+        if !self.testing && crate::motion::full() && self.base.index != index {
+            let at = ctx.input(|i| i.pointer.latest_pos()).unwrap_or_else(|| ctx.content_rect().center());
+            let start = ctx.input(|i| i.time);
+            self.switch = Some(crate::motion::Switch { old: self.t.p.bg, glow: self.t.c.glow.unwrap_or(self.t.p.accent), at, start });
+        }
         self.base = self.themes.get(index).copied().unwrap_or_else(|| Theme::get(index));
         self.settings.theme = self.base.id.to_string();
         self.restyle(ctx);
@@ -577,6 +593,21 @@ impl App {
     }
 
     pub(crate) fn paint_art(&mut self, ctx: &egui::Context, p: &egui::Painter, album: usize, r: Rect, radius: f32) {
+        self.paint_art_zoom(ctx, p, album, r, radius, 1.0);
+    }
+
+    /// How far along a new track's swap-in is at `place` (1 when settled), and a seed for the
+    /// title effect.
+    pub(crate) fn swap_in(&self, ctx: &egui::Context, place: &str, track: usize) -> (f32, u32) {
+        let id = egui::Id::unique(("swap", place));
+        if crate::motion::changed(ctx, id.with("track"), &track) && crate::motion::full() {
+            crate::motion::fire(ctx, id);
+        }
+        let k = crate::motion::moment(ctx, id, 0.6).unwrap_or(1.0);
+        (k, (ctx.input(|i| i.time) * 24.0) as u32)
+    }
+
+    pub(crate) fn paint_art_zoom(&mut self, ctx: &egui::Context, p: &egui::Painter, album: usize, r: Rect, radius: f32, zoom: f32) {
         let t = self.t;
         let size = Size::for_points(r.width(), ctx.pixels_per_point());
         let hit = match self.lib.albums.get(album) {
@@ -588,7 +619,7 @@ impl App {
             None => None,
         };
         match hit {
-            Some((tex, _)) => w::image(p, tex, r, radius),
+            Some((tex, _)) => w::image_zoom(p, tex, r, radius, zoom),
             None => { p.rect_filled(r, radius, t.p.surface_raised); }
         }
     }
@@ -1279,6 +1310,7 @@ impl eframe::App for App {
         self.match_windows(&ctx);
         let playing = self.status.state == State::Playing;
         let t = self.t;
+        crate::motion::set(crate::motion::Feel::of(t.scene), if self.os_motion { self.settings.look.motion } else { crate::settings::Motion::Off });
         let mode = self.settings.look.scene;
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let live = mode == crate::settings::SceneMode::Full && self.mini.is_none() && scene::has_live(&t);
@@ -1332,6 +1364,11 @@ impl eframe::App for App {
 
         let toast_at = if self.mini.is_some() { self.mini_ui(ui, win, src) } else if deck { self.deck(ui, win, src) } else { self.modern(ui, win, src) };
         self.toast_ui(ui, toast_at);
+        if let Some(s) = self.switch
+            && !crate::motion::paint_switch(&ctx, &s, win)
+        {
+            self.switch = None;
+        }
 
         self.selftest(&ctx);
 
@@ -1366,6 +1403,19 @@ impl eframe::App for App {
         self.save_session();
         self.save_settings();
     }
+}
+
+/// Windows' "Animation effects" (Settings › Accessibility › Visual effects).
+#[cfg(windows)]
+fn os_animations() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
+    let mut on = windows::core::BOOL(1);
+    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut std::ffi::c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.map_or(true, |_| on.as_bool())
+}
+
+#[cfg(not(windows))]
+fn os_animations() -> bool {
+    true
 }
 
 // ---------- self-test ----------
@@ -1489,6 +1539,13 @@ impl App {
     fn selftest(&mut self, ctx: &egui::Context) {
         let Some(mut st) = self.selftest.take() else { return };
         st.frames += 1;
+        // When the last step changed things, for the shots timed by the clock.
+        let clock = egui::Id::unique("selftest-changed");
+        let now = ctx.input(|i| i.time);
+        if st.frames == 1 {
+            ctx.data_mut(|d| d.insert_temp(clock, now));
+        }
+        let since = now - ctx.data(|d| d.get_temp::<f64>(clock)).unwrap_or(now);
         let n = theme::THEME_COUNT;
         let ready = self.loaded && self.scanning.is_none() && self.scene.settled();
         if !st.started && ready && !self.lib.albums.is_empty() {
@@ -1530,7 +1587,7 @@ impl App {
         // Steps: one shot per theme on the album page, then views, then the Deck.
         let find = |s: &App, prefix: &str| s.lib.books.iter().position(|b| b.title.starts_with(prefix));
         let salt = find(self, "Salt").unwrap_or(0);
-        let views: [(&str, View, bool, Option<usize>); 25] = [
+        let views: [(&str, View, bool, Option<usize>); 29] = [
             ("songs", View::Songs, false, None),
             ("albums", View::Albums, false, None),
             ("artists", View::Artists, false, None),
@@ -1547,6 +1604,12 @@ impl App {
             ("book-liner", View::Book(salt), false, Some(1)),
             ("bookmarks", View::Bookmarks, false, Some(6)),
             ("deck-book", View::Shelf, true, Some(5)),
+            // Motion, caught a few frames in: a page arriving in Studio, Netrunner's glitch,
+            // Synthwave's scan, and a theme revealed from the middle.
+            ("mid-albums", View::Albums, false, Some(0)),
+            ("mid-songs", View::Songs, false, Some(6)),
+            ("mid-liked", View::Liked, false, Some(7)),
+            ("mid-switch", View::Albums, false, Some(1)),
             ("stats", View::Stats, false, Some(8)),
             ("stats-end", View::Stats, false, Some(10)),
             // Settings, after a look of the listener's own: another accent, solid glass, LED
@@ -1561,7 +1624,12 @@ impl App {
         ];
         let total = n + views.len();
         let shots_done = st.shots.load(std::sync::atomic::Ordering::Relaxed);
-        if st.started && st.step < total && ready && st.frames > 45 && shots_done == st.asked {
+        // Mid-motion shots are taken a few frames after the change instead of once it settles.
+        let mid = if st.step >= n && st.step < total { views[st.step - n].0 } else { "" };
+        let wait = if mid.starts_with("mid-") { if since > 0.15 { 2 } else { usize::MAX } } else { 45 };
+        // The theme reveal is shot while the new scene is still coming in.
+        let ready = ready || (mid == "mid-switch" && self.loaded);
+        if st.started && st.step < total && ready && st.frames > wait && shots_done == st.asked {
             let name = if st.step < n {
                 if self.t.index != st.step {
                     self.set_theme(ctx, st.step);
@@ -1585,6 +1653,14 @@ impl App {
                 let look = name == "look" && self.settings.look.accent.is_none();
                 let mini = (name == "mini") != self.mini.is_some();
                 if self.view != v || self.settings.deck != deck || th.is_some_and(|i| self.t.index != i) || self.search != want_search || (v == View::Settings && self.prefs.section != section) || look || mini {
+                    // A page caught arriving: its theme first, and the page once the scene settles.
+                    if let Some(i) = th.filter(|&i| name.starts_with("mid-") && name != "mid-switch" && self.t.index != i) {
+                        self.set_theme(ctx, i);
+                        st.frames = 0;
+                        self.selftest = Some(st);
+                        ctx.request_repaint();
+                        return;
+                    }
                     if look {
                         let l = &mut self.settings.look;
                         l.accent = Some("#6c8cff".into());
@@ -1623,8 +1699,13 @@ impl App {
                     self.view = v;
                     self.settings.deck = deck;
                     self.search = want_search.into();
+                    let old = self.t;
                     if let Some(i) = th {
                         self.set_theme(ctx, i);
+                        if name == "mid-switch" {
+                            let start = ctx.input(|i| i.time);
+                            self.switch = Some(crate::motion::Switch { old: old.p.bg, glow: old.c.glow.unwrap_or(old.p.accent), at: ctx.content_rect().center(), start });
+                        }
                     } else if self.t.index != 0 && st.step == n {
                         self.set_theme(ctx, 0);
                     }

@@ -7,6 +7,7 @@ use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Color32, CornerRadius, FontFamily, FontId, Galley, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 use crate::icons::Icons;
+use crate::motion;
 use crate::theme::{Theme, alpha, semibold};
 
 /// Where glass samples the blurred scene from.
@@ -83,11 +84,21 @@ pub fn glass(painter: &Painter, src: GlassSource, r: Rect, t: &Theme, radius: f3
 
 /// A filled shape in the theme's outline.
 pub fn fill(painter: &Painter, r: Rect, t: &Theme, radius: f32, color: Color32) {
+    painter.add(fill_shape(r, t, radius, color));
+}
+
+/// The shape `fill` paints, to place later (behind things already drawn).
+pub fn fill_shape(r: Rect, t: &Theme, radius: f32, color: Color32) -> Shape {
     if t.c.chamfer > 0.0 {
-        painter.add(Shape::mesh(fan(&outline(r, radius, t.c.chamfer.min(r.height() * 0.3)), color, None)));
+        Shape::mesh(fan(&outline(r, radius, t.c.chamfer.min(r.height() * 0.3)), color, None))
     } else {
-        painter.rect_filled(r, radius, color);
+        Shape::rect_filled(r, radius, color)
     }
+}
+
+/// A rect scaled about its centre (presses).
+pub fn scaled(r: Rect, s: f32) -> Rect {
+    Rect::from_center_size(r.center(), r.size() * s)
 }
 
 // ---------- text ----------
@@ -170,19 +181,32 @@ pub fn hover_cursor(ui: &Ui, r: &Response) {
 /// `.og-iconbtn`: a square button with an icon; `on` shows the pressed dot.
 #[allow(clippy::too_many_arguments)]
 pub fn icon_button(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, rect: Rect, icon: &'static str, icon_size: f32, on: bool) -> Response {
-    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    let id = ui.scope_id().with(id);
+    let resp = ui.interact(rect, id, Sense::click());
     hover_cursor(ui, &resp);
-    let p = ui.painter();
-    let mut color = if on { t.p.accent_ink } else { t.p.ink_muted };
-    if resp.hovered() {
-        fill(p, rect, t, t.c.corner_sm, t.p.surface_raised);
-        if !on {
-            color = t.p.ink;
+    let ctx = ui.ctx().clone();
+    let h = motion::hover(&ctx, id.with("h"), resp.hovered());
+    let s = motion::press_scale(motion::press(&ctx, id.with("p"), resp.is_pointer_button_down_on()));
+    // A heart about to be filled throws its dots; any toggle pops.
+    if resp.clicked() {
+        motion::fire(&ctx, id.with("pop"));
+        if !on && icon.starts_with("heart") && motion::full() {
+            motion::fire(&ctx, id.with("burst"));
         }
     }
-    icons.paint(ui.ctx(), p, icon, rect, icon_size, color);
+    let pop = motion::moment(&ctx, id.with("pop"), 0.42).map_or(1.0, motion::pop);
+    let p = ui.painter();
+    let base = if on { t.p.accent_ink } else { t.p.ink_muted };
+    let color = if on { base } else { crate::theme::lerp_color(base, t.p.ink, h) };
+    if h > 0.0 {
+        fill(p, scaled(rect, s), t, t.c.corner_sm, alpha(t.p.surface_raised, h));
+    }
+    if let Some(k) = motion::moment(&ctx, id.with("burst"), 0.55) {
+        motion::burst(p, rect.center(), k, t.p.accent_ink);
+    }
+    icons.paint_scaled(&ctx, p, icon, rect, icon_size, s * pop, color);
     if on {
-        p.circle_filled(pos2(rect.center().x, rect.bottom() - 5.0), 2.0, color);
+        p.circle_filled(pos2(rect.center().x, rect.bottom() - 5.0), 2.0 * pop, color);
     }
     resp
 }
@@ -195,25 +219,45 @@ pub fn play_button(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, rect: Re
 /// The play button in another tone (`book`).
 #[allow(clippy::too_many_arguments)]
 pub fn play_button_tone(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, rect: Rect, playing: bool, tone: Color32, on: Color32) -> Response {
-    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    let id = ui.scope_id().with(id);
+    let resp = ui.interact(rect, id, Sense::click());
     hover_cursor(ui, &resp);
+    let ctx = ui.ctx().clone();
+    let h = motion::hover(&ctx, id.with("h"), resp.hovered());
+    let s = motion::press_scale(motion::press(&ctx, id.with("p"), resp.is_pointer_button_down_on()));
+    // Play and pause swap with a spring and send out one ring.
+    if motion::changed(&ctx, id.with("glyph"), &playing) {
+        motion::fire(&ctx, id.with("swap"));
+    }
+    let swap = motion::moment(&ctx, id.with("swap"), 0.5);
     let p = ui.painter();
     let c = rect.center();
-    let r = rect.width() / 2.0;
+    let r = rect.width() / 2.0 * s;
+    if let Some(k) = swap.filter(|_| motion::full()) {
+        motion::ring(p, c, rect.width() / 2.0, k, tone);
+    }
     if let Some(g) = t.c.glow {
+        let lift = 1.0 + 0.25 * h;
         for (k, a) in [(1.45, 0.12), (1.25, 0.2), (1.1, 0.3)] {
-            p.circle_filled(c, r * k, alpha(g, a));
+            p.circle_filled(c, r * k, alpha(g, a * lift));
         }
     }
-    let fillc = if resp.hovered() { crate::theme::lerp_color(tone, Color32::WHITE, 0.08) } else { tone };
+    let fillc = crate::theme::lerp_color(tone, Color32::WHITE, 0.08 * h);
     if t.c.chamfer > 0.0 {
-        fill(p, rect, t, 0.0, fillc);
+        fill(p, scaled(rect, s), t, 0.0, fillc);
     } else {
         p.circle_filled(c, r, fillc);
     }
     let size = (rect.width() * 0.45).round();
     let offset = if playing { 0.0 } else { size * 0.06 };
-    icons.paint(ui.ctx(), p, if playing { "pause" } else { "play" }, rect.translate(vec2(offset, 0.0)), size, on);
+    let glyph = swap.map_or(1.0, |k| match motion::feel() {
+        motion::Feel::Snap => 1.0,
+        motion::Feel::Phosphor | motion::Feel::Glitch => if k < 0.15 { 0.0 } else { 1.0 },
+        _ => 0.55 + 0.45 * motion::spring(k),
+    });
+    if glyph > 0.0 {
+        icons.paint_scaled(&ctx, p, if playing { "pause" } else { "play" }, rect.translate(vec2(offset, 0.0)), size, s * glyph, on);
+    }
     resp
 }
 
@@ -221,19 +265,24 @@ pub fn play_button_tone(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, rec
 pub fn button(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, pos: Pos2, label: &str, icon: Option<&'static str>, primary: bool) -> (Response, Rect) {
     let g = line(ui.painter(), label, font_sb(14.0), if primary { t.p.on_accent } else { t.p.ink }, 400.0);
     let w = 16.0 * 2.0 + g.size().x + if icon.is_some() { 18.0 + 8.0 } else { 0.0 };
-    let rect = Rect::from_min_size(pos, vec2(w, 36.0));
-    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    let full = Rect::from_min_size(pos, vec2(w, 36.0));
+    let id = ui.scope_id().with(id);
+    let resp = ui.interact(full, id, Sense::click());
     hover_cursor(ui, &resp);
+    let ctx = ui.ctx().clone();
+    let h = motion::hover(&ctx, id.with("h"), resp.hovered());
+    let s = motion::press_scale(motion::press(&ctx, id.with("p"), resp.is_pointer_button_down_on()) * 0.6);
+    let rect = scaled(full, s);
     let p = ui.painter();
     if primary {
-        let c = if resp.hovered() { crate::theme::lerp_color(t.p.accent, Color32::WHITE, 0.08) } else { t.p.accent };
+        let c = crate::theme::lerp_color(t.p.accent, Color32::WHITE, 0.08 * h);
         if let Some(gl) = t.c.glow {
-            fill(p, rect.expand(3.0), t, t.c.corner_sm + 3.0, alpha(gl, 0.25));
+            fill(p, rect.expand(3.0), t, t.c.corner_sm + 3.0, alpha(gl, 0.25 + 0.15 * h));
         }
         fill(p, rect, t, t.c.corner_sm, c);
     } else {
-        if resp.hovered() {
-            fill(p, rect, t, t.c.corner_sm, t.p.surface_raised);
+        if h > 0.0 {
+            fill(p, rect, t, t.c.corner_sm, alpha(t.p.surface_raised, h));
         }
         let pts = outline(rect.shrink(0.5), t.c.corner_sm, if t.c.chamfer > 0.0 { 8.0 } else { 0.0 });
         let mut closed = pts.clone();
@@ -246,7 +295,7 @@ pub fn button(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, pos: Pos2, la
         x += 26.0;
     }
     put(p, g, x, rect.center().y);
-    (resp, rect)
+    (resp, full)
 }
 
 /// `.og-badge`: codec and detail, filled for lossless.
@@ -272,18 +321,22 @@ pub fn badge(painter: &Painter, t: &Theme, codec: &str, detail: Option<&str>, x:
 
 /// `.og-slider`: a thin track that fills as it goes. Returns the new value while dragged or clicked.
 pub fn slider(ui: &mut Ui, t: &Theme, id: &str, rect: Rect, value: f32, accent_always: bool) -> (Response, Option<f32>) {
-    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click_and_drag());
+    let wid = ui.scope_id().with(id);
+    let resp = ui.interact(rect, wid, Sense::click_and_drag());
     hover_cursor(ui, &resp);
     let p = ui.painter();
     let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0));
     p.rect_filled(track, 2.0, t.p.surface_sunken);
     p.rect_stroke(track, 2.0, Stroke::new(1.0, t.p.line), StrokeKind::Inside);
     let active = resp.hovered() || resp.dragged();
+    let a = motion::hover(ui.ctx(), wid.with("h"), active);
     let v = value.clamp(0.0, 1.0);
     let filled = Rect::from_min_max(track.min, pos2(track.left() + track.width() * v, track.bottom()));
-    p.rect_filled(filled, 2.0, if active || accent_always { t.p.accent } else { t.p.ink_muted });
-    if active {
-        p.circle_filled(pos2(filled.right(), track.center().y), 6.0, t.p.ink);
+    let base = if accent_always { t.p.accent } else { t.p.ink_muted };
+    p.rect_filled(filled, 2.0, crate::theme::lerp_color(base, t.p.accent, a));
+    if a > 0.0 {
+        let grow = if resp.dragged() { 7.0 } else { 6.0 };
+        p.circle_filled(pos2(filled.right(), track.center().y), grow * a, t.p.ink);
     }
     let new = if resp.dragged() || resp.clicked() {
         resp.interact_pointer_pos().map(|pp| ((pp.x - track.left()) / track.width()).clamp(0.0, 1.0))
@@ -305,7 +358,14 @@ pub fn live(painter: &Painter, t: &Theme, center: Pos2, time: f64, playing: bool
 
 /// Paints a texture into a rect with the theme's corner (cover art).
 pub fn image(painter: &Painter, tex: egui::TextureId, r: Rect, radius: f32) {
-    painter.add(egui::epaint::RectShape::filled(r, CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8), Color32::WHITE).with_texture(tex, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
+    image_zoom(painter, tex, r, radius, 1.0);
+}
+
+/// Cover art zoomed `zoom` times inside its own frame (a hovered tile).
+pub fn image_zoom(painter: &Painter, tex: egui::TextureId, r: Rect, radius: f32, zoom: f32) {
+    let m = (1.0 - 1.0 / zoom.max(1.0)) / 2.0;
+    let uv = Rect::from_min_max(pos2(m, m), pos2(1.0 - m, 1.0 - m));
+    painter.add(egui::epaint::RectShape::filled(r, CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8), Color32::WHITE).with_texture(tex, uv));
 }
 
 
@@ -316,15 +376,19 @@ pub fn segmented(ui: &mut Ui, t: &Theme, id: &str, r: Rect, options: &[&str], va
     p.rect_stroke(r.shrink(0.5), t.c.corner_sm, Stroke::new(1.0, t.p.line), StrokeKind::Middle);
     let w = r.width() / options.len().max(1) as f32;
     let mut out = None;
+    if value < options.len() {
+        let x = motion::glide(ui.ctx(), ui.scope_id().with((id, "ind")), r.left() + value as f32 * w, 0.28);
+        let cell = Rect::from_min_size(pos2(x, r.top()), vec2(w, r.height()));
+        fill(&p, cell.shrink(3.0), t, (t.c.corner_sm - 2.0).max(0.0), t.p.surface_raised);
+    }
     for (i, label) in options.iter().enumerate() {
         let cell = Rect::from_min_size(pos2(r.left() + i as f32 * w, r.top()), vec2(w, r.height()));
-        let resp = ui.interact(cell, ui.scope_id().with((id, i)), Sense::click());
+        let cid = ui.scope_id().with((id, i));
+        let resp = ui.interact(cell, cid, Sense::click());
         hover_cursor(ui, &resp);
         let on = i == value;
-        if on {
-            fill(&p, cell.shrink(3.0), t, (t.c.corner_sm - 2.0).max(0.0), t.p.surface_raised);
-        }
-        let c = if on || resp.hovered() { t.p.ink } else { t.p.ink_muted };
+        let h = motion::hover(ui.ctx(), cid.with("h"), resp.hovered());
+        let c = if on { t.p.ink } else { crate::theme::lerp_color(t.p.ink_muted, t.p.ink, h) };
         let g = line(&p, label, if on { font_sb(13.0) } else { font(13.0) }, c, w - 12.0);
         let gw = g.size().x;
         put(&p, g, cell.center().x - gw / 2.0, cell.center().y);

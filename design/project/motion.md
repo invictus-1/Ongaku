@@ -59,4 +59,10 @@ The moments above have one shape per theme, so a theme feels the same from the f
 
 ## In the app
 
-The native app implements the same curves and durations. Springs and fades run on the UI thread from one animation clock. The theme sweep draws the old frame from a texture under the new one with a circular mask. The glitch draws the view's texture three times with channel offsets for a few frames. The scene is one GPU pass behind the UI.
+The native app (`crates/ongaku-app/src/motion.rs`) follows the same curves and durations. Each theme maps to one of eight feels (Studio, Lo-fi and Last train move like Studio; Kissa and Hearth like Kissa; Synthwave and Yatai like Synthwave). Everything runs from egui's clock on the UI thread and asks for frames only while something moves.
+
+- **Settings › Look › Motion**: *Full* (everything), *Calm* (hovers fade and selections glide; no entrances, pops, glitches or theme reveals) or *Off*. Windows' *Animation effects* off means Off.
+- **Built**: hover fades, presses, the sidebar and segmented selections that glide, the play / pause swap with its ring, heart pops with a burst, album tiles that lift, zoom and glow, the seek thumb growing in, page entrances with staggered rows and tiles, the track swap in the player bar and the Deck (with Netrunner's decrypt and Hi-Fi's typed title), and the theme reveal.
+- **The theme reveal** paints the old theme's background colour over the new frame and takes it away the new theme's way (circle, wipe, scan, flicker, slices or fade). It is not a still of the old frame, so it costs nothing to start.
+- **Not yet**: panels sliding in, per-theme hover details beyond the fades (RGB split, underline, sticker wobble), and the ambient extras listed above that the scenes don't already do.
+- The self-test shoots four frames mid-motion (`view-mid-*.png`).

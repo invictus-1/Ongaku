@@ -9,6 +9,7 @@ use egui::{Pos2, Rect, Sense, Ui, pos2, vec2};
 use super::lists::{Columns, Row, Source};
 use super::{App, Tab};
 use crate::library::{clock, count, minutes};
+use crate::motion;
 use crate::theme::{SPACE_2, SPACE_3, SPACE_4, Theme, alpha};
 use crate::ui::{self as w, GlassSource};
 
@@ -72,7 +73,10 @@ impl App {
             }
             Some(c) => {
                 let a = self.lib.tracks[c].album_index;
-                self.paint_art(ui.ctx(), &p, a, art, t.c.corner);
+                let e = motion::ease_out(self.swap_in(ui.ctx(), "deck-art", c).0);
+                let mut ap = p.clone();
+                ap.multiply_opacity(e);
+                self.paint_art(ui.ctx(), &ap, a, w::scaled(art, 0.94 + 0.06 * e), t.c.corner);
                 let resp = ui.interact(art, ui.scope_id().with("deck-art"), Sense::click());
                 w::hover_cursor(ui, &resp);
                 if resp.on_hover_text("Go to album").clicked() {
@@ -102,7 +106,12 @@ impl App {
             None => ("Nothing playing".into(), String::new(), String::new(), "", None, false),
         };
         // The title swaps in with the theme's face, in accent ink.
-        let tr = w::display(&p, &t, &title, 22.0, x, y, width, t.p.accent_ink);
+        let (k, seed) = self.swap_in(ui.ctx(), "deck-title", cur.unwrap_or(usize::MAX));
+        let shown = motion::fx_text(&title, (k * 1.6).min(1.0), seed);
+        let mut tp = p.clone();
+        tp.multiply_opacity(motion::ease_out(k));
+        let tr = w::display(&tp, &t, &shown, 22.0, x, y + 6.0 * (1.0 - motion::ease_out(k)), width, t.p.accent_ink);
+        let tr = Rect::from_min_size(pos2(tr.left(), y), tr.size());
         y = tr.bottom() + SPACE_3;
         let second = if book.is_some() { "book" } else { "disc" };
         for (icon, text) in [("mic", artist.as_str()), (second, album.as_str())] {
