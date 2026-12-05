@@ -63,6 +63,35 @@ pub struct Playlist {
     pub items: Vec<PathBuf>,
 }
 
+/// One year of listening, for Wrapped (see `Store::recap`). Times are local.
+#[derive(Clone, Debug, Default)]
+pub struct Recap {
+    pub year: i32,
+    /// Seconds of music and plays in the year.
+    pub music: f64,
+    pub plays: u64,
+    /// The same year before, for comparison.
+    pub last_year: f64,
+    pub book_secs: f64,
+    /// Seconds by audiobook file.
+    pub book_files: Vec<(PathBuf, f64)>,
+    /// By month, hour of the day and day of the week (0 is Sunday).
+    pub months: [f64; 12],
+    pub hours: [f64; 24],
+    pub weekdays: [f64; 7],
+    /// Every day with music, as "2026-12-04", in order.
+    pub days: Vec<String>,
+    /// The day with the most music, and how much.
+    pub top_day: Option<(String, f64)>,
+    /// The year's first song, and the day.
+    pub first: Option<(PathBuf, String)>,
+    /// Seconds and plays by file.
+    pub secs: Vec<(PathBuf, f64)>,
+    pub plays_by_path: Vec<(PathBuf, u32)>,
+    /// Every year with any music, newest first.
+    pub years: Vec<i32>,
+}
+
 /// What the Stats page is made from (see `Store::stats`).
 #[derive(Clone, Debug, Default)]
 pub struct Stats {
@@ -485,6 +514,61 @@ impl Store {
         Ok(s)
     }
 
+    /// The year it is here, in local time.
+    pub fn this_year(&self) -> Result<i32> {
+        Ok(self.db.query_row("SELECT CAST(strftime('%Y', 'now', 'localtime') AS INTEGER)", [], |r| r.get(0))?)
+    }
+
+    /// One year's listening for Wrapped. A handful of queries over the year's rows.
+    pub fn recap(&self, year: i32) -> Result<Recap> {
+        let db = &self.db;
+        // Local midnight on 1 January, as seconds since 1970.
+        let start = |y: i32| -> Result<i64> {
+            Ok(db.query_row("SELECT CAST(strftime('%s', printf('%04d-01-01 00:00:00', ?1), 'utc') AS INTEGER)", [y], |r| r.get(0))?)
+        };
+        let (from, to) = (start(year)?, start(year + 1)?);
+        let mut r = Recap { year, ..Default::default() };
+        r.music = db.query_row("SELECT COALESCE(SUM(seconds), 0) FROM listens WHERE book = 0 AND started >= ?1 AND started < ?2", [from, to], |x| x.get(0))?;
+        r.plays = db.query_row("SELECT COUNT(*) FROM play_events WHERE at >= ?1 AND at < ?2", [from, to], |x| x.get::<_, i64>(0))? as u64;
+        r.last_year = db.query_row("SELECT COALESCE(SUM(seconds), 0) FROM listens WHERE book = 0 AND started >= ?1 AND started < ?2", [start(year - 1)?, from], |x| x.get(0))?;
+        r.book_secs = db.query_row("SELECT COALESCE(SUM(seconds), 0) FROM listens WHERE book = 1 AND started >= ?1 AND started < ?2", [from, to], |x| x.get(0))?;
+        let mut st = db.prepare("SELECT path, SUM(seconds) FROM listens WHERE book = 1 AND started >= ?1 AND started < ?2 GROUP BY path")?;
+        r.book_files = st.query_map([from, to], |x| Ok((PathBuf::from(x.get::<_, String>(0)?), x.get::<_, f64>(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut st = db.prepare(
+            "SELECT CAST(strftime('%m', started, 'unixepoch', 'localtime') AS INTEGER), CAST(strftime('%H', started, 'unixepoch', 'localtime') AS INTEGER),
+                    CAST(strftime('%w', started, 'unixepoch', 'localtime') AS INTEGER), SUM(seconds)
+             FROM listens WHERE book = 0 AND started >= ?1 AND started < ?2 GROUP BY 1, 2, 3",
+        )?;
+        for row in st.query_map([from, to], |x| Ok((x.get::<_, i64>(0)?, x.get::<_, i64>(1)?, x.get::<_, i64>(2)?, x.get::<_, f64>(3)?)))? {
+            let (m, h, d, secs) = row?;
+            r.months[(m - 1).clamp(0, 11) as usize] += secs;
+            r.hours[h.clamp(0, 23) as usize] += secs;
+            r.weekdays[d.clamp(0, 6) as usize] += secs;
+        }
+        let mut st = db.prepare("SELECT date(started, 'unixepoch', 'localtime'), SUM(seconds) FROM listens WHERE book = 0 AND started >= ?1 AND started < ?2 GROUP BY 1 ORDER BY 1")?;
+        for row in st.query_map([from, to], |x| Ok((x.get::<_, String>(0)?, x.get::<_, f64>(1)?)))? {
+            let (d, secs) = row?;
+            if r.top_day.as_ref().is_none_or(|t| secs > t.1) {
+                r.top_day = Some((d.clone(), secs));
+            }
+            r.days.push(d);
+        }
+        r.first = db
+            .query_row(
+                "SELECT path, date(started, 'unixepoch', 'localtime') FROM listens WHERE book = 0 AND started >= ?1 AND started < ?2 ORDER BY started LIMIT 1",
+                [from, to],
+                |x| Ok((PathBuf::from(x.get::<_, String>(0)?), x.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let mut st = db.prepare("SELECT path, SUM(seconds) FROM listens WHERE book = 0 AND started >= ?1 AND started < ?2 GROUP BY path")?;
+        r.secs = st.query_map([from, to], |x| Ok((PathBuf::from(x.get::<_, String>(0)?), x.get::<_, f64>(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut st = db.prepare("SELECT path, COUNT(*) FROM play_events WHERE at >= ?1 AND at < ?2 GROUP BY path")?;
+        r.plays_by_path = st.query_map([from, to], |x| Ok((PathBuf::from(x.get::<_, String>(0)?), x.get::<_, u32>(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut st = db.prepare("SELECT DISTINCT CAST(strftime('%Y', started, 'unixepoch', 'localtime') AS INTEGER) FROM listens WHERE book = 0 ORDER BY 1 DESC")?;
+        r.years = st.query_map([], |x| x.get::<_, i32>(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(r)
+    }
+
     pub fn plays(&self) -> Result<Vec<(PathBuf, u32)>> {
         let mut st = self.db.prepare("SELECT path, count FROM plays")?;
         let rows = st.query_map([], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?)))?;
@@ -558,6 +642,15 @@ mod tests {
         assert_eq!(st.book_secs, 50.0);
         assert_eq!((st.plays[1], st.plays[4]), (2, 2));
         assert_eq!(st.by_hour.iter().sum::<f64>(), 125.0);
+        // Wrapped for this year holds today's song and not the one from 400 days ago.
+        let year: i32 = s.db.query_row("SELECT CAST(strftime('%Y', 'now', 'localtime') AS INTEGER)", [], |r| r.get(0)).unwrap();
+        let w = s.recap(year).unwrap();
+        assert_eq!((w.music, w.plays, w.book_secs), (25.0, 2, 50.0));
+        assert_eq!(w.months.iter().sum::<f64>(), 25.0);
+        assert_eq!(w.days.len(), 1);
+        assert_eq!(w.first.as_ref().map(|f| f.0.as_path()), Some(a));
+        assert_eq!(w.plays_by_path, vec![(a.to_path_buf(), 2)]);
+        assert!(w.years.contains(&year));
         assert_eq!(st.months.len(), 12);
         assert_eq!(st.days.len(), 2);
         assert_eq!(st.days.last(), Some(&st.today));

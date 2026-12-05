@@ -75,6 +75,7 @@ impl App {
         ];
         for (label, icon, view, n) in items {
             let current = match (view, self.view) {
+                (View::Stats, View::Wrapped(_)) => true,
                 (View::Albums, View::Album(_)) | (View::Artists, View::Artist(_)) | (View::Folders(_), View::Folders(_)) => true,
                 (View::Playlists, View::Playlist(_) | View::Liked) => true,
                 (a, b) => a == b,
@@ -249,7 +250,7 @@ impl App {
     fn main_view_at(&mut self, ui: &mut Ui, r: Rect, src: GlassSource) {
         let inner = r.shrink(SPACE_5);
         let book_view = matches!(self.view, View::Shelf | View::Book(_) | View::Bookmarks);
-        if self.lib.tracks.is_empty() && !matches!(self.view, View::Themes | View::Settings | View::Stats) && !(book_view && self.loaded) {
+        if self.lib.tracks.is_empty() && !matches!(self.view, View::Themes | View::Settings | View::Stats | View::Wrapped(_)) && !(book_view && self.loaded) {
             if self.loaded || self.scanning.is_some() {
                 self.empty_state(ui, inner, src);
             }
@@ -327,6 +328,7 @@ impl App {
             View::Bookmarks => self.bookmarks_page(ui, inner, src),
             View::Settings => self.settings_page(ui, inner, src),
             View::Stats => self.stats_page(ui, inner, src),
+            View::Wrapped(year) => self.wrapped_page(ui, inner, src, year),
         }
     }
 

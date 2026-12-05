@@ -78,7 +78,7 @@ fn day_number(d: &str) -> Option<i64> {
 }
 
 /// The current run of days with music (still alive if the last was yesterday) and the longest.
-fn streaks(days: &[String], today: &str) -> (u32, u32) {
+pub(super) fn streaks(days: &[String], today: &str) -> (u32, u32) {
     let nums: Vec<i64> = days.iter().filter_map(|d| day_number(d)).collect();
     let (mut run, mut longest, mut prev) = (0u32, 0u32, None);
     for &n in &nums {
@@ -94,11 +94,11 @@ fn streaks(days: &[String], today: &str) -> (u32, u32) {
     (current, longest)
 }
 
-const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+pub(super) const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+pub(super) const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 /// "2026-12-04" as "4 Dec 2026".
-fn nice_date(d: &str) -> String {
+pub(super) fn nice_date(d: &str) -> String {
     let m: usize = d.get(5..7).and_then(|m| m.parse().ok()).unwrap_or(1);
     let day: u32 = d.get(8..10).and_then(|x| x.parse().ok()).unwrap_or(1);
     format!("{day} {} {}", &MONTHS[(m + 11) % 12][..3], d.get(0..4).unwrap_or(""))
@@ -165,7 +165,7 @@ impl App {
         // The library may have been read again since the song started.
         let i = match l.track.filter(|&i| self.lib.tracks.get(i).is_some_and(|t| t.path == l.path)) {
             Some(i) => i,
-            None => match self.lib.tracks.iter().position(|t| t.path == l.path) {
+            None => match self.lib.find(&l.path) {
                 Some(i) => {
                     l.track = Some(i);
                     i
@@ -279,6 +279,16 @@ impl App {
             None => "Ongaku starts counting with the next song you play.".to_string(),
         };
         let bottom = self.header(ui, inner, "Library", "Stats", &sub, true);
+        // Wrapped, for the year so far, once there is something to look back on.
+        if s.music[3] >= 60.0 {
+            let year = s.today.get(..4).unwrap_or("");
+            let sub = self.header_sub;
+            let (b, _) = w::button(ui, &mut self.icons, &t, "open-wrapped", pos2(sub.right() + 16.0, sub.center().y - 18.0), &format!("Your {year} Wrapped"), Some("chart"), true);
+            if b.clicked() {
+                self.wrapped_slide = 0;
+                self.go(super::View::Wrapped(0));
+            }
+        }
         let body = Rect::from_min_max(pos2(inner.left(), bottom + SPACE_4), inner.max);
         let gap = 12.0;
         let list_rows = v.top_songs.len().max(5) as f32;

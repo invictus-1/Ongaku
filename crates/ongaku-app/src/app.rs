@@ -7,6 +7,7 @@ mod mini;
 mod prefs;
 mod stats;
 mod views;
+mod wrapped;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -49,6 +50,8 @@ pub(crate) enum View {
     Book(usize),
     Bookmarks,
     Stats,
+    /// A year of listening (0: this year).
+    Wrapped(i32),
     Settings,
 }
 
@@ -66,7 +69,7 @@ impl View {
             View::Shelf | View::Book(_) => "shelf".into(),
             View::Bookmarks => "bookmarks".into(),
             View::Settings => "settings".into(),
-            View::Stats => "stats".into(),
+            View::Stats | View::Wrapped(_) => "stats".into(),
             View::Search | View::Themes => "songs".into(),
         }
     }
@@ -185,6 +188,16 @@ pub struct App {
     stats_view: Option<stats::StatsView>,
     /// Figures being added up on a worker thread.
     stats_job: Option<Receiver<Option<crate::store::Stats>>>,
+    /// Wrapped: the year's figures, the one being added up, the slide shown, a slide to go to
+    /// once they arrive (the self-test), a picture being saved and where its card was drawn.
+    wrapped: Option<wrapped::WrappedView>,
+    wrapped_job: Option<wrapped::WrappedJob>,
+    wrapped_slide: usize,
+    wrapped_goto: Option<&'static str>,
+    wrapped_saved: Option<Receiver<Result<String, String>>>,
+    wrapped_card: Rect,
+    /// When the self-test's slide was shown, so its shot waits for the slide's entrance.
+    wrapped_shown: Option<Instant>,
     /// A scroll to make on the Stats page next frame (the self-test's second shot).
     stats_scroll: Option<f32>,
     /// Where the last page header put its subtitle, for the sort control beside it.
@@ -380,6 +393,13 @@ impl App {
             play_serial: 0,
             stats_view: None,
             stats_job: None,
+            wrapped: None,
+            wrapped_job: None,
+            wrapped_slide: 0,
+            wrapped_goto: None,
+            wrapped_saved: None,
+            wrapped_card: Rect::NOTHING,
+            wrapped_shown: None,
             stats_scroll: None,
             header_sub: egui::Rect::NOTHING,
             nav_mark: None,
@@ -1243,7 +1263,14 @@ impl App {
             return;
         }
         // In a book, next and previous move by chapter and forward and back by 5 s.
+        let slides = matches!(self.view, View::Wrapped(_)) && self.mini.is_none();
         for id in ["toggle", "next", "previous", "forward", "back", "volume_up", "volume_down", "bookmark", "mini", "layout", "settings"] {
+            if slides && (id == "forward" || id == "back") {
+                if hit(id) {
+                    self.wrapped_step(if id == "forward" { 1 } else { -1 });
+                }
+                continue;
+            }
             if hit(id) {
                 self.action(ctx, id);
             }
@@ -1717,7 +1744,7 @@ impl App {
         // Steps: one shot per theme on the album page, then views, then the Deck.
         let find = |s: &App, prefix: &str| s.lib.books.iter().position(|b| b.title.starts_with(prefix));
         let salt = find(self, "Salt").unwrap_or(0);
-        let views: [(&str, View, bool, Option<usize>); 29] = [
+        let views: [(&str, View, bool, Option<usize>); 34] = [
             ("songs", View::Songs, false, None),
             ("albums", View::Albums, false, None),
             ("artists", View::Artists, false, None),
@@ -1742,6 +1769,13 @@ impl App {
             ("mid-switch", View::Albums, false, Some(1)),
             ("stats", View::Stats, false, Some(8)),
             ("stats-end", View::Stats, false, Some(10)),
+            // Wrapped for this year (the history the stats shot made): the opening, the song of
+            // the year, the personality, the audiobooks and the card at the end.
+            ("wrapped", View::Wrapped(0), false, Some(9)),
+            ("wrapped-song", View::Wrapped(0), false, Some(2)),
+            ("wrapped-persona", View::Wrapped(0), false, Some(11)),
+            ("wrapped-books", View::Wrapped(0), false, Some(5)),
+            ("wrapped-end", View::Wrapped(0), false, Some(0)),
             // Settings, after a look of the listener's own: another accent, solid glass, LED
             // meters, compact rows.
             ("look", View::Songs, false, Some(0)),
@@ -1759,7 +1793,7 @@ impl App {
         let wait = if mid.starts_with("mid-") { if since > 0.15 { 2 } else { usize::MAX } } else { 45 };
         // The theme reveal is shot while the new scene is still coming in.
         let ready = ready || (mid == "mid-switch" && self.loaded);
-        if st.started && st.step < total && ready && self.stats_job.is_none() && st.frames > wait && shots_done == st.asked {
+        if st.started && st.step < total && ready && self.stats_job.is_none() && self.wrapped_job.is_none() && self.wrapped_goto.is_none() && self.wrapped_shown.is_none_or(|s| s.elapsed().as_secs_f32() > 1.4) && st.frames > wait && shots_done == st.asked {
             let name = if st.step < n {
                 if self.t.index != st.step {
                     self.set_theme(ctx, st.step);
@@ -1817,6 +1851,15 @@ impl App {
                     }
                     if name == "stats-end" {
                         self.stats_scroll = Some(f32::MAX);
+                    }
+                    if let Some(which) = name.strip_prefix("wrapped") {
+                        self.wrapped_goto = Some(match which {
+                            "" => "intro",
+                            "-song" => "song",
+                            "-persona" => "persona",
+                            "-books" => "books",
+                            _ => "last",
+                        });
                     }
                     self.prefs.section = section;
                     // The book views: a book playing at 1.25×, with its chapters and bookmarks.
