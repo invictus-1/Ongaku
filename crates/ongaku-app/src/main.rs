@@ -13,6 +13,8 @@ mod icons;
 mod keys;
 mod library;
 mod motion;
+mod perf;
+mod sampler;
 mod scene;
 mod settings;
 mod store;
@@ -25,6 +27,7 @@ use std::time::Instant;
 
 fn main() -> eframe::Result {
     let t0 = Instant::now();
+    perf::start(t0);
     let folders: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let selftest = std::env::var_os("ONGAKU_SELFTEST").map(PathBuf::from);
     if let Some(dir) = &selftest

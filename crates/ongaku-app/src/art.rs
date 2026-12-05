@@ -11,16 +11,21 @@ use resvg::{tiny_skia, usvg};
 
 use crate::theme::{Theme, hex};
 
-/// Thumbnails for tiles, rows and the player bar (art-md at 1.5×); large for the hero and Deck.
+/// Small for list rows, thumbnails for tiles and the player bar (art-md at 1.5×), large for the
+/// hero and Deck.
+const SMALL_PX: u32 = 96;
 const THUMB_PX: u32 = 256;
 const LARGE_PX: u32 = 512;
 const PLACEHOLDER_PX: u32 = 256;
 /// Textures kept: enough for a screen of tiles and some scrolling either way.
+const KEEP_SMALL: usize = 240;
 const KEEP_THUMBS: usize = 160;
 const KEEP_LARGE: usize = 6;
+const UPLOADS_PER_FRAME: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Size {
+    Small,
     Thumb,
     Large,
 }
@@ -28,6 +33,7 @@ pub enum Size {
 impl Size {
     fn px(self) -> u32 {
         match self {
+            Size::Small => SMALL_PX,
             Size::Thumb => THUMB_PX,
             Size::Large => LARGE_PX,
         }
@@ -35,7 +41,14 @@ impl Size {
 
     /// The size to load for art drawn `points` wide.
     pub fn for_points(points: f32, ppp: f32) -> Self {
-        if points * ppp <= THUMB_PX as f32 + 8.0 { Size::Thumb } else { Size::Large }
+        let px = points * ppp;
+        if px <= SMALL_PX as f32 + 4.0 {
+            Size::Small
+        } else if px <= THUMB_PX as f32 + 8.0 {
+            Size::Thumb
+        } else {
+            Size::Large
+        }
     }
 }
 
@@ -58,13 +71,13 @@ fn look_key(t: &Theme) -> u64 {
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 enum Key {
     Cover(u64, Size),
-    Placeholder(u32, u64),
+    Placeholder(u32, u64, bool),
     Logo(u64),
 }
 
 enum Job {
     Cover { key: u64, size: Size, file: PathBuf, stamp: i64 },
-    Placeholder { hash: u32, theme: Box<Theme> },
+    Placeholder { hash: u32, theme: Box<Theme>, small: bool },
 }
 
 struct Done {
@@ -111,7 +124,7 @@ impl ArtCache {
                     while let Ok(job) = jobs.recv() {
                         let done = match job {
                             Job::Cover { key, size, file, stamp } => Done { key: Key::Cover(key, size), image: load_cover(key, size, &file, stamp) },
-                            Job::Placeholder { hash, theme } => Done { key: Key::Placeholder(hash, look_key(&theme)), image: Some((placeholder(hash, &theme), None)) },
+                            Job::Placeholder { hash, theme, small } => Done { key: Key::Placeholder(hash, look_key(&theme), small), image: Some((placeholder(hash, &theme, small), None)) },
                         };
                         if dtx.send(done).is_err() {
                             break;
@@ -127,7 +140,9 @@ impl ArtCache {
     /// Takes finished images and lets go of textures not drawn for a while.
     pub fn poll(&mut self, ctx: &egui::Context) {
         self.frame += 1;
-        while let Ok(d) = self.rx.try_recv() {
+        // A few covers a frame: a screenful arriving at once would make one long frame of uploads.
+        for _ in 0..UPLOADS_PER_FRAME {
+            let Ok(d) = self.rx.try_recv() else { break };
             let name = format!("{:?}", d.key);
             let entry = match d.image {
                 Some((img, tint)) => Entry::Ready(ctx.load_texture(name, img, TextureOptions::LINEAR), tint),
@@ -136,11 +151,14 @@ impl ArtCache {
             let used = self.map.get(&d.key).map_or(self.frame, |e| e.1);
             self.map.insert(d.key, (entry, used));
         }
-        for (keep, pick) in [(KEEP_THUMBS, Size::Thumb), (KEEP_LARGE, Size::Large)] {
+        if !self.rx.is_empty() {
+            ctx.request_repaint();
+        }
+        for (keep, pick) in [(KEEP_SMALL, Size::Small), (KEEP_THUMBS, Size::Thumb), (KEEP_LARGE, Size::Large)] {
             let mut ready: Vec<(u64, Key)> = self
                 .map
                 .iter()
-                .filter(|(k, e)| matches!(e.0, Entry::Ready(..)) && (matches!(k, Key::Cover(_, s) if *s == pick) || (pick == Size::Thumb && matches!(k, Key::Placeholder(..)))))
+                .filter(|(k, e)| matches!(e.0, Entry::Ready(..)) && (matches!(k, Key::Cover(_, s) if *s == pick) || (pick == Size::Thumb && matches!(k, Key::Placeholder(_, _, false))) || (pick == Size::Small && matches!(k, Key::Placeholder(_, _, true)))))
                 .map(|(k, e)| (e.1, k.clone()))
                 .collect();
             if ready.len() > keep {
@@ -176,19 +194,28 @@ impl ArtCache {
             }
         };
         if state == 1 {
-            return self.placeholder(c.title, theme).map(|id| (id, None));
+            return self.placeholder_at(c.title, theme, size == Size::Small).map(|id| (id, None));
         }
-        let other = Key::Cover(c.key, if size == Size::Thumb { Size::Large } else { Size::Thumb });
-        if let Some((Entry::Ready(t, tint), used)) = self.map.get_mut(&other) {
-            *used = frame;
-            return Some((t.id(), *tint));
+        for other in [Size::Thumb, Size::Large, Size::Small] {
+            if other == size {
+                continue;
+            }
+            if let Some((Entry::Ready(t, tint), used)) = self.map.get_mut(&Key::Cover(c.key, other)) {
+                *used = frame;
+                return Some((t.id(), *tint));
+            }
         }
         None
     }
 
     pub fn placeholder(&mut self, title: &str, theme: &Theme) -> Option<TextureId> {
+        self.placeholder_at(title, theme, false)
+    }
+
+    /// `small`: drawn at the list rows' size.
+    fn placeholder_at(&mut self, title: &str, theme: &Theme, small: bool) -> Option<TextureId> {
         let frame = self.frame;
-        let key = Key::Placeholder(hash(title), look_key(theme));
+        let key = Key::Placeholder(hash(title), look_key(theme), small);
         match self.map.get_mut(&key) {
             Some((Entry::Ready(t, _), used)) => {
                 *used = frame;
@@ -197,7 +224,7 @@ impl ArtCache {
             Some(_) => None,
             None => {
                 self.map.insert(key, (Entry::Loading, frame));
-                let _ = self.tx.send(Job::Placeholder { hash: hash(title), theme: Box::new(*theme) });
+                let _ = self.tx.send(Job::Placeholder { hash: hash(title), theme: Box::new(*theme), small });
                 None
             }
         }
@@ -218,7 +245,7 @@ impl ArtCache {
 
     /// The colour a cover gives the scene; the placeholder's first colour when there is none.
     pub fn tint(&self, key: u64, title: &str, theme: &Theme) -> Color32 {
-        for size in [Size::Large, Size::Thumb] {
+        for size in [Size::Large, Size::Thumb, Size::Small] {
             if let Some((Entry::Ready(_, Some(c)), _)) = self.map.get(&Key::Cover(key, size)) {
                 return *c;
             }
@@ -248,6 +275,14 @@ fn load_cover(key: u64, size: Size, file: &Path, stamp: i64) -> Option<(ColorIma
     let cached = cache_file(key, stamp, size);
     let none = cache_dir().join(format!("{key:016x}-{stamp:x}.none"));
     let img = if let Ok(img) = image::open(&cached) {
+        img
+    } else if let Some(img) = (size == Size::Small).then(|| image::open(cache_file(key, stamp, Size::Thumb)).ok()).flatten() {
+        // A row's cover from the tile's cached one: no need to open the music file again.
+        let img = img.thumbnail(SMALL_PX, SMALL_PX);
+        if let Ok(f) = std::fs::File::create(&cached) {
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(std::io::BufWriter::new(f), 90);
+            let _ = enc.encode_image(&img.to_rgb8());
+        }
         img
     } else {
         if none.exists() {
@@ -361,8 +396,9 @@ fn placeholder_svg(k: u32, t: &Theme) -> String {
     format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">{body}</svg>"#)
 }
 
-fn placeholder(k: u32, t: &Theme) -> ColorImage {
-    render_svg(&placeholder_svg(k, t), PLACEHOLDER_PX, PLACEHOLDER_PX)
+fn placeholder(k: u32, t: &Theme, small: bool) -> ColorImage {
+    let px = if small { SMALL_PX } else { PLACEHOLDER_PX };
+    render_svg(&placeholder_svg(k, t), px, px)
 }
 
 pub fn render_svg(svg: &str, w: u32, h: u32) -> ColorImage {

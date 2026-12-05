@@ -845,6 +845,11 @@ pub struct Hits {
 }
 
 impl Index {
+    #[cfg(test)]
+    fn bytes(&self) -> usize {
+        [&self.songs, &self.albums, &self.artists].iter().map(|f| f.hay.capacity() + f.starts.capacity() * 4).sum()
+    }
+
     fn new(tracks: &[Track], albums: &[Album], artists: &[Artist]) -> Self {
         let mut ix = Index::default();
         for t in tracks {
@@ -1034,6 +1039,11 @@ mod tests {
     #[ignore]
     fn hundred_thousand_songs() {
         let n = 100_000;
+        let mem = |what: &str| {
+            let (ws, private) = crate::perf::memory();
+            println!("100k memory {what}: {:.0} MB ws, {:.0} MB private", crate::perf::mb(ws), crate::perf::mb(private));
+        };
+        mem("at start");
         let t0 = Instant::now();
         let tracks = synthetic(n);
         let made = t0.elapsed();
@@ -1051,7 +1061,15 @@ mod tests {
         let seen = store.seen().unwrap();
         let stat = t3.elapsed();
         assert_eq!(seen.len(), n);
+        mem("with the invented tracks and the store's copy");
+        drop(tracks);
         let l = build(vec![PathBuf::from(FAKE_ROOT)], back, &HashMap::new(), &BookSpec::default());
+
+        drop(seen);
+        mem("with only the built library");
+        let paths: usize = l.tracks.iter().map(|t| t.path.as_os_str().len()).sum();
+        let titles: usize = l.tracks.iter().map(|t| t.title.len()).sum();
+        println!("100k: Track is {} bytes, paths {} KB, titles {} KB, index {} KB, folders {}, album track lists {} KB", std::mem::size_of::<Track>(), paths / 1024, titles / 1024, l.index.bytes() / 1024, l.folders.len(), l.albums.iter().map(|a| a.tracks.capacity() * 8).sum::<usize>() / 1024);
         println!(
             "100k: invented in {made:.0?}, stored in {wrote:.0?}, read in {read:.0?}, rescan map in {stat:.0?}, built in {:.0} ms",
             l.build_ms
@@ -1063,7 +1081,7 @@ mod tests {
             println!("100k: search {q:?}: {} songs, {} albums, {} artists in {:.2} ms", h.songs.len(), h.albums.len(), h.artists.len(), h.ms);
             worst = worst.max(h.ms);
         }
-        drop(store);
+
         let _ = std::fs::remove_dir_all(&dir);
         // One keystroke must not cost a frame.
         assert!(worst < 16.0, "search took {worst:.1} ms");

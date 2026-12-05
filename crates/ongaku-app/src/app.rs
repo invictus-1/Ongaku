@@ -131,16 +131,16 @@ struct SelfTest {
     started: bool,
     finished: bool,
     soak: Option<(usize, Instant, u64)>,
+    /// CPU seconds used when the soak phase began.
+    soak_cpu: f64,
+    /// The window, for bringing it back after the minimized soak (no frames are drawn while
+    /// minimized, so the app can't do it itself).
+    hwnd: isize,
     /// The book checks: step, when it began, a place noted along the way.
     check: Option<(usize, Instant, f64)>,
 }
 
-#[derive(Default)]
-struct Perf {
-    frames: u64,
-    total: f64,
-    worst: f64,
-}
+use crate::perf::{Perf, mb};
 
 pub struct App {
     /// The theme as drawn: `base` with the listener's look (visualizer, glow, glass, accent).
@@ -165,6 +165,8 @@ pub struct App {
     player: Player,
     media: Option<MediaControls>,
     media_rx: Receiver<Command>,
+    /// The media controls, once their thread has made them.
+    media_ready: Receiver<MediaControls>,
     store: Option<Store>,
     lib: Library,
     loader: Option<Loader>,
@@ -181,6 +183,8 @@ pub struct App {
     listen: Option<stats::Listen>,
     play_serial: u64,
     stats_view: Option<stats::StatsView>,
+    /// Figures being added up on a worker thread.
+    stats_job: Option<Receiver<Option<crate::store::Stats>>>,
     /// A scroll to make on the Stats page next frame (the self-test's second shot).
     stats_scroll: Option<f32>,
     /// Where the last page header put its subtitle, for the sort control beside it.
@@ -268,7 +272,9 @@ fn logo_svg(t: &Theme) -> String {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, folders: Vec<PathBuf>, selftest: Option<PathBuf>, t0: Instant) -> Self {
         let ctx = cc.egui_ctx.clone();
+        crate::perf::mark("App::new begins (window and GL ready)");
         theme::install_fonts(&ctx);
+        crate::perf::mark("fonts installed");
         let mut settings = if selftest.is_some() { Settings { volume: 0.0, ..Settings::default() } } else { Settings::load() };
         // A self-test reads audiobooks from ONGAKU_BOOKS (never saved).
         if selftest.is_some()
@@ -291,21 +297,34 @@ impl App {
         ctx.set_zoom_factor(settings.look.size as f32 / 100.0);
         lists::set_compact(settings.look.compact);
 
+        crate::perf::mark("settings and themes read");
         let player = Player::new().expect("audio engine");
+        crate::perf::mark("audio engine started");
         player.set_output(OutputConfig { device: settings.playback.device.clone(), exclusive: settings.playback.exclusive });
         player.set_volume(if selftest.is_some() { 0.0 } else { settings.volume });
         player.set_dsp(settings.dsp());
         let global_keys = if settings.keys.global_on && selftest.is_none() { crate::keys::Global::start(ctx.clone()) } else { None };
 
+        // Registering with Windows' media overlay takes tens of milliseconds: it happens on its
+        // own thread, and the controls arrive a few frames in.
         let (mtx, media_rx) = crossbeam_channel::unbounded();
+        let (ready_tx, media_ready) = crossbeam_channel::bounded(1);
         let mctx = ctx.clone();
-        let media = MediaControls::new(move |c| {
-            let _ = mtx.send(c);
-            mctx.request_repaint();
-        })
-        .ok();
+        let _ = std::thread::Builder::new().name("ongaku-media".into()).spawn(move || {
+            let rctx = mctx.clone();
+            if let Ok(m) = MediaControls::new(move |c| {
+                let _ = mtx.send(c);
+                mctx.request_repaint();
+            }) {
+                let _ = ready_tx.send(m);
+                rctx.request_repaint();
+            }
+        });
+        let media = None;
 
+        crate::perf::mark("hotkeys set up");
         let store = Store::open().map_err(|e| log::error!("library store: {e:#}")).ok();
+        crate::perf::mark("library store opened");
         let (liked_order, playlists) = match &store {
             Some(s) => (s.liked().unwrap_or_default(), s.playlists().unwrap_or_default()),
             None => (Vec::new(), Vec::new()),
@@ -347,6 +366,7 @@ impl App {
             player,
             media,
             media_rx,
+            media_ready,
             store,
             lib: Library::default(),
             loader,
@@ -359,6 +379,7 @@ impl App {
             listen: None,
             play_serial: 0,
             stats_view: None,
+            stats_job: None,
             stats_scroll: None,
             header_sub: egui::Rect::NOTHING,
             nav_mark: None,
@@ -387,14 +408,19 @@ impl App {
             toast: None,
             last_timeline: Instant::now(),
             restored: false,
-            testing: selftest.is_some(),
+            testing: {
+                if selftest.is_some() {
+                    crate::sampler::start();
+                }
+                selftest.is_some()
+            },
             os_motion: os_animations(),
             switch: None,
             rev: 0,
             rows_cache: Default::default(),
             selftest: selftest.map(|dir| {
                 let _ = std::fs::create_dir_all(&dir);
-                SelfTest { dir, step: 0, frames: 0, shots: Default::default(), asked: 0, log: String::new(), started: false, finished: false, soak: None, check: None }
+                SelfTest { dir, step: 0, frames: 0, shots: Default::default(), asked: 0, log: String::new(), started: false, finished: false, soak: None, soak_cpu: 0.0, hwnd: 0, check: None }
             }),
             perf: Perf::default(),
             t0,
@@ -414,6 +440,7 @@ impl App {
         };
         app.themes_seen.1 = app.theme_files();
         app.update_global_keys(&ctx);
+        crate::perf::mark("App::new done");
         app
     }
 
@@ -696,15 +723,30 @@ impl App {
             return;
         }
         self.qpos = Some(i);
-        let Some(cur) = self.current() else { return };
-        let tr = &self.lib.tracks[cur];
-        if let Some(m) = &self.media {
-            let art = self.cover(tr.album_index).and_then(crate::art::cached_large).or_else(|| crate::library::cover_bytes(&tr.path));
-            let _ = m.set_track(&MediaTrack { title: &tr.title, artist: &tr.artist, album: &tr.album, art: art.as_deref() });
-            let _ = m.set_playback(Playback::Playing);
+        if self.current().is_none() {
+            return;
         }
+        self.media_now_playing(true);
         self.last_timeline = Instant::now() - Duration::from_secs(60);
         self.save_session();
+    }
+
+    /// Tells Windows' media overlay what is playing (`starting`: a track has just begun).
+    fn media_now_playing(&mut self, starting: bool) {
+        if self.book.is_some() {
+            self.book_media();
+            return;
+        }
+        let (Some(m), Some(cur)) = (&self.media, self.current()) else { return };
+        let tr = &self.lib.tracks[cur];
+        let art = self.cover(tr.album_index).and_then(crate::art::cached_large).or_else(|| crate::library::cover_bytes(&tr.path));
+        let _ = m.set_track(&MediaTrack { title: &tr.title, artist: &tr.artist, album: &tr.album, art: art.as_deref() });
+        let _ = m.set_playback(match self.status.state {
+            _ if starting => Playback::Playing,
+            State::Playing => Playback::Playing,
+            State::Paused => Playback::Paused,
+            State::Stopped => Playback::Stopped,
+        });
     }
 
     pub(crate) fn toggle(&mut self) {
@@ -953,6 +995,12 @@ impl App {
                     self.output = Some(o);
                 }
             }
+        }
+        if self.media.is_none()
+            && let Ok(m) = self.media_ready.try_recv()
+        {
+            self.media = Some(m);
+            self.media_now_playing(false);
         }
         while let Ok(c) = self.media_rx.try_recv() {
             if let Some(b) = self.book_index() {
@@ -1295,9 +1343,16 @@ fn shuffle(v: &mut [usize]) {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let started = Instant::now();
         let ctx = ui.ctx().clone();
+        const FRAME_MARKS: [&str; 4] = ["frame 1: App::ui begins", "frame 2: App::ui begins", "frame 3: App::ui begins", "frame 4: App::ui begins"];
+        if let Some(m) = FRAME_MARKS.get(self.perf.frames as usize) {
+            crate::perf::mark(m);
+        }
+        if self.testing {
+            crate::sampler::phase(crate::sampler::IN_UI);
+        }
         if self.first_frame.is_none() {
             self.first_frame = Some(self.t0.elapsed().as_secs_f64() * 1000.0);
         }
@@ -1381,20 +1436,79 @@ impl eframe::App for App {
             }
         } else if moving {
             ctx.request_repaint_after(LIVE_FRAME);
-        } else if self.spectrum.settling() || self.strip.settling() || self.scene.fading() || self.mini.as_ref().is_some_and(|m| m.moving()) {
+        } else if self.spectrum.settling() || (deck && self.settings.look.strip && self.strip.settling()) || self.scene.fading() || self.mini.as_ref().is_some_and(|m| m.moving()) {
             ctx.request_repaint_after(Duration::from_millis(16));
         } else if self.scanning.is_some() || !self.loaded {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
         let ms = started.elapsed().as_secs_f64() * 1000.0;
+        const END_MARKS: [&str; 4] = ["frame 1: App::ui ends", "frame 2: App::ui ends", "frame 3: App::ui ends", "frame 4: App::ui ends"];
+        if let Some(m) = END_MARKS.get(self.perf.frames as usize) {
+            crate::perf::mark(m);
+        }
+        if self.testing {
+            crate::sampler::phase(crate::sampler::AFTER_UI);
+        }
         self.perf.frames += 1;
         self.perf.total += ms;
         self.perf.worst = self.perf.worst.max(ms);
+        // The self-test keeps every frame's whole cost (it is the last frame's, as eframe reports it).
+        #[cfg(windows)]
+        if let Some(st) = &mut self.selftest
+            && st.hwnd == 0
+            && let Ok(h) = raw_window_handle::HasWindowHandle::window_handle(frame)
+            && let raw_window_handle::RawWindowHandle::Win32(w) = h.as_raw()
+        {
+            st.hwnd = w.hwnd.get();
+        }
+        if self.testing
+            && let Some(cpu) = frame.info().cpu_usage
+        {
+            let atlas = ctx.fonts(|f| f.font_image_size());
+            let (textures, uploads) = {
+                let tm = ctx.tex_manager();
+                let tm = tm.read();
+                let mut new = String::new();
+                let mut seen = std::collections::HashSet::new();
+                for (id, meta) in tm.allocated() {
+                    seen.insert(*id);
+                    if !self.perf.seen.contains(id) {
+                        new += &format!(" {} {}×{};", meta.name, meta.size[0], meta.size[1]);
+                    }
+                }
+                self.perf.seen = seen;
+                (tm.num_allocated(), if new.is_empty() { new } else { format!(", new textures:{new}") })
+            };
+            let shot = if self.perf.shot_frames > 0 {
+                self.perf.shot_frames -= 1;
+                " [screenshot]"
+            } else {
+                ""
+            };
+            let pre = self.perf.hook.map_or(0.0, |h| started.saturating_duration_since(h).as_secs_f64() * 1000.0);
+            let label = format!("{:?} in {}{}, font atlas {}×{}, {textures} textures{shot}, {pre:.1} ms before App::ui{uploads}", self.view, self.t.id, if self.settings.deck { ", Deck" } else { "" }, atlas[0], atlas[1]);
+            self.perf.record(cpu * 1000.0, (label, ms));
+            if self.perf.causes_on {
+                for c in ctx.repaint_causes() {
+                    *self.perf.causes.entry(c.to_string()).or_default() += 1;
+                }
+            }
+            if self.perf.frames.is_multiple_of(30) {
+                self.perf.sample_memory();
+            }
+        }
     }
 
     fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] {
         let [r, g, b, _] = self.t.p.bg.to_srgba_unmultiplied();
         [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0]
+    }
+
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, _raw: &mut egui::RawInput) {
+        if self.testing {
+            self.perf.hook = Some(Instant::now());
+            crate::sampler::phase(crate::sampler::BEFORE_UI);
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1419,6 +1533,19 @@ fn os_animations() -> bool {
 }
 
 // ---------- self-test ----------
+
+/// Brings the window back from minimized after `wait`, from another thread.
+#[cfg(windows)]
+fn restore_after(hwnd: isize, wait: Duration) {
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        use windows::Win32::UI::WindowsAndMessaging::{SW_RESTORE, ShowWindow};
+        let _ = unsafe { ShowWindow(windows::Win32::Foundation::HWND(hwnd as *mut std::ffi::c_void), SW_RESTORE) };
+    });
+}
+
+#[cfg(not(windows))]
+fn restore_after(_hwnd: isize, _wait: Duration) {}
 
 impl App {
     /// Plays the demo books through the real engine: a jump across files, 2× speed, a bookmark,
@@ -1550,6 +1677,7 @@ impl App {
         let ready = self.loaded && self.scanning.is_none() && self.scene.settled();
         if !st.started && ready && !self.lib.albums.is_empty() {
             st.started = true;
+            crate::perf::mark("library and scene ready");
             // A liked song or two and a playlist, so those views have something in them.
             let some: Vec<usize> = (0..self.lib.tracks.len()).step_by(3).take(6).collect();
             for &i in &some[..2] {
@@ -1583,6 +1711,8 @@ impl App {
                 st.log += &format!("search \"{query}\": {} songs in {:.2} ms\n", h.songs.len(), h.ms);
             }
             st.log += &self.selftest_books();
+            let (ws, private) = crate::perf::memory();
+            st.log += &format!("memory with the library loaded: {:.0} MB working set, {:.0} MB private\n", mb(ws), mb(private));
         }
         // Steps: one shot per theme on the album page, then views, then the Deck.
         let find = |s: &App, prefix: &str| s.lib.books.iter().position(|b| b.title.starts_with(prefix));
@@ -1629,7 +1759,7 @@ impl App {
         let wait = if mid.starts_with("mid-") { if since > 0.15 { 2 } else { usize::MAX } } else { 45 };
         // The theme reveal is shot while the new scene is still coming in.
         let ready = ready || (mid == "mid-switch" && self.loaded);
-        if st.started && st.step < total && ready && st.frames > wait && shots_done == st.asked {
+        if st.started && st.step < total && ready && self.stats_job.is_none() && st.frames > wait && shots_done == st.asked {
             let name = if st.step < n {
                 if self.t.index != st.step {
                     self.set_theme(ctx, st.step);
@@ -1720,15 +1850,19 @@ impl App {
             st.log += &format!("{name}: scene rendered in {:.1} ms\n", self.scene.last_render_ms);
             let (dir, shots) = (st.dir.clone(), st.shots.clone());
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
-                let [wd, ht] = img.size;
-                let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-                if let Some(buf) = image::RgbaImage::from_raw(wd as u32, ht as u32, rgba) {
-                    let _ = buf.save(dir.join(&name));
-                }
-                shots.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let (dir, name, shots) = (dir.clone(), name.clone(), shots.clone());
+                std::thread::spawn(move || {
+                    let [wd, ht] = img.size;
+                    let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+                    if let Some(buf) = image::RgbaImage::from_raw(wd as u32, ht as u32, rgba) {
+                        let _ = buf.save(dir.join(&name));
+                    }
+                    shots.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                });
             })));
             st.asked += 1;
             st.step += 1;
+            self.perf.shot_frames = 2;
             st.frames = 0;
         }
         let soak_secs: f64 = std::env::var("ONGAKU_SELFTEST_SOAK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
@@ -1740,26 +1874,39 @@ impl App {
                     self.set_theme(ctx, 6);
                     self.player.play();
                     st.log += &format!("soak: playing from {:.1} s\n", self.t0.elapsed().as_secs_f64());
+                    crate::sampler::stop();
                     st.soak = Some((0, Instant::now(), self.perf.frames));
+                    st.soak_cpu = crate::perf::cpu_seconds();
                 }
-                Some((0, at, f0)) if at.elapsed().as_secs_f64() > soak_secs => {
-                    let fps = (self.perf.frames - f0) as f64 / at.elapsed().as_secs_f64();
-                    st.log += &format!("soak: {fps:.1} frames/s while playing\nsoak: paused from {:.1} s\n", self.t0.elapsed().as_secs_f64());
-                    self.player.pause();
-                    st.soak = Some((1, Instant::now(), self.perf.frames));
-                }
-                Some((1, at, f0)) if at.elapsed().as_secs_f64() > soak_secs => {
-                    let fps = (self.perf.frames - f0) as f64 / at.elapsed().as_secs_f64();
-                    st.log += &format!("soak: {fps:.2} frames/s while paused\n");
-                    st.soak = Some((2, Instant::now(), self.perf.frames));
+                Some((phase, at, f0)) if phase < 3 && at.elapsed().as_secs_f64() > soak_secs => {
+                    let secs = at.elapsed().as_secs_f64();
+                    let fps = (self.perf.frames - f0) as f64 / secs;
+                    let cpu = 100.0 * (crate::perf::cpu_seconds() - st.soak_cpu) / secs;
+                    let what = ["playing", "paused", "playing, minimized"][phase];
+                    st.log += &format!("soak: {fps:.1} frames/s and {cpu:.1}% of one core while {what}\n");
+                    match phase {
+                        0 => self.player.pause(),
+                        1 => {
+                            self.player.play();
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                            restore_after(st.hwnd, Duration::from_secs_f64(soak_secs + 0.5));
+                        }
+                        _ => {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                            self.player.pause();
+                        }
+                    }
+                    st.soak = Some((phase + 1, Instant::now(), self.perf.frames));
+                    self.perf.causes_on = phase == 0;
+                    st.soak_cpu = crate::perf::cpu_seconds();
+                    let _ = std::fs::write(st.dir.join("selftest.txt"), &st.log);
                 }
                 _ => {}
             }
-            if st.soak.is_some_and(|s| s.0 < 2) {
+            if st.soak.is_some_and(|s| s.0 < 3) {
                 self.selftest = Some(st);
-                if self.status.state != State::Playing {
-                    ctx.request_repaint_after(Duration::from_millis(500));
-                }
+                // A tick to end each phase on time, even minimized (the app's own minimized tick).
+                ctx.request_repaint_after(Duration::from_secs(1));
                 return;
             }
         }
@@ -1770,6 +1917,7 @@ impl App {
         }
         if st.step >= total && shots_done == st.asked && !st.finished {
             st.finished = true;
+            crate::perf::mark("self-test done");
             let avg = self.perf.total / self.perf.frames.max(1) as f64;
             st.log += &format!(
                 "first frame {:.0} ms after launch\nframes {}: average {:.2} ms, worst {:.2} ms of UI work\n",
@@ -1777,6 +1925,17 @@ impl App {
                 self.perf.frames,
                 avg,
                 self.perf.worst
+            );
+            st.log += &self.perf.summary();
+            st.log += &crate::perf::timeline();
+            st.log += &crate::sampler::report();
+            let (ws, private) = crate::perf::memory();
+            st.log += &format!(
+                "memory: {:.0} MB working set, {:.0} MB private now; peak {:.0} MB working set, {:.0} MB private\n",
+                mb(ws),
+                mb(private),
+                mb(self.perf.peak.0),
+                mb(self.perf.peak.1)
             );
             let _ = std::fs::write(st.dir.join("selftest.txt"), &st.log);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

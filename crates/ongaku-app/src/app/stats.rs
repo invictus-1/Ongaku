@@ -188,35 +188,57 @@ impl App {
 
     // ---------- the page ----------
 
-    fn build_stats(&self) -> Option<StatsView> {
-        let s = self.store.as_ref()?.stats().ok()?;
+    /// Asks a worker thread for the figures (the queries take tens of milliseconds on a long
+    /// history); the page keeps showing the last ones until they arrive.
+    fn ask_stats(&mut self, ctx: &egui::Context) {
+        if self.stats_job.is_some() || self.store.is_none() {
+            return;
+        }
+        self.listen_write();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new().name("ongaku-stats".into()).spawn(move || {
+            let s = crate::store::Store::open().and_then(|db| db.stats()).map_err(|e| log::warn!("stats: {e:#}")).ok();
+            let _ = tx.send(s);
+            ctx.request_repaint();
+        });
+        if spawned.is_ok() {
+            self.stats_job = Some(rx);
+        }
+    }
+
+    /// Ties the figures to the library: only songs with any listening are looked at.
+    fn build_stats(&self, s: Stats) -> StatsView {
         let tracks = &self.lib.tracks;
-        let n = tracks.len();
-        let index: HashMap<&std::path::Path, usize> = tracks.iter().enumerate().map(|(i, t)| (t.path.as_path(), i)).collect();
-        let (mut secs, mut plays, mut last) = (vec![0f64; n], vec![0u32; n], vec![0i64; n]);
+        let mut by: HashMap<usize, (f64, u32, i64)> = HashMap::new();
         for (p, x) in &s.secs {
-            if let Some(&i) = index.get(p.as_path()) {
-                secs[i] += x;
+            if let Some(i) = self.lib.find(p) {
+                by.entry(i).or_default().0 += x;
             }
         }
         for (p, c, l) in &s.plays_by_path {
-            if let Some(&i) = index.get(p.as_path()) {
-                plays[i] = *c;
-                last[i] = *l;
+            if let Some(i) = self.lib.find(p) {
+                let e = by.entry(i).or_default();
+                e.1 = *c;
+                e.2 = *l;
             }
         }
-        let mut songs: Vec<usize> = (0..n).filter(|&i| plays[i] > 0 || secs[i] >= 30.0).collect();
-        songs.sort_by(|&a, &b| plays[b].cmp(&plays[a]).then(secs[b].total_cmp(&secs[a])));
-        let top_songs = songs.iter().take(10).map(|&i| (i, plays[i], secs[i])).collect();
+        let secs = |i: usize| by.get(&i).map_or(0.0, |e| e.0);
+        let plays = |i: usize| by.get(&i).map_or(0, |e| e.1);
+        let last = |i: usize| by.get(&i).map_or(0, |e| e.2);
+        let mut songs: Vec<usize> = by.keys().copied().filter(|&i| plays(i) > 0 || secs(i) >= 30.0).collect();
+        songs.sort_unstable();
+        songs.sort_by(|&a, &b| plays(b).cmp(&plays(a)).then(secs(b).total_cmp(&secs(a))));
+        let top_songs = songs.iter().take(10).map(|&i| (i, plays(i), secs(i))).collect();
         let mut artists: HashMap<String, (f64, u32)> = HashMap::new();
         let mut albums: HashMap<usize, (f64, u32)> = HashMap::new();
         for &i in &songs {
             let a = artists.entry(tracks[i].credited().to_string()).or_default();
-            a.0 += secs[i];
-            a.1 += plays[i];
+            a.0 += secs(i);
+            a.1 += plays(i);
             let b = albums.entry(tracks[i].album_index).or_default();
-            b.0 += secs[i];
-            b.1 += plays[i];
+            b.0 += secs(i);
+            b.1 += plays(i);
         }
         let mut top_artists: Vec<(String, f64, u32)> = artists.into_iter().filter(|(k, _)| !k.is_empty()).map(|(k, (s, p))| (k, s, p)).collect();
         top_artists.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.2.cmp(&a.2)));
@@ -225,22 +247,30 @@ impl App {
         top_albums.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.2.cmp(&a.2)));
         top_albums.truncate(5);
         let cutoff = s.now - 60 * 86_400;
-        let mut forgotten: Vec<(usize, i64)> = self.liked.iter().filter_map(|p| index.get(p.as_path()).copied()).filter(|&i| plays[i] > 0 && last[i] < cutoff).map(|i| (i, last[i])).collect();
-        forgotten.sort_by(|a, b| plays[b.0].cmp(&plays[a.0]));
+        let mut forgotten: Vec<(usize, i64)> = self.liked.iter().filter_map(|p| self.lib.find(p)).filter(|&i| plays(i) > 0 && last(i) < cutoff).map(|i| (i, last(i))).collect();
+        forgotten.sort_by_key(|f| std::cmp::Reverse(plays(f.0)));
         forgotten.truncate(6);
         let streak = streaks(&s.days, &s.today);
-        Some(StatsView { at: Instant::now(), s, top_songs, top_artists, top_albums, forgotten, streak })
+        StatsView { at: Instant::now(), s, top_songs, top_artists, top_albums, forgotten, streak }
     }
 
     pub(crate) fn stats_page(&mut self, ui: &mut Ui, inner: Rect, src: GlassSource) {
+        if let Some(rx) = &self.stats_job
+            && let Ok(s) = rx.try_recv()
+        {
+            self.stats_job = None;
+            if let Some(s) = s {
+                self.stats_view = Some(self.build_stats(s));
+            }
+        }
         if self.stats_view.as_ref().is_none_or(|v| v.at.elapsed() > Duration::from_secs(15)) {
-            self.listen_write();
-            self.stats_view = self.build_stats();
+            self.ask_stats(&ui.ctx().clone());
         }
         ui.ctx().request_repaint_after(Duration::from_secs(15));
         let t = self.t;
         let Some(v) = self.stats_view.take() else {
-            self.header(ui, inner, "Library", "Stats", "Stats need the library store, which couldn't be opened.", false);
+            let note = if self.stats_job.is_some() { "Adding up your listening…" } else { "Stats need the library store, which couldn't be opened." };
+            self.header(ui, inner, "Library", "Stats", note, false);
             return;
         };
         let s = &v.s;

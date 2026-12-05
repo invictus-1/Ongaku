@@ -247,8 +247,13 @@ pub fn install_fonts(ctx: &egui::Context) {
     let fallbacks: Vec<String> = [("cjk", "YuGothM.ttc"), ("symbols", "seguisym.ttf")]
         .into_iter()
         .filter_map(|(k, f)| {
-            let bytes = std::fs::read(dir.join(f)).ok()?;
-            defs.font_data.insert(k.to_string(), FontData::from_owned(bytes).into());
+            let bytes = map_file(&dir.join(f))?;
+            let mut fd = FontData::from_static(bytes);
+            // Yu Gothic's tall line metrics put its glyphs above the Latin baseline: bring them down.
+            if k == "cjk" {
+                fd.tweak.y_offset_factor = 0.3;
+            }
+            defs.font_data.insert(k.to_string(), fd.into());
             Some(k.to_string())
         })
         .collect();
@@ -259,6 +264,35 @@ pub fn install_fonts(ctx: &egui::Context) {
         defs.families.insert(FontFamily::Name(key.into()), chain(key));
     }
     ctx.set_fonts(defs);
+}
+
+/// A file mapped into memory for the rest of the run: Windows reads in only the parts used, and
+/// they don't count against the app (the Japanese fallback alone is 14 MB).
+#[cfg(windows)]
+fn map_file(path: &std::path::Path) -> Option<&'static [u8]> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY};
+    let file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len() as usize;
+    if len == 0 {
+        return None;
+    }
+    unsafe {
+        let mapping = CreateFileMappingW(HANDLE(file.as_raw_handle()), None, PAGE_READONLY, 0, 0, None).ok()?;
+        let view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+        // The view keeps the mapping alive; neither is ever unmapped.
+        let _ = CloseHandle(mapping);
+        if view.Value.is_null() {
+            return None;
+        }
+        Some(std::slice::from_raw_parts(view.Value as *const u8, len))
+    }
+}
+
+#[cfg(not(windows))]
+fn map_file(path: &std::path::Path) -> Option<&'static [u8]> {
+    Some(std::fs::read(path).ok()?.leak())
 }
 
 pub fn semibold() -> FontFamily {
