@@ -5,6 +5,7 @@ mod deck;
 mod lists;
 mod mini;
 mod prefs;
+mod stats;
 mod views;
 
 use std::collections::HashSet;
@@ -47,6 +48,7 @@ pub(crate) enum View {
     /// The Audiobooks page showing this book.
     Book(usize),
     Bookmarks,
+    Stats,
     Settings,
 }
 
@@ -64,6 +66,7 @@ impl View {
             View::Shelf | View::Book(_) => "shelf".into(),
             View::Bookmarks => "bookmarks".into(),
             View::Settings => "settings".into(),
+            View::Stats => "stats".into(),
             View::Search | View::Themes => "songs".into(),
         }
     }
@@ -79,6 +82,7 @@ impl View {
             "shelf" => View::Shelf,
             "bookmarks" => View::Bookmarks,
             "settings" => View::Settings,
+            "stats" => View::Stats,
             _ => s.strip_prefix("playlist:").and_then(|i| i.parse().ok()).map_or(View::Songs, View::Playlist),
         }
     }
@@ -172,8 +176,13 @@ pub struct App {
     /// Library indices; the engine's queue is the same list of paths.
     queue: Vec<usize>,
     qpos: Option<usize>,
-    /// The track being heard and the furthest point reached in it, for play counts.
-    heard: Option<(usize, f64)>,
+    /// What is being heard, for listening time and play counts; `play_serial` moves on with
+    /// every new play.
+    listen: Option<stats::Listen>,
+    play_serial: u64,
+    stats_view: Option<stats::StatsView>,
+    /// A scroll to make on the Stats page next frame (the self-test's second shot).
+    stats_scroll: Option<f32>,
     /// Where the last page header put its subtitle, for the sort control beside it.
     pub(crate) header_sub: egui::Rect,
     lists: Lists,
@@ -340,7 +349,10 @@ impl App {
             history: Vec::new(),
             queue: Vec::new(),
             qpos: None,
-            heard: None,
+            listen: None,
+            play_serial: 0,
+            stats_view: None,
+            stats_scroll: None,
             header_sub: egui::Rect::NOTHING,
             lists: Lists::default(),
             status: Status::default(),
@@ -645,28 +657,15 @@ impl App {
         self.toast("Removed from queue", Some(Undo::Queue(before, self.qpos)));
     }
 
-    /// The track that just ended counts as a play if it was mostly heard.
-    fn count_heard(&mut self) {
-        if let Some((prev, furthest)) = self.heard.take()
-            && let Some(tr) = self.lib.tracks.get(prev)
-            && furthest >= (tr.duration * 0.5).min(30.0)
-        {
-            if let Some(s) = &self.store {
-                let _ = s.add_play(&tr.path);
-            }
-        }
-    }
-
     fn on_track(&mut self, i: usize) {
+        self.play_serial += 1;
         if let Some(now) = &mut self.book {
             now.file = i;
             self.book_media();
             return;
         }
-        self.count_heard();
         self.qpos = Some(i);
         let Some(cur) = self.current() else { return };
-        self.heard = Some((cur, 0.0));
         let tr = &self.lib.tracks[cur];
         if let Some(m) = &self.media {
             let art = self.cover(tr.album_index).and_then(crate::art::cached_large).or_else(|| crate::library::cover_bytes(&tr.path));
@@ -955,9 +954,6 @@ impl App {
             }
             self.sleep_tick(ctx);
         }
-        if let Some((_, furthest)) = &mut self.heard {
-            *furthest = furthest.max(self.status.position);
-        }
         if let Some(m) = &self.media {
             if prev_state != self.status.state {
                 let _ = m.set_playback(match self.status.state {
@@ -1001,7 +997,6 @@ impl App {
             }
             self.queue = q;
             self.qpos = pos;
-            self.heard = self.heard.and_then(|(i, f)| map(i).map(|n| (n, f)));
             let fix = |v: View| -> View {
                 match v {
                     View::Album(a) => old.albums.get(a).and_then(|al| self.lib.album_by_key(al.key)).map_or(View::Albums, View::Album),
@@ -1101,7 +1096,7 @@ impl App {
         self.queue = q;
         self.qpos = Some(pos);
         self.player.set_queue_paused(self.queue_paths(), pos, position);
-        self.heard = Some((self.queue[pos], position));
+        self.play_serial += 1;
     }
 
     // ---------- keys ----------
@@ -1289,6 +1284,7 @@ impl eframe::App for App {
         let live = mode == crate::settings::SceneMode::Full && self.mini.is_none() && scene::has_live(&t);
         // Settings is where the look is chosen, so its scene keeps moving with the music paused.
         let ambient = live && !playing && !minimized && self.view == View::Settings;
+        self.listen_tick();
         let moving = playing || ambient;
         if moving {
             self.time += dt as f64;
@@ -1365,6 +1361,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.listen_write();
         self.save_book();
         self.save_session();
         self.save_settings();
@@ -1533,7 +1530,7 @@ impl App {
         // Steps: one shot per theme on the album page, then views, then the Deck.
         let find = |s: &App, prefix: &str| s.lib.books.iter().position(|b| b.title.starts_with(prefix));
         let salt = find(self, "Salt").unwrap_or(0);
-        let views: [(&str, View, bool, Option<usize>); 23] = [
+        let views: [(&str, View, bool, Option<usize>); 25] = [
             ("songs", View::Songs, false, None),
             ("albums", View::Albums, false, None),
             ("artists", View::Artists, false, None),
@@ -1550,6 +1547,8 @@ impl App {
             ("book-liner", View::Book(salt), false, Some(1)),
             ("bookmarks", View::Bookmarks, false, Some(6)),
             ("deck-book", View::Shelf, true, Some(5)),
+            ("stats", View::Stats, false, Some(8)),
+            ("stats-end", View::Stats, false, Some(10)),
             // Settings, after a look of the listener's own: another accent, solid glass, LED
             // meters, compact rows.
             ("look", View::Songs, false, Some(0)),
@@ -1601,6 +1600,17 @@ impl App {
                     }
                     if mini {
                         self.toggle_mini(ctx);
+                    }
+                    if name == "stats"
+                        && let Some(s) = &self.store
+                    {
+                        let songs: Vec<PathBuf> = self.lib.tracks.iter().take(40).map(|t| t.path.clone()).collect();
+                        let book = self.lib.books.first().and_then(|b| b.files.first()).map(|f| f.path.clone());
+                        let _ = s.seed_demo_listens(&songs, book.as_deref());
+                        self.stats_view = None;
+                    }
+                    if name == "stats-end" {
+                        self.stats_scroll = Some(f32::MAX);
                     }
                     self.prefs.section = section;
                     // The book views: a book playing at 1.25×, with its chapters and bookmarks.

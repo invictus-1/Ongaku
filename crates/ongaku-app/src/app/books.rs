@@ -186,7 +186,7 @@ impl App {
         if self.book_index() != Some(b) {
             self.save_book();
         }
-        self.count_heard();
+        self.play_serial += 1;
         self.queue.clear();
         self.qpos = None;
         self.rev += 1;

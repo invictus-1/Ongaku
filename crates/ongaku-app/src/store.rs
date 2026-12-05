@@ -63,6 +63,31 @@ pub struct Playlist {
     pub items: Vec<PathBuf>,
 }
 
+/// What the Stats page is made from (see `Store::stats`).
+#[derive(Clone, Debug, Default)]
+pub struct Stats {
+    /// Seconds of music this hour, today, this month, this year and in all.
+    pub music: [f64; 5],
+    /// Plays in the same periods.
+    pub plays: [u64; 5],
+    pub book_secs: f64,
+    pub books_finished: u32,
+    /// The day of the first listen kept, as a local date.
+    pub since: Option<String>,
+    /// Music by hour of the day, and by day of the week (0 is Sunday).
+    pub by_hour: [f64; 24],
+    pub by_weekday: [f64; 7],
+    /// The last twelve months, oldest first: ("2026-12", seconds).
+    pub months: Vec<(String, f64)>,
+    /// Today and every day with any music, as local dates ("2026-12-04").
+    pub today: String,
+    pub days: Vec<String>,
+    /// Seconds of listening, and (plays, last played), by file.
+    pub secs: Vec<(PathBuf, f64)>,
+    pub plays_by_path: Vec<(PathBuf, u32, i64)>,
+    pub now: i64,
+}
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS tracks (
     id INTEGER PRIMARY KEY,
@@ -89,6 +114,12 @@ CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS books (id TEXT PRIMARY KEY, position REAL NOT NULL, speed REAL NOT NULL, finished INTEGER NOT NULL, last INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS bookmarks (id INTEGER PRIMARY KEY, book TEXT NOT NULL, time REAL NOT NULL, note TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS book_albums (key INTEGER PRIMARY KEY);
+-- Listening, a minute or less at a time: what played, from when, for how many seconds.
+CREATE TABLE IF NOT EXISTS listens (id INTEGER PRIMARY KEY, path TEXT NOT NULL, book INTEGER NOT NULL, started INTEGER NOT NULL, seconds REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS listens_started ON listens (started);
+-- Each counted play, with its time, so plays can be counted by period.
+CREATE TABLE IF NOT EXISTS play_events (path TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS play_events_at ON play_events (at);
 ";
 
 /// Schema 2 added the narrator (composer tag) and embedded chapters to tracks. Stored files are
@@ -335,11 +366,123 @@ impl Store {
     }
 
     pub fn add_play(&self, path: &Path) -> Result<()> {
-        self.db.execute(
-            "INSERT INTO plays (path, count, last) VALUES (?1, 1, ?2) ON CONFLICT(path) DO UPDATE SET count = count + 1, last = ?2",
-            params![path_str(path), now()],
-        )?;
+        let (p, at) = (path_str(path), now());
+        self.db.execute("INSERT INTO plays (path, count, last) VALUES (?1, 1, ?2) ON CONFLICT(path) DO UPDATE SET count = count + 1, last = ?2", params![p, at])?;
+        self.db.execute("INSERT INTO play_events (path, at) VALUES (?1, ?2)", params![p, at])?;
         Ok(())
+    }
+
+    /// The self-test's invented listening history: most days of the last ten months, a few
+    /// sittings a day, the first songs played most. Only into a history under an hour long.
+    pub fn seed_demo_listens(&self, songs: &[PathBuf], book: Option<&Path>) -> Result<()> {
+        let heard: f64 = self.db.query_row("SELECT COALESCE(SUM(seconds), 0) FROM listens", [], |r| r.get(0))?;
+        if songs.is_empty() || heard > 3600.0 {
+            return Ok(());
+        }
+        let now = now();
+        let midnight = now - now.rem_euclid(86_400);
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut rnd = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let tx = self.db.unchecked_transaction()?;
+        for day in 0..300i64 {
+            if day > 12 && rnd() % 10 < 3 {
+                continue;
+            }
+            for _ in 0..1 + rnd() % 3 {
+                let hour = [8, 12, 17, 19, 20, 21, 21, 22, 23, 1][(rnd() % 10) as usize];
+                let mut at = midnight - day * 86_400 + hour * 3600 + (rnd() % 3600) as i64;
+                if at > now - 3600 {
+                    at = now - 3600 + (rnd() % 1800) as i64;
+                }
+                for _ in 0..3 + rnd() % 8 {
+                    let k = ((rnd() % 1000) as f64 / 1000.0).powi(2) * songs.len() as f64;
+                    let p = path_str(&songs[k as usize % songs.len()]);
+                    let secs = 150.0 + (rnd() % 120) as f64;
+                    tx.execute("INSERT INTO listens (path, book, started, seconds) VALUES (?1, 0, ?2, ?3)", params![p, at, secs])?;
+                    tx.execute("INSERT INTO plays (path, count, last) VALUES (?1, 1, ?2) ON CONFLICT(path) DO UPDATE SET count = count + 1, last = MAX(last, ?2)", params![p, at])?;
+                    tx.execute("INSERT INTO play_events (path, at) VALUES (?1, ?2)", params![p, at])?;
+                    at += secs as i64;
+                }
+                if let Some(b) = book.filter(|_| rnd() % 4 == 0) {
+                    tx.execute("INSERT INTO listens (path, book, started, seconds) VALUES (?1, 1, ?2, ?3)", params![path_str(b), at, 900.0 + (rnd() % 1800) as f64])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Seconds of listening to `path` from `started` (seconds since 1970).
+    pub fn add_listen(&self, path: &Path, book: bool, started: i64, seconds: f64) -> Result<()> {
+        self.db.execute("INSERT INTO listens (path, book, started, seconds) VALUES (?1, ?2, ?3, ?4)", params![path_str(path), book, started, seconds])?;
+        Ok(())
+    }
+
+    /// Everything the Stats page shows, in local time. A few small queries over indexed tables.
+    pub fn stats(&self) -> Result<Stats> {
+        let db = &self.db;
+        let mut s = Stats::default();
+        // The start of this hour, day, month and year, then the beginning of time.
+        let b: [i64; 4] = db.query_row(
+            "SELECT CAST(strftime('%s', strftime('%Y-%m-%d %H:00:00', 'now', 'localtime'), 'utc') AS INTEGER),
+                    CAST(strftime('%s', 'now', 'localtime', 'start of day', 'utc') AS INTEGER),
+                    CAST(strftime('%s', 'now', 'localtime', 'start of month', 'utc') AS INTEGER),
+                    CAST(strftime('%s', 'now', 'localtime', 'start of year', 'utc') AS INTEGER)",
+            [],
+            |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?]),
+        )?;
+        for (i, from) in b.iter().copied().chain([i64::MIN]).enumerate() {
+            s.music[i] = db.query_row("SELECT COALESCE(SUM(seconds), 0) FROM listens WHERE book = 0 AND started >= ?1", [from], |r| r.get(0))?;
+            s.plays[i] = db.query_row("SELECT COUNT(*) FROM play_events WHERE at >= ?1", [from], |r| r.get::<_, i64>(0))? as u64;
+        }
+        // Plays counted before play times were kept still count for all time.
+        let total: i64 = db.query_row("SELECT COALESCE(SUM(count), 0) FROM plays", [], |r| r.get(0))?;
+        s.plays[4] = s.plays[4].max(total as u64);
+        s.book_secs = db.query_row("SELECT COALESCE(SUM(seconds), 0) FROM listens WHERE book = 1", [], |r| r.get(0))?;
+        s.books_finished = db.query_row("SELECT COUNT(*) FROM books WHERE finished = 1", [], |r| r.get(0))?;
+        s.since = db.query_row("SELECT date(MIN(started), 'unixepoch', 'localtime') FROM listens WHERE book = 0", [], |r| r.get(0))?;
+        let mut st = db.prepare("SELECT CAST(strftime('%H', started, 'unixepoch', 'localtime') AS INTEGER), CAST(strftime('%w', started, 'unixepoch', 'localtime') AS INTEGER), SUM(seconds) FROM listens WHERE book = 0 GROUP BY 1, 2")?;
+        for row in st.query_map([], |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)? as usize, r.get::<_, f64>(2)?)))? {
+            let (h, d, secs) = row?;
+            s.by_hour[h.min(23)] += secs;
+            s.by_weekday[d.min(6)] += secs;
+        }
+        let this_month: String = db.query_row("SELECT strftime('%Y-%m', 'now', 'localtime')", [], |r| r.get(0))?;
+        let (mut y, mut m): (i32, i32) = (this_month[..4].parse().unwrap_or(2026), this_month[5..].parse().unwrap_or(1));
+        let mut months = Vec::new();
+        for _ in 0..12 {
+            months.push(format!("{y:04}-{m:02}"));
+            m -= 1;
+            if m == 0 {
+                m = 12;
+                y -= 1;
+            }
+        }
+        months.reverse();
+        let mut per: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+        let mut st = db.prepare("SELECT strftime('%Y-%m', started, 'unixepoch', 'localtime'), SUM(seconds) FROM listens WHERE book = 0 AND started >= ?1 GROUP BY 1")?;
+        for row in st.query_map([b[3] - 400 * 86_400], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))? {
+            let (k, v) = row?;
+            per.insert(k, v);
+        }
+        s.months = months.into_iter().map(|k| {
+            let v = per.get(&k).copied().unwrap_or(0.0);
+            (k, v)
+        }).collect();
+        s.today = db.query_row("SELECT date('now', 'localtime')", [], |r| r.get(0))?;
+        let mut st = db.prepare("SELECT DISTINCT date(started, 'unixepoch', 'localtime') FROM listens WHERE book = 0 ORDER BY 1")?;
+        s.days = st.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<_>>()?;
+        let mut st = db.prepare("SELECT path, SUM(seconds) FROM listens WHERE book = 0 GROUP BY path")?;
+        s.secs = st.query_map([], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get::<_, f64>(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut st = db.prepare("SELECT path, count, last FROM plays")?;
+        s.plays_by_path = st.query_map([], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get::<_, u32>(1)?, r.get::<_, i64>(2)?)))?.collect::<rusqlite::Result<_>>()?;
+        s.now = now();
+        Ok(s)
     }
 
     pub fn plays(&self) -> Result<Vec<(PathBuf, u32)>> {
@@ -395,6 +538,33 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listening_adds_up_by_period() {
+        let dir = std::env::temp_dir().join(format!("ongaku-stats-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Store::open_at(&dir.join("t.db")).unwrap();
+        let (a, b, bk) = (Path::new(r"C:\m\a.flac"), Path::new(r"C:\m\b.flac"), Path::new(r"C:\b\1.m4b"));
+        let t = now();
+        s.add_listen(a, false, t - 30, 25.0).unwrap();
+        s.add_listen(b, false, t - 400 * 86_400, 100.0).unwrap();
+        s.add_listen(bk, true, t - 60, 50.0).unwrap();
+        s.add_play(a).unwrap();
+        s.add_play(a).unwrap();
+        let st = s.stats().unwrap();
+        // Today, and in all; the book apart.
+        assert_eq!(st.music[1], 25.0);
+        assert_eq!(st.music[4], 125.0);
+        assert_eq!(st.book_secs, 50.0);
+        assert_eq!((st.plays[1], st.plays[4]), (2, 2));
+        assert_eq!(st.by_hour.iter().sum::<f64>(), 125.0);
+        assert_eq!(st.months.len(), 12);
+        assert_eq!(st.days.len(), 2);
+        assert_eq!(st.days.last(), Some(&st.today));
+        assert_eq!(st.plays_by_path.len(), 1);
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn tracks_playlists_and_likes_round_trip() {
