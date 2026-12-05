@@ -55,6 +55,10 @@ impl Source {
             .ok_or_else(|| anyhow!("no audio codec parameters"))?;
         let rate = params.sample_rate.ok_or_else(|| anyhow!("unknown sample rate"))?;
         let channels = params.channels.as_ref().map(|c| c.count()).unwrap_or(2) as u16;
+        // A header that says 0 Hz or no channels would stall the output (no device opens).
+        if rate == 0 || channels == 0 {
+            return Err(anyhow!("the file says it has {rate} Hz and {channels} channels"));
+        }
         let decoder = symphonia::default::get_codecs()
             .make_audio_decoder(params, &AudioDecoderOptions::default())
             .context("unsupported codec")?;

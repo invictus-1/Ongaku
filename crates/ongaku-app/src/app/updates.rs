@@ -27,6 +27,8 @@ pub(crate) struct Updates {
 }
 
 struct Download {
+    /// What's being downloaded: a later check can show a different release.
+    asset: update::Asset,
     got: Arc<AtomicU64>,
     size: u64,
     rx: Receiver<Result<PathBuf, String>>,
@@ -64,6 +66,10 @@ impl App {
         if self.perf.frames == 30 && !self.testing {
             update::tidy();
             update::note_installed();
+            // A settings file that didn't fully read: say so, once.
+            if let Some(n) = crate::settings::load_note() {
+                self.toast(&n, None);
+            }
         }
         if self.perf.frames == 30 && !self.testing && self.settings.startup.check_updates {
             let last = self.store.as_ref().and_then(|s| s.get("update-checked")).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
@@ -81,6 +87,12 @@ impl App {
             {
                 self.toast(&format!("Ongaku {} is out. Settings › Updates has it.", rel.label()), None);
             }
+            // A download of another release than the one now shown is dropped.
+            if let (Some(d), Ok(Some(rel))) = (&self.updates.download, &r)
+                && rel.asset.as_ref().map(|a| &a.url) != Some(&d.asset.url)
+            {
+                self.updates.download = None;
+            }
             self.updates.result = Some((r, Instant::now()));
         }
         if let Some(d) = &mut self.updates.download
@@ -96,6 +108,7 @@ impl App {
 
     fn start_download(&mut self, ctx: &egui::Context, rel: &Release) {
         let Some(a) = rel.asset.clone() else { return };
+        let keep = a.clone();
         let got = Arc::new(AtomicU64::new(0));
         let (tx, rx) = crossbeam_channel::bounded(1);
         let (g, ctx) = (got.clone(), ctx.clone());
@@ -104,7 +117,8 @@ impl App {
             let _ = tx.send(r);
             ctx.request_repaint();
         });
-        self.updates.download = Some(Download { got, size: rel.asset.as_ref().map_or(0, |a| a.size), rx, done: None });
+        let asset = keep;
+        self.updates.download = Some(Download { size: asset.size, asset, got, rx, done: None });
     }
 
     /// Puts the new version in place (or runs its setup) and starts it; this one closes.
@@ -224,7 +238,7 @@ impl App {
                 let label = if a.installer { "Run the installer" } else { "Restart to finish" };
                 let (go, gr) = w::button(ui, &mut self.icons, &t, "update-restart", at, label, Some("check"), true);
                 if go.clicked() {
-                    let installer = a.installer;
+                    let installer = self.updates.download.as_ref().map_or(a.installer, |d| d.asset.installer);
                     self.finish_update(&ctx, file, installer);
                 }
                 gr.right() + SPACE_2
@@ -240,7 +254,7 @@ impl App {
         };
         if !page.is_empty() {
             let (gh, _) = w::button(ui, &mut self.icons, &t, "update-page", pos2(gh_x, y), "See on GitHub", None, false);
-            if gh.clicked() {
+            if gh.clicked() && page.starts_with("https://github.com/") {
                 let _ = std::process::Command::new("explorer").arg(&page).spawn();
             }
         }

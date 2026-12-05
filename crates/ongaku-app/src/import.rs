@@ -97,13 +97,38 @@ fn m3u(text: &str, fallback: &str, base: &Path) -> Found {
         if let Some(n) = line.strip_prefix("#PLAYLIST:") {
             name = Some(n.trim().to_string());
         }
-        if line.is_empty() || line.starts_with('#') || line.contains("://") {
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
+        // VLC and others write local files as file:/// URLs; other URLs are streams.
+        let line = match line.strip_prefix("file:///") {
+            Some(rest) => percent_decode(rest),
+            None if line.contains("://") => continue,
+            None => line.to_string(),
+        };
         let p = PathBuf::from(line.replace('/', "\\"));
         items.push(if p.is_absolute() { p } else { base.join(p) });
     }
     Found { name: name.filter(|n| !n.is_empty()).unwrap_or_else(|| fallback.to_string()), items }
+}
+
+/// `%20` and friends back to the characters (UTF-8).
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && let Some(v) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Folders to add so that `files` show up: each file's folder, but where two or more of those
@@ -153,9 +178,9 @@ mod tests {
 
     #[test]
     fn reads_m3u_with_relative_paths() {
-        let f = m3u("#EXTM3U\n#PLAYLIST:Road trip\n#EXTINF:200,Maren Vale - Glass\nWeather/01 Glass.flac\nD:\\Other\\x.mp3\nhttps://example.com/a.mp3\n", "list", Path::new("D:\\Music"));
+        let f = m3u("#EXTM3U\n#PLAYLIST:Road trip\n#EXTINF:200,Maren Vale - Glass\nWeather/01 Glass.flac\nD:\\Other\\x.mp3\nhttps://example.com/a.mp3\nfile:///E:/Rips/Ida%20Rennick/02%20Salt.flac\n", "list", Path::new("D:\\Music"));
         assert_eq!(f.name, "Road trip");
-        assert_eq!(f.items, [PathBuf::from("D:\\Music\\Weather\\01 Glass.flac"), PathBuf::from("D:\\Other\\x.mp3")]);
+        assert_eq!(f.items, [PathBuf::from("D:\\Music\\Weather\\01 Glass.flac"), PathBuf::from("D:\\Other\\x.mp3"), PathBuf::from("E:\\Rips\\Ida Rennick\\02 Salt.flac")]);
     }
 
     #[test]

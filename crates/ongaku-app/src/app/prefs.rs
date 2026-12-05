@@ -35,6 +35,8 @@ pub(crate) struct Prefs {
     pub devices: Option<Vec<ongaku_engine::OutputDevice>>,
     /// What the last playlist import did.
     pub import: Option<super::importer::Report>,
+    /// AIMP's playlists as last read, and when (read again every few seconds, not every frame).
+    pub aimp: Option<(std::time::Instant, Vec<crate::import::Found>)>,
 }
 
 /// Row heights.
@@ -796,7 +798,7 @@ impl App {
             let roots: Vec<_> = self.settings.roots.iter().filter(|r| r.as_path() != root).cloned().collect();
             self.settings.roots = roots.clone();
             self.save_settings();
-            self.loader = Some(crate::library::load(roots, self.book_spec(), ctx.clone()));
+            self.loader = Some(if roots.is_empty() { crate::library::load_without_folders(self.book_spec(), ctx.clone()) } else { crate::library::load(roots, self.book_spec(), ctx.clone()) });
             self.scanning = Some((0, 0));
         }
         self.toast(&format!("Stopped reading {}", root.display()), None);

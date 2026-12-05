@@ -374,7 +374,9 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
             if let Some((_, e)) = eq.as_mut() {
                 e.reset();
             }
-            if let Some(c) = cur.take() {
+            // A chunk already of this generation (taken while no device was open) is the new
+            // song's first: keep it.
+            if let Some(c) = cur.take_if(|c| c.generation != g) {
                 let _ = recycle.try_send(c.data);
             }
             if let Some(d) = dev.as_mut() {
@@ -539,6 +541,10 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
             let frames = &c.data[offset..offset + take * ch];
             tapped.extend_from_slice(frames);
             let target = volume * c.loudness.factor(dsp.replay_gain, dsp.preamp);
+            // Never carry a broken gain into the next song.
+            if !gain.is_finite() {
+                gain = if target.is_finite() { target } else { 1.0 };
+            }
             if let Some((_, e)) = eq.as_mut() {
                 frame_buf.resize(ch, 0.0);
                 for frame in frames.chunks_exact(ch) {

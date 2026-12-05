@@ -224,16 +224,23 @@ impl Drop for Loader {
 }
 
 pub fn load(roots: Vec<PathBuf>, spec: BookSpec, ctx: egui::Context) -> Loader {
-    start(roots, spec, ctx, false)
+    start(roots, spec, ctx, false, false)
+}
+
+/// After the listener removed their last folder: with no folders left, the songs that were in
+/// them go too. (`load` with no folders keeps them: an empty list may only mean the settings
+/// couldn't be read.)
+pub fn load_without_folders(spec: BookSpec, ctx: egui::Context) -> Loader {
+    start(Vec::new(), spec, ctx, false, true)
 }
 
 /// A rescan while the library is already showing (a watched folder changed): sends a new
 /// library only if something changed.
 pub fn rescan(roots: Vec<PathBuf>, spec: BookSpec, ctx: egui::Context) -> Loader {
-    start(roots, spec, ctx, true)
+    start(roots, spec, ctx, true, false)
 }
 
-fn start(roots: Vec<PathBuf>, spec: BookSpec, ctx: egui::Context, quiet: bool) -> Loader {
+fn start(roots: Vec<PathBuf>, spec: BookSpec, ctx: egui::Context, quiet: bool, forget: bool) -> Loader {
     let (tx, rx) = crossbeam_channel::unbounded();
     let stop = Arc::new(AtomicBool::new(false));
     let scanned = Arc::new(AtomicBool::new(false));
@@ -241,7 +248,7 @@ fn start(roots: Vec<PathBuf>, spec: BookSpec, ctx: egui::Context, quiet: bool) -
     std::thread::Builder::new()
         .name("ongaku-library".into())
         .spawn(move || {
-            if let Err(e) = run(roots, spec, &tx, &ctx, &stop2, &scanned2, quiet) {
+            if let Err(e) = run(roots, spec, &tx, &ctx, &stop2, &scanned2, quiet, forget) {
                 log::error!("library: {e:#}");
             }
             scanned2.store(true, Ordering::Relaxed);
@@ -251,7 +258,8 @@ fn start(roots: Vec<PathBuf>, spec: BookSpec, ctx: egui::Context, quiet: bool) -
     Loader { rx, stop, scanned }
 }
 
-fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMsg>, ctx: &egui::Context, stop: &AtomicBool, scanned: &AtomicBool, quiet: bool) -> anyhow::Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMsg>, ctx: &egui::Context, stop: &AtomicBool, scanned: &AtomicBool, quiet: bool, forget: bool) -> anyhow::Result<()> {
     let mut store = Store::open()?;
     let plays: HashMap<PathBuf, (u32, i64)> = store.plays()?.into_iter().map(|(p, n, last)| (p, (n, last))).collect();
     // A quiet rescan has a library showing already, so the stored one isn't needed.
@@ -290,9 +298,12 @@ fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMs
     // Gone: stored tracks not found, unless their root is offline (an unplugged drive keeps its music).
     let found: std::collections::HashSet<&Path> = files.iter().map(|f| f.0.as_path()).collect();
     let online: Vec<&PathBuf> = all_roots.iter().filter(|r| r.is_dir()).collect();
+    // Songs outside every folder go (a folder was removed), but never all of them because the
+    // folder list came up empty, unless the listener removed the last folder themselves.
+    let outside_goes = forget || !all_roots.is_empty();
     let removed: Vec<i64> = seen
         .iter()
-        .filter(|(p, _)| !found.contains(p.as_path()) && (online.iter().any(|r| p.starts_with(r)) || !all_roots.iter().any(|r| p.starts_with(r))))
+        .filter(|(p, _)| !found.contains(p.as_path()) && (online.iter().any(|r| p.starts_with(r)) || (outside_goes && !all_roots.iter().any(|r| p.starts_with(r)))))
         .map(|(_, s)| s.id)
         .collect();
     let total = todo.len();
@@ -309,7 +320,9 @@ fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMs
                     s.spawn(move || {
                         part.iter()
                             .map(|(p, m, sz)| {
-                                let mut t = read_track(p);
+                                // A tag reader that panics on a broken file costs that one
+                                // file its tags, not the rest of the batch.
+                                let mut t = std::panic::catch_unwind(|| read_track(p)).unwrap_or_else(|_| bare_track(p));
                                 (t.mtime, t.size) = (*m, *sz);
                                 let n = done.fetch_add(1, Ordering::Relaxed) + 1;
                                 if n % 64 == 0 {
@@ -408,9 +421,14 @@ pub fn codec_name(ext_or_name: &str) -> &'static str {
     }
 }
 
-fn read_track(path: &Path) -> Track {
+/// A song known only by its name and folder.
+fn bare_track(path: &Path) -> Track {
     let folder = path.parent().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut t = Track { path: path.to_path_buf(), title: stem(path).into(), album: folder.into(), disc: 1, ..Default::default() };
+    Track { path: path.to_path_buf(), title: stem(path).into(), album: folder.into(), disc: 1, ..Default::default() }
+}
+
+fn read_track(path: &Path) -> Track {
+    let mut t = bare_track(path);
     t.codec = codec_name(path.extension().and_then(|e| e.to_str()).unwrap_or(""));
     let Ok(f) = lofty::read_from_path(path) else {
         return t;

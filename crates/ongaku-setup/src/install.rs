@@ -26,14 +26,20 @@ pub struct Places {
 impl Places {
     /// This user's real places: an existing install's folder, else `%LOCALAPPDATA%\Programs\Ongaku`.
     pub fn real() -> Places {
-        let env = |k: &str| std::env::var_os(k).map(PathBuf::from).unwrap_or_default();
-        let dir = installed(UNINSTALL_KEY).map(|i| i.dir).unwrap_or_else(|| env("LOCALAPPDATA").join("Programs").join("Ongaku"));
+        // Windows' own answer first; the environment only if it has none. Never a relative path.
+        let place = |f: Folder, var: &str| known_folder(f).or_else(|| std::env::var_os(var).map(PathBuf::from)).filter(|p| p.is_absolute());
+        let local = place(Folder::LocalAppData, "LOCALAPPDATA");
+        let roaming = place(Folder::RoamingAppData, "APPDATA");
+        let dir = installed(UNINSTALL_KEY)
+            .map(|i| i.dir)
+            .or_else(|| local.as_ref().map(|l| l.join("Programs").join("Ongaku")))
+            .unwrap_or_else(|| PathBuf::from(r"C:\Ongaku"));
         Places {
             dir,
-            start_menu: known_folder(Folder::Programs).unwrap_or_else(|| env("APPDATA").join(r"Microsoft\Windows\Start Menu\Programs")),
-            desktop: known_folder(Folder::Desktop).unwrap_or_else(|| env("USERPROFILE").join("Desktop")),
+            start_menu: place(Folder::Programs, "").unwrap_or_else(|| roaming.clone().unwrap_or_default().join(r"Microsoft\Windows\Start Menu\Programs")),
+            desktop: place(Folder::Desktop, "").unwrap_or_default(),
             key: UNINSTALL_KEY.into(),
-            data: vec![env("APPDATA").join("Ongaku"), env("LOCALAPPDATA").join("Ongaku")],
+            data: [roaming, local].into_iter().flatten().map(|d| d.join("Ongaku")).collect(),
         }
     }
 
@@ -137,6 +143,11 @@ pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Share
         let _ = std::fs::remove_file(&old);
     }
     std::fs::rename(&new, &target).map_err(|e| cant_write(dir, &e))?;
+    // Installed somewhere new: the copy in the old folder goes (its uninstaller would now
+    // remove this one).
+    if let Some(old) = installed(&places.key).map(|i| i.dir).filter(|o| !same_file(o, dir)) {
+        let _ = remove_files(&old);
+    }
 
     report(job, 0.6, "Adding the licences and the uninstaller");
     let lic = dir.join("licenses");
@@ -189,21 +200,8 @@ pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Share
 /// `data` is set. Music is never touched.
 pub fn uninstall(places: &Places, data: bool, job: &Shared) -> Result<(), String> {
     report(job, 0.05, "Removing Ongaku");
-    let dir = &places.dir;
     let exe = places.exe();
-    if exe.exists() {
-        std::fs::remove_file(&exe).map_err(|_| "Ongaku is still open. Close it, then try again.".to_string())?;
-    }
-    for f in ["Ongaku.exe.old", "Ongaku.exe.new", UNINSTALLER] {
-        let _ = std::fs::remove_file(dir.join(f));
-    }
-    let lic = dir.join("licenses");
-    for (name, _) in LICENCES {
-        let _ = std::fs::remove_file(lic.join(name));
-    }
-    let _ = std::fs::remove_dir(&lic);
-    // Only an empty folder goes: someone may have put Ongaku in a folder of their own.
-    let _ = std::fs::remove_dir(dir);
+    remove_files(&places.dir)?;
 
     report(job, 0.4, "Removing the shortcuts");
     // Only ones that open this Ongaku: a shortcut of the listener's own stays.
@@ -220,12 +218,31 @@ pub fn uninstall(places: &Places, data: bool, job: &Shared) -> Result<(), String
     if data {
         report(job, 0.75, "Removing your library and settings");
         for d in &places.data {
-            if d.file_name().is_some_and(|n| n == "Ongaku") && d.is_dir() {
+            if d.is_absolute() && d.file_name().is_some_and(|n| n == "Ongaku") && d.is_dir() {
                 std::fs::remove_dir_all(d).map_err(|e| format!("Some of Ongaku's data couldn't be removed ({e}). It's in {}.", d.display()))?;
             }
         }
     }
     job.lock().unwrap().frac = 1.0;
+    Ok(())
+}
+
+/// Ongaku's own files in `dir`, and the folder if that leaves it empty (someone may have put
+/// Ongaku in a folder of their own).
+fn remove_files(dir: &Path) -> Result<(), String> {
+    let exe = dir.join(EXE);
+    if exe.exists() {
+        std::fs::remove_file(&exe).map_err(|_| "Ongaku is still open. Close it, then try again.".to_string())?;
+    }
+    for f in ["Ongaku.exe.old", "Ongaku.exe.new", UNINSTALLER] {
+        let _ = std::fs::remove_file(dir.join(f));
+    }
+    let lic = dir.join("licenses");
+    for (name, _) in LICENCES {
+        let _ = std::fs::remove_file(lic.join(name));
+    }
+    let _ = std::fs::remove_dir(&lic);
+    let _ = std::fs::remove_dir(dir);
     Ok(())
 }
 
@@ -274,6 +291,8 @@ fn shortcut(lnk: &Path, target: &Path, about: &str) -> Result<(), String> {
 enum Folder {
     Programs,
     Desktop,
+    LocalAppData,
+    RoamingAppData,
 }
 
 fn known_folder(f: Folder) -> Option<PathBuf> {
@@ -285,7 +304,7 @@ mod win {
     use std::path::{Path, PathBuf};
 
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile, STGM_READ};
-    use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Programs, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink};
+    use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_Programs, FOLDERID_RoamingAppData, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink};
     use windows::core::{HSTRING, Interface};
 
     use super::Folder;
@@ -294,6 +313,8 @@ mod win {
         let id = match f {
             Folder::Programs => &FOLDERID_Programs,
             Folder::Desktop => &FOLDERID_Desktop,
+            Folder::LocalAppData => &FOLDERID_LocalAppData,
+            Folder::RoamingAppData => &FOLDERID_RoamingAppData,
         };
         unsafe {
             let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;

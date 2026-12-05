@@ -570,8 +570,9 @@ impl App {
         if let Some(t) = self.themes.iter().find(|t| t.id == self.settings.theme) {
             self.base = *t;
         } else if self.base.index >= theme::THEME_COUNT {
+            // The custom theme in use doesn't read right now (a typo mid-edit): show the default
+            // meanwhile, but keep it chosen, so fixing the file brings it back.
             self.base = Theme::get(0);
-            self.settings.theme = self.base.id.to_string();
         }
         self.restyle(ctx);
     }
@@ -954,6 +955,7 @@ impl App {
         if let Some(s) = &self.store {
             let _ = s.delete_playlist(id);
         }
+        self.forget_imported(id);
         if self.view == View::Playlist(id) {
             self.view = View::Playlists;
         }

@@ -67,11 +67,13 @@ impl Loudness {
             ReplayGain::Album => (self.album_gain.or(self.track_gain), self.album_peak.or(self.track_peak)),
         };
         let Some(gain) = gain else { return 1.0 };
-        let k = db(gain + preamp);
-        match peak.filter(|p| *p > 0.0) {
+        // A tag can say anything ("800 dB", NaN): kept to what a real album could need.
+        let k = db((gain + preamp).clamp(-60.0, 30.0));
+        let k = match peak.filter(|p| p.is_finite() && *p > 0.0) {
             Some(p) => k.min(1.0 / p),
             None => k,
-        }
+        };
+        if k.is_finite() { k } else { 1.0 }
     }
 
     /// Reads the tags from every metadata revision the reader has (ID3, Vorbis comments, MP4,
@@ -95,7 +97,7 @@ impl Loudness {
     fn take(&mut self, tag: &Tag) {
         let number = |v: &RawValue| -> Option<f32> {
             let s = match v {
-                RawValue::Float(f) => return Some(*f as f32),
+                RawValue::Float(f) => return Some(*f as f32).filter(|f| f.is_finite()),
                 RawValue::String(s) => s.to_string(),
                 RawValue::StringList(l) => l.first()?.clone(),
                 _ => return None,

@@ -346,6 +346,73 @@ pub struct Sorting {
     pub albums_reversed: bool,
 }
 
+static NOTE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn note(msg: String) {
+    log::warn!("{msg}");
+    *NOTE.lock().unwrap() = Some(msg);
+}
+
+/// What went wrong reading the settings, once (to tell the listener).
+pub fn load_note() -> Option<String> {
+    NOTE.lock().ok()?.take()
+}
+
+/// Settings from JSON that doesn't fully read: each value is laid over the defaults and kept if
+/// the whole still reads, going into sections value by value. None if it isn't JSON at all.
+/// The second part names what was left out.
+fn salvage(text: &str) -> Option<(Settings, Vec<String>)> {
+    use serde_json::Value;
+    let given: Value = serde_json::from_str(text).ok()?;
+    given.as_object()?;
+    let mut acc = serde_json::to_value(Settings::default()).ok()?;
+    let mut dropped = Vec::new();
+    fn fits(v: &Value) -> bool {
+        serde_json::from_value::<Settings>(v.clone()).is_ok()
+    }
+    fn put(root: &mut Value, at: &[String], val: Value) -> bool {
+        let Some((last, parent)) = at.split_last() else { return false };
+        let mut node = root;
+        for k in parent {
+            match node.get_mut(k.as_str()) {
+                Some(n) => node = n,
+                None => return false,
+            }
+        }
+        match node.as_object_mut() {
+            Some(o) => {
+                o.insert(last.clone(), val);
+                true
+            }
+            None => false,
+        }
+    }
+    fn merge(acc: &mut Value, at: Vec<String>, val: &Value, dropped: &mut Vec<String>) {
+        let mut trial = acc.clone();
+        if put(&mut trial, &at, val.clone()) && fits(&trial) {
+            *acc = trial;
+            return;
+        }
+        match val.as_object() {
+            Some(o) if !o.is_empty() => {
+                for (k, v) in o {
+                    let mut next = at.clone();
+                    next.push(k.clone());
+                    merge(acc, next, v, dropped);
+                }
+            }
+            _ => dropped.push(at.join(".")),
+        }
+    }
+    if let Some(o) = given.as_object() {
+        for (k, v) in o {
+            merge(&mut acc, vec![k.clone()], v, &mut dropped);
+        }
+    }
+    let s = serde_json::from_value(acc).ok()?;
+    Some((s, dropped))
+}
+
 /// `%APPDATA%\Ongaku`.
 pub fn dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Ongaku"))
@@ -358,17 +425,32 @@ impl Settings {
 
     pub fn load_from(dir: &Path) -> Self {
         let json = dir.join("settings.json");
-        match std::fs::read_to_string(&json) {
-            Ok(text) => match serde_json::from_str::<Settings>(&text) {
-                Ok(s) => s.clean(),
-                Err(e) => {
-                    // Keep the broken file for the listener to fix; start from the defaults.
-                    log::warn!("settings.json: {e}");
-                    let _ = std::fs::rename(&json, dir.join("settings.json.bad"));
-                    Self::default()
-                }
-            },
-            Err(_) => std::fs::read_to_string(dir.join("settings.txt")).map_or_else(|_| Self::default(), |t| Self::from_txt(&t)),
+        let bytes = match std::fs::read(&json) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return std::fs::read_to_string(dir.join("settings.txt")).map_or_else(|_| Self::default(), |t| Self::from_txt(&t));
+            }
+            Err(e) => {
+                note(format!("settings.json couldn't be read ({e}), so Ongaku started with its defaults."));
+                return Self::default();
+            }
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        if let Ok(s) = serde_json::from_str::<Settings>(&text) {
+            return s.clean();
+        }
+        // A hand edit went wrong: a copy of the file is kept to fix, and everything that still
+        // reads is kept rather than starting over (a reset would also forget the music folders).
+        let _ = std::fs::copy(&json, dir.join("settings.json.bad"));
+        match salvage(&text) {
+            Some((s, dropped)) => {
+                note(format!("Part of settings.json couldn't be read ({}), so that part is back to its defaults. The file as it was is in settings.json.bad.", dropped.join(", ")));
+                s.clean()
+            }
+            None => {
+                note("settings.json couldn't be read, so Ongaku started with its defaults. The file as it was is in settings.json.bad.".into());
+                Self::default()
+            }
         }
     }
 
@@ -447,6 +529,26 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bad_value_keeps_the_rest() {
+        let dir = std::env::temp_dir().join(format!("ongaku-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = Settings { roots: vec![PathBuf::from("D:/Music")], volume: 0.5, ..Settings::default() };
+        let mut v = serde_json::to_value(&good).unwrap();
+        v["look"]["glass"] = serde_json::Value::String("frosty-nonsense".into());
+        v["volume"] = serde_json::Value::String("loud".into());
+        std::fs::write(dir.join("settings.json"), v.to_string()).unwrap();
+        let s = Settings::load_from(&dir);
+        assert_eq!(s.roots, good.roots);
+        assert!(dir.join("settings.json.bad").is_file() && dir.join("settings.json").is_file());
+        assert!(load_note().is_some_and(|n| n.contains("volume") && n.contains("look.glass")), "the note names what was left out");
+        // Not JSON at all: defaults, the file kept.
+        std::fs::write(dir.join("settings.json"), "{ roots: oops").unwrap();
+        assert_eq!(Settings::load_from(&dir).roots, Vec::<PathBuf>::new());
+        assert!(dir.join("settings.json").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("ongaku-settings-{name}-{}", std::process::id()));

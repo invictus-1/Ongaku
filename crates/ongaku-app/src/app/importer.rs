@@ -38,7 +38,15 @@ impl App {
         let mut ours: Vec<i64> = self.store.as_ref().and_then(|s| s.get(IMPORTED)).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
         let mut r = Report { from: from.to_string(), ..Default::default() };
         let mut outside = Vec::new();
-        for f in found {
+        // Two lists with one name in a single import (two "playlist.m3u") both come over.
+        let mut used: HashSet<String> = HashSet::new();
+        for mut f in found {
+            let base = f.name.clone();
+            let mut n = 2;
+            while !used.insert(f.name.clone()) {
+                f.name = format!("{base} ({n})");
+                n += 1;
+            }
             let mut seen = HashSet::new();
             let items: Vec<PathBuf> = f.items.into_iter().filter(|p| seen.insert(p.clone())).collect();
             r.songs += items.len();
@@ -91,12 +99,26 @@ impl App {
         r
     }
 
+    /// A deleted playlist is no longer one an import made (its id may be given to a new one).
+    pub(crate) fn forget_imported(&self, id: i64) {
+        let Some(s) = &self.store else { return };
+        let mut ours: Vec<i64> = s.get(IMPORTED).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        if ours.contains(&id) {
+            ours.retain(|&o| o != id);
+            let _ = s.set(IMPORTED, &serde_json::to_string(&ours).unwrap_or_default());
+        }
+    }
+
     /// The Import section of Settings › Library.
     pub(super) fn prefs_import(&mut self, ui: &mut Ui) {
         let t = self.t;
         self.section_title(ui, "Import");
-        let aimp = import::aimp_dir();
-        let found = aimp.as_deref().map(import::aimp_playlists).unwrap_or_default();
+        let stale = self.prefs.aimp.as_ref().is_none_or(|(at, _)| at.elapsed().as_secs() >= 5);
+        if stale {
+            let found = import::aimp_dir().as_deref().map(import::aimp_playlists).unwrap_or_default();
+            self.prefs.aimp = Some((std::time::Instant::now(), found));
+        }
+        let found = self.prefs.aimp.as_ref().map(|(_, f)| f.clone()).unwrap_or_default();
         let desc = if found.is_empty() {
             "No AIMP playlists were found on this PC. A playlist file works too (below).".to_string()
         } else {

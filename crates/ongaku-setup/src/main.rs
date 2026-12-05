@@ -34,9 +34,15 @@ fn main() -> eframe::Result {
             let mut cmd = std::process::Command::new(&tmp);
             cmd.args(["--uninstall", "--from-temp"]);
             if has("--quiet") {
+                // A script waits for the answer: pass the copy's on.
                 cmd.arg("--quiet");
-            }
-            if cmd.spawn().is_ok() {
+                if let Ok(status) = cmd.status() {
+                    // The copy couldn't remove this exe while it waited: it goes now, and the
+                    // folder with it if that leaves it empty.
+                    remove_self_later(named_uninstall, named_uninstall);
+                    std::process::exit(status.code().unwrap_or(1));
+                }
+            } else if cmd.spawn().is_ok() {
                 return Ok(());
             }
         }
@@ -49,9 +55,9 @@ fn main() -> eframe::Result {
 
     if uninstall && has("--quiet") {
         let job = install::Shared::default();
-        let _ = install::uninstall(&places, false, &job);
-        remove_self_later(from_temp);
-        return Ok(());
+        let ok = install::uninstall(&places, false, &job).is_ok();
+        remove_self_later(from_temp, false);
+        std::process::exit(if ok { 0 } else { 1 });
     }
 
     let viewport = egui::ViewportBuilder::default()
@@ -64,12 +70,13 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
     let mode = if uninstall { app::Mode::Uninstall } else { app::Mode::Install };
     let result = eframe::run_native("Ongaku Setup", options, Box::new(move |cc| Ok(Box::new(app::Setup::new(cc, mode, places, selftest)))));
-    remove_self_later(uninstall && from_temp);
+    remove_self_later(uninstall && from_temp, false);
     result
 }
 
-/// The uninstaller's temp copy deletes itself a moment after it closes.
-fn remove_self_later(on: bool) {
+/// The uninstaller deletes itself a moment after it closes, and its folder if `folder` and it's
+/// empty by then (`rmdir` never removes a folder with anything in it).
+fn remove_self_later(on: bool, folder: bool) {
     if !on {
         return;
     }
@@ -78,7 +85,10 @@ fn remove_self_later(on: bool) {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let _ = std::process::Command::new("cmd")
             .arg("/C")
-            .raw_arg(format!("ping 127.0.0.1 -n 3 > nul & del /f /q \"{}\"", exe.display()))
+            .raw_arg(match exe.parent().filter(|_| folder) {
+                Some(dir) => format!("ping 127.0.0.1 -n 3 > nul & del /f /q \"{}\" & rmdir \"{}\"", exe.display(), dir.display()),
+                None => format!("ping 127.0.0.1 -n 3 > nul & del /f /q \"{}\"", exe.display()),
+            })
             .creation_flags(CREATE_NO_WINDOW)
             .spawn();
     }

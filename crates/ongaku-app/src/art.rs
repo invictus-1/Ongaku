@@ -292,7 +292,14 @@ fn load_cover(key: u64, size: Size, file: &Path, stamp: i64) -> Option<(ColorIma
             let _ = std::fs::write(&none, b"");
             return None;
         };
-        let img = image::load_from_memory(&bytes).ok()?;
+        // A cover claiming to be enormous isn't decoded (two art threads, each at full size).
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(10_000);
+        limits.max_image_height = Some(10_000);
+        limits.max_alloc = Some(256 << 20);
+        reader.limits(limits);
+        let img = reader.decode().ok()?;
         let px = size.px();
         let img = if img.width().max(img.height()) > px { img.thumbnail(px, px) } else { img };
         let rgb = img.to_rgb8();

@@ -89,7 +89,7 @@ fn mp4(path_: &Path) -> Option<Vec<Chapter>> {
     // Find moov at the top level without reading the audio.
     let mut off = 0u64;
     let moov = loop {
-        if off + 8 > len {
+        if off.saturating_add(8) > len {
             return None;
         }
         f.seek(SeekFrom::Start(off)).ok()?;
@@ -116,7 +116,8 @@ fn mp4(path_: &Path) -> Option<Vec<Chapter>> {
             f.read_exact(&mut buf).ok()?;
             break buf;
         }
-        off += size;
+        // A size from the file can't be trusted to move forward: checked, so it can't wrap.
+        off = off.checked_add(size)?;
     };
     if let Some(v) = quicktime(&moov, &mut f).filter(|v| !v.is_empty()) {
         return Some(v);
@@ -143,7 +144,7 @@ fn nero(chpl: &[u8]) -> Option<Vec<Chapter>> {
 
 fn track_id(trak: &[u8]) -> Option<u32> {
     let tkhd = child(trak, b"tkhd")?;
-    if tkhd[0] == 1 { be32(tkhd, 20) } else { be32(tkhd, 12) }
+    if *tkhd.first()? == 1 { be32(tkhd, 20) } else { be32(tkhd, 12) }
 }
 
 /// The chapter track an audio track points at through `tref/chap`: a text track whose samples
@@ -153,7 +154,7 @@ fn quicktime(moov: &[u8], f: &mut File) -> Option<Vec<Chapter>> {
     let target = traks.iter().find_map(|t| be32(path(t, &[b"tref", b"chap"])?, 0))?;
     let trak = traks.iter().find(|t| track_id(t) == Some(target))?;
     let mdhd = path(trak, &[b"mdia", b"mdhd"])?;
-    let timescale = if mdhd[0] == 1 { be32(mdhd, 20)? } else { be32(mdhd, 12)? };
+    let timescale = if *mdhd.first()? == 1 { be32(mdhd, 20)? } else { be32(mdhd, 12)? };
     if timescale == 0 {
         return None;
     }
@@ -162,11 +163,16 @@ fn quicktime(moov: &[u8], f: &mut File) -> Option<Vec<Chapter>> {
     let stts = child(stbl, b"stts")?;
     let mut starts = Vec::new();
     let mut t = 0u64;
-    for e in 0..be32(stts, 4)? as usize {
+    // No book has more than a few hundred chapters; a table claiming millions is broken.
+    const MAX: usize = 10_000;
+    'table: for e in 0..be32(stts, 4)? as usize {
         let (n, d) = (be32(stts, 8 + e * 8)?, be32(stts, 12 + e * 8)?);
-        for _ in 0..n.min(10_000) {
+        for _ in 0..n {
+            if starts.len() >= MAX {
+                break 'table;
+            }
             starts.push(t);
-            t += d as u64;
+            t = t.saturating_add(d as u64);
         }
     }
     let stsz = child(stbl, b"stsz")?;
@@ -185,6 +191,9 @@ fn quicktime(moov: &[u8], f: &mut File) -> Option<Vec<Chapter>> {
     let mut offsets = Vec::with_capacity(sizes.len());
     let mut sample = 0usize;
     for (ci, &chunk_off) in chunks.iter().enumerate() {
+        if sample >= sizes.len() {
+            break;
+        }
         let per = runs.iter().rev().find(|r| r.0 as usize <= ci + 1).map_or(1, |r| r.1);
         let mut o = chunk_off;
         for _ in 0..per {
@@ -192,7 +201,7 @@ fn quicktime(moov: &[u8], f: &mut File) -> Option<Vec<Chapter>> {
                 break;
             }
             offsets.push(o);
-            o += sizes[sample] as u64;
+            o = o.saturating_add(sizes[sample] as u64);
             sample += 1;
         }
     }
@@ -260,12 +269,17 @@ fn id3(path: &Path) -> Option<Vec<Chapter>> {
         return None;
     }
     let v4 = h[3] == 4;
-    let mut tag = vec![0u8; syncsafe(&h[6..10]) as usize];
-    f.read_exact(&mut tag).ok()?;
+    // Read only what's there: the header's size isn't trusted for an allocation.
+    let want = syncsafe(&h[6..10]) as u64;
+    let mut tag = Vec::new();
+    (&mut f).take(want).read_to_end(&mut tag).ok()?;
+    if (tag.len() as u64) < want {
+        return None;
+    }
     let mut body = &tag[..];
     if h[5] & 0x40 != 0 {
         // Extended header: its size counts itself in v2.4, not in v2.3.
-        let n = if v4 { syncsafe(&tag[..4]) as usize } else { be32(&tag, 0)? as usize + 4 };
+        let n = if v4 { syncsafe(tag.get(..4)?) as usize } else { be32(&tag, 0)? as usize + 4 };
         body = tag.get(n..)?;
     }
     let mut out = Vec::new();
@@ -285,6 +299,27 @@ fn id3(path: &Path) -> Option<Vec<Chapter>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Hostile files end quickly with no chapters: a box size that would wrap the offset back
+    /// to the start, empty tkhd/mdhd boxes, an ID3 tag claiming 256 MB.
+    #[test]
+    fn broken_files_neither_hang_nor_panic() {
+        let dir = std::env::temp_dir().join(format!("ongaku-chapters-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut wrap = bx(b"free", &[]);
+        wrap.extend_from_slice(&1u32.to_be_bytes());
+        wrap.extend_from_slice(b"mdat");
+        wrap.extend_from_slice(&(u64::MAX - 7).to_be_bytes());
+        let empty = bx(b"moov", &[bx(b"trak", &[bx(b"tref", &bx(b"chap", &1u32.to_be_bytes())), bx(b"tkhd", &[])].concat())].concat());
+        let mut id3 = b"ID3\x04\x00\x40\x7f\x7f\x7f\x7f".to_vec();
+        id3.extend_from_slice(&[0, 0]);
+        for (name, bytes) in [("wrap.m4b", wrap), ("empty.m4b", empty), ("big.mp3", id3)] {
+            let p = dir.join(name);
+            std::fs::write(&p, bytes).unwrap();
+            assert!(read(&p).is_empty(), "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn bx(typ: &[u8], payload: &[u8]) -> Vec<u8> {
         let mut v = ((payload.len() + 8) as u32).to_be_bytes().to_vec();

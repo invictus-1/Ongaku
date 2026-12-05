@@ -99,7 +99,8 @@ pub fn parse(json: &[u8]) -> Option<Release> {
 
 /// Asks GitHub for the newest release. None when there is no release to see.
 pub fn latest() -> Result<Option<Release>, String> {
-    let repo = std::env::var("ONGAKU_UPDATE_REPO").unwrap_or_else(|_| REPO.into());
+    // Another repository only for the tests: in a real build nothing outside can redirect updates.
+    let repo = if cfg!(test) { std::env::var("ONGAKU_UPDATE_REPO").unwrap_or_else(|_| REPO.into()) } else { REPO.into() };
     let (status, body) = crate::net::get(&format!("https://api.github.com/repos/{repo}/releases/latest"), 4 << 20, None)?;
     match status {
         200 => parse(&body).map(Some).ok_or_else(|| "GitHub's answer didn't make sense".into()),
@@ -113,7 +114,9 @@ pub fn latest() -> Result<Option<Release>, String> {
 /// for a setup program.
 pub fn destination(a: &Asset) -> Result<PathBuf, String> {
     if a.installer {
-        return Ok(std::env::temp_dir().join(&a.name));
+        // Only the name's last part: never a path out of the temp folder.
+        let name = Path::new(&a.name).file_name().ok_or("the release's file has no name")?;
+        return Ok(std::env::temp_dir().join(name));
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let new = exe.with_extension("exe.new");
@@ -124,17 +127,20 @@ pub fn destination(a: &Asset) -> Result<PathBuf, String> {
 
 /// Downloads a release file to `dest`, checking its size and SHA-256.
 pub fn download(a: &Asset, dest: &Path, progress: &AtomicU64) -> Result<(), String> {
-    let limit = if a.size > 0 { a.size as usize + 1 } else { 400 << 20 };
+    // A release says how big its file is and what its SHA-256 is; one that doesn't isn't trusted.
+    let Some(want) = &a.sha256 else { return Err("GitHub gave no checksum for the file, so it wasn't downloaded".into()) };
+    if a.size == 0 || a.size > 1 << 30 {
+        return Err("the release's file size doesn't make sense".into());
+    }
+    let limit = a.size as usize + 1;
     let (status, body) = crate::net::get(&a.url, limit, Some(progress))?;
     if status != 200 {
         return Err(format!("GitHub answered {status}"));
     }
-    if a.size > 0 && body.len() as u64 != a.size {
+    if body.len() as u64 != a.size {
         return Err("the download was cut short".into());
     }
-    if let Some(want) = &a.sha256
-        && crate::net::sha256(&body).as_deref() != Some(want.as_str())
-    {
+    if crate::net::sha256(&body).as_deref() != Some(want.as_str()) {
         return Err("the download doesn't match GitHub's checksum".into());
     }
     std::fs::write(dest, &body).map_err(|e| format!("couldn't save it: {e}"))

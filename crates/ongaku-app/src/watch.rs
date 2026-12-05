@@ -105,7 +105,12 @@ fn run(roots: Vec<PathBuf>, settle: Duration, stop: isize, tx: crossbeam_channel
         }
         let mut list = vec![stop];
         let mut which = Vec::new();
+        // Windows waits on at most 64 handles: past 63 folders the rest aren't watched (the scan
+        // at start-up still finds their changes), rather than nothing being watched at all.
         for (i, (_, h)) in watched.iter().enumerate() {
+            if list.len() >= 64 {
+                break;
+            }
             if let Some(h) = h {
                 list.push(*h);
                 which.push(i);
