@@ -1,6 +1,7 @@
-//! The Deck's Lyrics tab: the playing song's lyrics in place of the list. Timed lyrics follow
-//! the song (the line being sung lit, the rest scrolling past; click a line to go there); plain
-//! ones are text to scroll. They're looked for on a worker thread when the song changes.
+//! Lyrics: the Lyrics page (the bar's lyrics button, or L) and the Deck's Lyrics tab. Timed
+//! lyrics follow the song (the line being sung lit, the rest scrolling past; click a line to go
+//! there); plain ones are text to scroll. They're looked for on a worker thread when the song
+//! changes, so the bar's button can show when a song has them.
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -8,10 +9,10 @@ use std::time::Instant;
 use crossbeam_channel::Receiver;
 use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
 
-use super::App;
+use super::{App, Tab, View};
 use crate::lyrics::{self, Found, From, Lyrics};
-use crate::theme::{SPACE_2, alpha};
-use crate::ui as w;
+use crate::theme::{SPACE_2, SPACE_5, alpha};
+use crate::ui::{self as w, GlassSource};
 
 /// LRCLIB's "none" is asked again after this long, in case the song was added since.
 const RETRY_NONE: i64 = 14 * 86_400;
@@ -84,7 +85,7 @@ fn to_lrc(l: &Lyrics) -> String {
 
 impl App {
     /// Looks for the playing song's lyrics when it changes (and when online lookup is turned on).
-    fn lyrics_poll(&mut self, ctx: &egui::Context) {
+    pub(crate) fn lyrics_poll(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.lyrics.job
             && let Ok(f) = rx.try_recv()
         {
@@ -122,63 +123,168 @@ impl App {
         }
     }
 
+    /// True when the playing song has lyrics to show.
+    pub(crate) fn has_lyrics(&self) -> bool {
+        self.book_index().is_none() && matches!(self.lyrics.found, Some(Found::Lyrics(_)))
+    }
+
+    /// Opens the lyrics, or closes them if they're showing: the Lyrics page, or the Deck's tab.
+    pub(crate) fn toggle_lyrics(&mut self) {
+        if self.settings.deck {
+            self.tab = if self.tab == Tab::Lyrics { Tab::Queue } else { Tab::Lyrics };
+        } else if self.view == View::Lyrics {
+            self.back();
+        } else {
+            self.go(View::Lyrics);
+        }
+    }
+
+    /// Where the lyrics came from, for a small label.
+    fn lyrics_label(&self) -> Option<String> {
+        let Some(Found::Lyrics(l)) = &self.lyrics.found else { return None };
+        let from = match l.from {
+            From::File => "from the .lrc file",
+            From::Tag => "from the song's tags",
+            From::Online => "from LRCLIB",
+        };
+        Some(if l.synced { from.to_string() } else { format!("{from} · not timed") })
+    }
+
     /// The Lyrics tab, in the Deck's list panel (`inner` is inside its padding).
     pub(crate) fn deck_lyrics(&mut self, ui: &mut Ui, inner: Rect) {
         let t = self.t;
         let p = ui.painter().clone();
         self.lyrics_poll(ui.ctx());
         w::overline(&p, &t, "Lyrics", inner.left() + 4.0, inner.top() + 18.0);
+        if let Some(label) = self.lyrics_label() {
+            w::put_right(&p, w::line(&p, &label, w::mono(12.0), t.p.ink_faint, 260.0), inner.right() - 4.0, inner.top() + 18.0);
+        }
         let body = Rect::from_min_max(pos2(inner.left(), inner.top() + 36.0 + SPACE_2), inner.max);
-        let say = |head: &str, more: &str| {
-            let g = w::line(&p, head, w::font_sb(16.0), t.p.ink, body.width() - 48.0);
-            let r = w::put(&p, g, body.left() + 12.0, body.top() + 28.0);
-            if !more.is_empty() {
-                let g = p.layout(more.to_string(), w::font(13.0), t.p.ink_muted, (body.width() - 24.0).min(520.0));
-                p.galley(pos2(body.left() + 12.0, r.bottom() + 10.0), g, t.p.ink_muted);
+        self.lyrics_body(ui, body, false);
+    }
+
+    /// The Lyrics page: the song's cover beside its lyrics, big enough to sing along to.
+    pub(crate) fn lyrics_page(&mut self, ui: &mut Ui, inner: Rect, src: GlassSource) {
+        let t = self.t;
+        let p = ui.painter().clone();
+        self.lyrics_poll(ui.ctx());
+        let cur = if self.book_index().is_some() { None } else { self.current() };
+        let (title, sub) = match cur {
+            Some(c) => {
+                let tr = &self.lib.tracks[c];
+                (tr.title.to_string(), format!("{} · {}", tr.artist, tr.album))
             }
+            None => ("Lyrics".to_string(), "Sing along to the song that's playing".to_string()),
+        };
+        let bottom = self.header(ui, inner, "Lyrics", &title, &sub, false);
+        if let Some(label) = self.lyrics_label() {
+            w::put_right(&p, w::line(&p, &label, w::mono(12.0), t.p.ink_faint, 300.0), inner.right(), inner.top() + 7.0);
+        }
+        let panel = Rect::from_min_max(pos2(inner.left(), bottom + SPACE_5), inner.max);
+        w::glass(ui.painter(), src, panel, &t, t.c.corner, false);
+        let mut body = panel.shrink(SPACE_5);
+        // The cover at the left when there's room for it and the lines both.
+        if let Some(c) = cur
+            && body.width() >= 820.0
+        {
+            let side = (body.width() * 0.3).min(body.height() * 0.62).min(320.0);
+            let art = Rect::from_min_size(pos2(body.left(), body.top() + (body.height() - side) * 0.4), vec2(side, side));
+            let a = self.lib.tracks[c].album_index;
+            self.paint_art(ui.ctx(), &p, a, art, t.c.corner);
+            let resp = ui.interact(art, ui.scope_id().with("lyrics-art"), Sense::click());
+            w::hover_cursor(ui, &resp);
+            if resp.on_hover_text("Go to album").clicked() {
+                self.go(View::Album(a));
+            }
+            body.min.x = art.right() + SPACE_5;
+        }
+        self.lyrics_body(ui, body, true);
+    }
+
+    /// The lyrics, or what to do when there are none, in `body`; `big` for the Lyrics page.
+    fn lyrics_body(&mut self, ui: &mut Ui, body: Rect, big: bool) {
+        let t = self.t;
+        let p = ui.painter().clone();
+        let say = |head: &str, more: &str| -> Rect {
+            let (hs, ms) = if big { (22.0, 14.0) } else { (16.0, 13.0) };
+            let wrap = (body.width() - 24.0).min(560.0);
+            let hg = p.layout(head.to_string(), w::font_sb(hs), t.p.ink, wrap);
+            let mg = (!more.is_empty()).then(|| p.layout(more.to_string(), w::font(ms), t.p.ink_muted, wrap));
+            let h = hg.size().y + mg.as_ref().map_or(0.0, |g| 10.0 + g.size().y);
+            // Big: in the middle of the panel; small: at the top left, as the Deck's tabs are.
+            let (x, top) = if big { (body.center().x - wrap / 2.0, body.top() + body.height() * 0.4 - h / 2.0) } else { (body.left() + 12.0, body.top() + 18.0) };
+            let r = Rect::from_min_size(pos2(x, top), vec2(wrap, h));
+            let hx = if big { body.center().x - hg.size().x / 2.0 } else { x };
+            let hb = top + hg.size().y;
+            p.galley(pos2(hx, top), hg, t.p.ink);
+            if let Some(g) = mg {
+                let mx = if big { body.center().x - g.size().x / 2.0 } else { x };
+                p.galley(pos2(mx, hb + 10.0), g, t.p.ink_muted);
+            }
+            r
         };
         if self.book_index().is_some() {
-            return say("Audiobooks don't have lyrics.", "");
+            say("Audiobooks don't have lyrics.", "");
+            return;
         }
         if self.current().is_none() {
-            return say("Play a song to see its lyrics here.", "");
+            say("Play a song to see its lyrics here.", "");
+            return;
         }
         let found = match &self.lyrics.found {
-            None => return say("Looking for lyrics…", ""),
+            None => {
+                say("Looking for lyrics…", "");
+                return;
+            }
             Some(Found::None) => {
-                let more = if self.settings.playback.lyrics_online {
-                    "Put a .lrc file with the song's name beside it (Song.flac → Song.lrc). LRCLIB doesn't have this one either."
+                let online = self.settings.playback.lyrics_online;
+                let more = if online {
+                    "LRCLIB doesn't have this one. Put a .lrc file with the song's name beside it (Song.flac → Song.lrc) and it shows here."
                 } else {
-                    "Put a .lrc file with the song's name beside it (Song.flac → Song.lrc), or turn on Find lyrics online in Settings › Playback."
+                    "Put a .lrc file with the song's name beside it (Song.flac → Song.lrc), or let Ongaku look for lyrics online at LRCLIB."
                 };
-                return say("No lyrics for this song.", more);
+                let r = say("No lyrics for this song.", more);
+                if !online {
+                    let label = "Find lyrics online";
+                    let bw = 16.0 * 2.0 + w::line(&p, label, w::font_sb(14.0), t.p.ink, 400.0).size().x + 26.0;
+                    let x = if big { body.center().x - bw / 2.0 } else { r.left() };
+                    if w::button(ui, &mut self.icons, &t, "lyrics-online", pos2(x, r.bottom() + 18.0), label, Some("search"), true).0.clicked() {
+                        self.settings.playback.lyrics_online = true;
+                        self.save_settings();
+                    }
+                }
+                return;
             }
             Some(Found::Instrumental) => {
-                w::display(&p, &t, "Instrumental", 30.0, body.left() + 12.0, body.top() + 24.0, body.width() - 24.0, t.p.ink_muted);
+                if big {
+                    let g = w::line(&p, "Instrumental", w::font_sb(30.0), t.p.ink_muted, body.width());
+                    w::put(&p, g.clone(), body.center().x - g.size().x / 2.0, body.top() + body.height() * 0.4);
+                } else {
+                    w::display(&p, &t, "Instrumental", 30.0, body.left() + 12.0, body.top() + 24.0, body.width() - 24.0, t.p.ink_muted);
+                }
                 return;
             }
             Some(Found::Lyrics(l)) => l.clone(),
         };
-        let from = match found.from {
-            From::File => "from the .lrc file",
-            From::Tag => "from the song's tags",
-            From::Online => "from LRCLIB",
-        };
-        let label = if found.synced { from.to_string() } else { format!("{from} · not timed") };
-        w::put_right(&p, w::line(&p, &label, w::mono(12.0), t.p.ink_faint, 260.0), inner.right() - 4.0, inner.top() + 18.0);
-        self.lyrics_lines(ui, body, &found);
+        self.lyrics_lines(ui, body, &found, big);
     }
 
-    fn lyrics_lines(&mut self, ui: &mut Ui, body: Rect, l: &Lyrics) {
+    fn lyrics_lines(&mut self, ui: &mut Ui, body: Rect, l: &Lyrics, big: bool) {
         let t = self.t;
         let ctx = ui.ctx().clone();
         let p = ui.painter().with_clip_rect(body);
         let pos = self.status.position;
         let cur = l.at(pos);
         let wrap = (body.width() - 48.0).max(120.0);
-        let gap = if l.synced { 16.0 } else { 8.0 };
+        let gap = match (l.synced, big) {
+            (true, true) => 24.0,
+            (true, false) => 16.0,
+            (false, true) => 12.0,
+            (false, false) => 8.0,
+        };
         // Lay every line out once, to know where each one sits.
-        let font = |i: usize| if l.synced { w::font_sb(if Some(i) == cur { 24.0 } else { 20.0 }) } else { w::font(16.0) };
+        let (now, other, plain) = if big { (36.0, 27.0, 22.0) } else { (24.0, 20.0, 16.0) };
+        let font = |i: usize| if l.synced { w::font_sb(if Some(i) == cur { now } else { other }) } else { w::font(plain) };
         let mut tops = Vec::with_capacity(l.lines.len());
         let mut galleys = Vec::with_capacity(l.lines.len());
         let mut y = 0.0;
@@ -186,7 +292,7 @@ impl App {
             let text = if line.text.is_empty() && l.synced { "♪".to_string() } else { line.text.clone() };
             let g = p.layout(text, font(i), t.p.ink, wrap);
             tops.push(y);
-            y += g.size().y.max(if l.synced { 28.0 } else { 18.0 }) + gap;
+            y += g.size().y.max(if l.synced { other * 1.4 } else { plain * 1.1 }) + gap;
             galleys.push(g);
         }
         let total = y;

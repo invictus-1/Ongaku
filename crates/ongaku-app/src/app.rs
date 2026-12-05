@@ -57,6 +57,8 @@ pub(crate) enum View {
     /// A year of listening (0: this year).
     Wrapped(i32),
     Settings,
+    /// The playing song's lyrics, big enough to sing along to.
+    Lyrics,
 }
 
 impl View {
@@ -75,6 +77,7 @@ impl View {
             View::Settings => "settings".into(),
             View::Stats | View::Wrapped(_) => "stats".into(),
             View::Search | View::Themes => "songs".into(),
+            View::Lyrics => "lyrics".into(),
         }
     }
 
@@ -90,6 +93,7 @@ impl View {
             "bookmarks" => View::Bookmarks,
             "settings" => View::Settings,
             "stats" => View::Stats,
+            "lyrics" => View::Lyrics,
             _ => s.strip_prefix("playlist:").and_then(|i| i.parse().ok()).map_or(View::Songs, View::Playlist),
         }
     }
@@ -640,6 +644,7 @@ impl App {
                 }
             }
             "mini" => self.toggle_mini(ctx),
+            "lyrics" if self.mini.is_none() => self.toggle_lyrics(),
             "fullscreen" if self.mini.is_none() => {
                 let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
@@ -1437,7 +1442,7 @@ impl App {
         }
         // In a book, next and previous move by chapter and forward and back by 5 s.
         let slides = matches!(self.view, View::Wrapped(_)) && self.mini.is_none();
-        for id in ["toggle", "next", "previous", "forward", "back", "volume_up", "volume_down", "bookmark", "mini", "layout", "settings"] {
+        for id in ["toggle", "next", "previous", "forward", "back", "volume_up", "volume_down", "bookmark", "mini", "lyrics", "layout", "settings"] {
             if slides && (id == "forward" || id == "back") {
                 if hit(id) {
                     self.wrapped_step(if id == "forward" { 1 } else { -1 });
@@ -2072,7 +2077,7 @@ Name=Rainy evening
         let find = |s: &App, prefix: &str| s.lib.books.iter().position(|b| b.title.starts_with(prefix));
         let salt = find(self, "Salt").unwrap_or(0);
         let smart = self.playlists.iter().find(|p| p.rules.is_some()).map_or(0, |p| p.id);
-        let views: [(&str, View, bool, Option<usize>); 38] = [
+        let views: [(&str, View, bool, Option<usize>); 39] = [
             ("songs", View::Songs, false, None),
             ("albums", View::Albums, false, None),
             ("artists", View::Artists, false, None),
@@ -2087,6 +2092,8 @@ Name=Rainy evening
             ("deck-studio", View::Songs, true, Some(0)),
             // The Lyrics tab, following invented timed lyrics written beside the album's songs.
             ("deck-lyrics", View::Songs, true, Some(7)),
+            // The Lyrics page, from the .lrc files the Deck's shot wrote.
+            ("lyrics", View::Lyrics, false, Some(1)),
             ("shelf", View::Shelf, false, Some(0)),
             ("book-liner", View::Book(salt), false, Some(1)),
             ("bookmarks", View::Bookmarks, false, Some(6)),
@@ -2223,8 +2230,7 @@ Name=Rainy evening
                             let path = &self.lib.tracks[i].path;
                             let lrc = path.with_extension("lrc");
                             let step = self.lib.tracks[i].duration / (WORDS.len() as f64 + 1.0);
-                            let text: String = WORDS.iter().enumerate().map(|(k, w)| format!("[00:{:05.2}]{w}
-", 0.3 + k as f64 * step)).collect();
+                            let text: String = WORDS.iter().enumerate().map(|(k, w)| format!("[00:{:05.2}]{w}\n", 0.3 + k as f64 * step)).collect();
                             if !lrc.exists() {
                                 let _ = std::fs::write(&lrc, text);
                             }

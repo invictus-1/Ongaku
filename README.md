@@ -84,8 +84,10 @@ the order, and cap the length.
 ![Editing a smart playlist](docs/images/smart.png)
 
 ### Synced lyrics
-Lyrics scroll along with the song, the current line lights up, and clicking a line jumps
-there. They come from `.lrc` files beside your songs or from the song's own tags. You can
+Press the lyrics button beside the heart in the player bar (or **L**) for a full page of
+lyrics to sing along to: they scroll with the song, the current line lights up, and
+clicking a line jumps there. A dot on the button means the song has lyrics. In the Deck
+layout they're a tab beside the queue. They come from `.lrc` files beside your songs or from the song's own tags. You can
 also turn on [LRCLIB](https://lrclib.net) lookup to fetch lyrics online (off by default).
 
 ### Audiobooks
@@ -146,6 +148,7 @@ controls:
 | Ctrl+↑ / Ctrl+↓ | Volume |
 | Ctrl+K | Search |
 | Ctrl+M | Mini player |
+| L | Lyrics |
 | Ctrl+D | Switch between Modern and Deck |
 | F11 | Full screen |
 | B | Bookmark (in a book) |

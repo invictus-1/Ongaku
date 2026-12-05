@@ -329,6 +329,7 @@ impl App {
             View::Settings => self.settings_page(ui, inner, src),
             View::Stats => self.stats_page(ui, inner, src),
             View::Wrapped(year) => self.wrapped_page(ui, inner, src, year),
+            View::Lyrics => self.lyrics_page(ui, inner, src),
         }
     }
 
@@ -1070,7 +1071,7 @@ impl App {
                 self.go(View::Album(ai));
             }
             let tx = art.right() + 12.0;
-            let tw = left.right() - tx - 40.0;
+            let tw = left.right() - tx - 76.0;
             w::put(p, w::line(p, &title, w::font_sb(14.0), t.p.ink, tw), tx, cy - 9.0);
             let sub = if artist.is_empty() { album.to_string() } else { format!("{artist} · {album}") };
             w::put(p, w::line(p, &sub, w::font(12.0), t.p.ink_muted, tw), tx, cy + 10.0);
@@ -1078,6 +1079,24 @@ impl App {
             let lr = Rect::from_center_size(pos2(left.right() - 16.0, cy), vec2(32.0, 32.0));
             if w::icon_button(ui, &mut self.icons, &t, "bar-like", lr, if liked { "heart-filled" } else { "heart" }, 18.0, liked).clicked() {
                 self.toggle_like(&path);
+            }
+            // Lyrics, beside the heart: a dot when the song has some, so they're never a secret.
+            self.lyrics_poll(ui.ctx());
+            let yr = lr.translate(vec2(-36.0, 0.0));
+            let has = self.has_lyrics();
+            let key = crate::keys::bindings(&self.settings.keys.app, false).into_iter().find(|b| b.0 == "lyrics").and_then(|b| b.1).map(|c| c.label());
+            let tip = match (has, key) {
+                (true, Some(k)) => format!("Lyrics ({k})"),
+                (true, None) => "Lyrics".to_string(),
+                (false, Some(k)) => format!("Lyrics ({k}): none found for this song yet"),
+                (false, None) => "Lyrics: none found for this song yet".to_string(),
+            };
+            let on = self.view == View::Lyrics;
+            if w::icon_button(ui, &mut self.icons, &t, "bar-lyrics", yr, "lyrics", 18.0, on).on_hover_text(tip).clicked() {
+                self.toggle_lyrics();
+            }
+            if has && !on {
+                ui.painter().circle_filled(pos2(yr.right() - 6.0, yr.top() + 7.0), 3.5, t.p.accent);
             }
         }
 
