@@ -1521,6 +1521,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ongaku-setup"
+version = "0.2.0"
+dependencies = [
+ "eframe",
+ "egui",
+ "image",
+ "miniz_oxide 0.8.9",
+ "raw-window-handle",
+ "rfd",
+ "windows",
+]
+
+[[package]]
 name = "orbclient"
 version = "0.3.55"
 source = "registry+https://github.com/rust-lang/crates.io-index"

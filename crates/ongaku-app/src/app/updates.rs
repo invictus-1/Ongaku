@@ -61,8 +61,11 @@ impl App {
 
     /// Once a frame: the start-up check when it's due, and answers from the workers.
     pub(crate) fn updates_poll(&mut self, ctx: &egui::Context) {
-        if self.perf.frames == 30 && !self.testing && self.settings.startup.check_updates {
+        if self.perf.frames == 30 && !self.testing {
             update::tidy();
+            update::note_installed();
+        }
+        if self.perf.frames == 30 && !self.testing && self.settings.startup.check_updates {
             let last = self.store.as_ref().and_then(|s| s.get("update-checked")).and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
             if now() - last > DAILY {
                 self.check_updates(ctx, true);

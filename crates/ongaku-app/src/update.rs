@@ -161,6 +161,35 @@ pub fn tidy() {
     }
 }
 
+/// An Ongaku the setup installed shows its version in Settings › Apps; after updating itself
+/// in place it puts the new one there.
+pub fn note_installed() {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey, RegGetValueW, RegOpenKeyExW, RegSetValueExW};
+    use windows::core::HSTRING;
+    const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Ongaku";
+    let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) else { return };
+    let read = |name: &str| -> Option<String> {
+        let mut buf = vec![0u16; 1024];
+        let mut len = (buf.len() * 2) as u32;
+        let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(KEY), &HSTRING::from(name), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len)) };
+        (r == ERROR_SUCCESS).then(|| String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]))
+    };
+    let mine = read("InstallLocation").is_some_and(|l| l.trim_end_matches('\\').eq_ignore_ascii_case(&dir.display().to_string()));
+    let now = env!("CARGO_PKG_VERSION");
+    if !mine || read("DisplayVersion").as_deref() == Some(now) {
+        return;
+    }
+    unsafe {
+        let mut hk = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(KEY), None, KEY_SET_VALUE, &mut hk) == ERROR_SUCCESS {
+            let v: Vec<u8> = now.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+            let _ = RegSetValueExW(hk, &HSTRING::from("DisplayVersion"), None, REG_SZ, Some(&v));
+            let _ = RegCloseKey(hk);
+        }
+    }
+}
+
 /// Release notes (Markdown) as plain lines: headings, bullets and emphasis tidied.
 pub fn plain_notes(md: &str) -> Vec<String> {
     let mut out = Vec::new();

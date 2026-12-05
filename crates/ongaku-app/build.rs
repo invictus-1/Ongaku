@@ -1,6 +1,9 @@
 //! Turns design/project/tokens.json into Rust: one palette per theme plus the shared sizes.
 //! The design system is the single source; nothing here is typed by hand.
 
+#[path = "build/winres.rs"]
+mod winres;
+
 use std::fmt::Write;
 use std::path::Path;
 
@@ -101,119 +104,8 @@ pub const ICONS: &[(&str, bool, &str)] = &[
 ");
     std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join("icons.rs"), icons).unwrap();
 
-    windows_resources();
-}
-
-// ---------- the exe's icon and version, as a Windows resource ----------
-
-/// Builds a .res file (the app icon at every size from assets/icon, and the version block
-/// Explorer and Task Manager read) and hands it to the linker. MSVC's link.exe takes .res
-/// files as they are, so no resource compiler is needed.
-fn windows_resources() {
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
-        return;
-    }
+    // The exe's icon (every size in assets/icon) and its version block.
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("icon");
-    let sizes = [256u32, 64, 48, 40, 32, 24, 20, 16];
-    let mut res = Vec::new();
-    // A .res file starts with an empty entry.
-    resource(&mut res, 0, 0, &[]);
-    let mut group = Vec::new();
-    group.extend_from_slice(&[0, 0, 1, 0]);
-    group.extend_from_slice(&(sizes.len() as u16).to_le_bytes());
-    for (i, px) in sizes.iter().enumerate() {
-        let file = dir.join(format!("{px}.png"));
-        println!("cargo:rerun-if-changed={}", file.display());
-        let png = std::fs::read(&file).unwrap();
-        let id = i as u16 + 1;
-        resource(&mut res, 3, id, &png); // RT_ICON
-        let side = if *px >= 256 { 0 } else { *px as u8 };
-        group.extend_from_slice(&[side, side, 0, 0]);
-        group.extend_from_slice(&1u16.to_le_bytes());
-        group.extend_from_slice(&32u16.to_le_bytes());
-        group.extend_from_slice(&(png.len() as u32).to_le_bytes());
-        group.extend_from_slice(&id.to_le_bytes());
-    }
-    resource(&mut res, 14, 1, &group); // RT_GROUP_ICON: the lowest id is the exe's icon
-    resource(&mut res, 16, 1, &version_info()); // RT_VERSION
-    let out = Path::new(&std::env::var("OUT_DIR").unwrap()).join("ongaku.res");
-    std::fs::write(&out, res).unwrap();
-    println!("cargo:rustc-link-arg-bins={}", out.display());
-}
-
-/// One entry of a .res file: a 32-byte header, then the data padded to 4 bytes.
-fn resource(res: &mut Vec<u8>, kind: u16, id: u16, data: &[u8]) {
-    res.extend_from_slice(&(data.len() as u32).to_le_bytes());
-    res.extend_from_slice(&32u32.to_le_bytes());
-    res.extend_from_slice(&[0xFF, 0xFF]);
-    res.extend_from_slice(&kind.to_le_bytes());
-    res.extend_from_slice(&[0xFF, 0xFF]);
-    res.extend_from_slice(&id.to_le_bytes());
-    res.extend_from_slice(&0u32.to_le_bytes()); // data version
-    res.extend_from_slice(&(if kind == 0 { 0u16 } else { 0x1030u16 }).to_le_bytes()); // moveable, pure, discardable
-    res.extend_from_slice(&(if kind == 0 { 0u16 } else { 0x0409u16 }).to_le_bytes()); // US English
-    res.extend_from_slice(&0u32.to_le_bytes()); // version
-    res.extend_from_slice(&0u32.to_le_bytes()); // characteristics
-    res.extend_from_slice(data);
-    while res.len() % 4 != 0 {
-        res.push(0);
-    }
-}
-
-/// A VS_VERSIONINFO block: the numbers, and the names Windows shows for the exe.
-fn version_info() -> Vec<u8> {
-    let v: Vec<u16> = env!("CARGO_PKG_VERSION").split('.').map(|p| p.parse().unwrap_or(0)).collect();
-    let (a, b, c) = (v[0] as u32, v[1] as u32, v[2] as u32);
-    let mut fixed = Vec::new();
-    for x in [0xFEEF04BDu32, 0x0001_0000, a << 16 | b, c << 16, a << 16 | b, c << 16, 0x3F, 0, 0x0004_0004, 1, 0, 0, 0] {
-        fixed.extend_from_slice(&x.to_le_bytes());
-    }
-    let version = format!("{a}.{b}.{c}");
-    let strings: Vec<Vec<u8>> = [
-        ("CompanyName", "Ongaku"),
-        ("FileDescription", "Ongaku"),
-        ("FileVersion", version.as_str()),
-        ("InternalName", "ongaku"),
-        ("LegalCopyright", "MIT licence"),
-        ("OriginalFilename", "Ongaku.exe"),
-        ("ProductName", "Ongaku"),
-        ("ProductVersion", version.as_str()),
-    ]
-    .iter()
-    .map(|(k, val)| {
-        let units: Vec<u16> = val.encode_utf16().chain([0]).collect();
-        let bytes: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
-        node(k, &bytes, units.len() as u16, true, &[])
-    })
-    .collect();
-    let table = node("040904B0", &[], 0, true, &strings);
-    let string_info = node("StringFileInfo", &[], 0, true, &[table]);
-    let var = node("Translation", &[0x09, 0x04, 0xB0, 0x04], 4, false, &[]);
-    let var_info = node("VarFileInfo", &[], 0, true, &[var]);
-    node("VS_VERSION_INFO", &fixed, fixed.len() as u16, false, &[string_info, var_info])
-}
-
-/// One node of a version block: length, value length, type, key, value, children, each
-/// starting on a 4-byte boundary.
-fn node(key: &str, value: &[u8], value_len: u16, text: bool, children: &[Vec<u8>]) -> Vec<u8> {
-    let mut b = vec![0u8; 6];
-    for u in key.encode_utf16().chain([0]) {
-        b.extend_from_slice(&u.to_le_bytes());
-    }
-    let pad = |b: &mut Vec<u8>| {
-        while b.len() % 4 != 0 {
-            b.push(0);
-        }
-    };
-    pad(&mut b);
-    b.extend_from_slice(value);
-    for c in children {
-        pad(&mut b);
-        b.extend_from_slice(c);
-    }
-    let len = b.len() as u16;
-    b[0..2].copy_from_slice(&len.to_le_bytes());
-    b[2..4].copy_from_slice(&value_len.to_le_bytes());
-    b[4..6].copy_from_slice(&u16::from(text).to_le_bytes());
-    b
+    let icons: Vec<_> = [256, 64, 48, 40, 32, 24, 20, 16].iter().map(|px| dir.join(format!("{px}.png"))).collect();
+    winres::link(&icons, "Ongaku", "ongaku", "Ongaku.exe", None);
 }
