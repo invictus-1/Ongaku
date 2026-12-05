@@ -293,9 +293,17 @@ pub struct App {
 }
 
 pub fn window_icon() -> egui::IconData {
-    let img = crate::art::render_svg(&logo_svg(&theme::Theme::get(0)), 64, 64);
-    let rgba = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
-    egui::IconData { rgba, width: 64, height: 64 }
+    // The app icon (assets/icon), as the title bar and taskbar show it.
+    match image::load_from_memory(include_bytes!("../assets/icon/64.png")) {
+        Ok(img) => {
+            let img = img.to_rgba8();
+            egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() }
+        }
+        Err(_) => {
+            let img = crate::art::render_svg(&logo_svg(&theme::Theme::get(0)), 64, 64);
+            egui::IconData { rgba: img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect(), width: 64, height: 64 }
+        }
+    }
 }
 
 /// The Ongaku mark: the sun's bars in a circle, the first one cut by a play arrow.

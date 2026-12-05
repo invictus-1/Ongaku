@@ -450,3 +450,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod icon_assets {
+    /// Renders the app icon from `assets/icon/*.svg` into the PNGs and the .ico beside them,
+    /// which build.rs puts into the exe. Run after changing the SVGs:
+    /// `cargo test -p ongaku-app icon_assets -- --ignored`.
+    #[test]
+    #[ignore]
+    fn icon_assets() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets").join("icon");
+        let big = std::fs::read_to_string(dir.join("ongaku.svg")).unwrap();
+        let small = std::fs::read_to_string(dir.join("ongaku-small.svg")).unwrap();
+        use image::ImageEncoder;
+        let mut entries = Vec::new();
+        for px in [256u32, 64, 48, 40, 32, 24, 20, 16] {
+            // Below 48 px the fine bars and the play arrow blur: the simpler drawing reads better.
+            let img = super::render_svg(if px >= 48 { &big } else { &small }, px, px);
+            let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
+            let mut png = Vec::new();
+            image::codecs::png::PngEncoder::new_with_quality(&mut png, image::codecs::png::CompressionType::Best, image::codecs::png::FilterType::Adaptive)
+                .write_image(&rgba, px, px, image::ExtendedColorType::Rgba8)
+                .unwrap();
+            std::fs::write(dir.join(format!("{px}.png")), &png).unwrap();
+            entries.push((px, png));
+        }
+        // The .ico: a directory of PNG images (Windows Vista and later read these at every size).
+        let mut ico = Vec::new();
+        ico.extend_from_slice(&[0, 0, 1, 0]);
+        ico.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        let mut offset = 6 + 16 * entries.len() as u32;
+        for (px, png) in &entries {
+            let side = if *px >= 256 { 0 } else { *px as u8 };
+            ico.extend_from_slice(&[side, side, 0, 0]);
+            ico.extend_from_slice(&1u16.to_le_bytes());
+            ico.extend_from_slice(&32u16.to_le_bytes());
+            ico.extend_from_slice(&(png.len() as u32).to_le_bytes());
+            ico.extend_from_slice(&offset.to_le_bytes());
+            offset += png.len() as u32;
+        }
+        for (_, png) in &entries {
+            ico.extend_from_slice(png);
+        }
+        std::fs::write(dir.join("ongaku.ico"), ico).unwrap();
+    }
+}
