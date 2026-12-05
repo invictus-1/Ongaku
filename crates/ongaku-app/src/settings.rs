@@ -211,11 +211,13 @@ pub struct Startup {
     pub view: String,
     /// Bring back the queue and the book, paused where they were.
     pub resume: bool,
+    /// Ask GitHub for a newer release at start (once a day).
+    pub check_updates: bool,
 }
 
 impl Default for Startup {
     fn default() -> Self {
-        Self { view: "last".into(), resume: true }
+        Self { view: "last".into(), resume: true, check_updates: true }
     }
 }
 

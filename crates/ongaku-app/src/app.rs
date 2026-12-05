@@ -8,6 +8,7 @@ mod lyrics;
 mod prefs;
 mod smart;
 mod stats;
+mod updates;
 mod views;
 mod wrapped;
 
@@ -202,6 +203,8 @@ pub struct App {
     smart_edit: Option<i64>,
     /// The playing song's lyrics (see lyrics.rs) and the search for them.
     lyrics: lyrics::LyricsView,
+    /// The update check, and a new version downloading (see updates.rs).
+    updates: updates::Updates,
     /// Wrapped: the year's figures, the one being added up, the slide shown, a slide to go to
     /// once they arrive (the self-test), a picture being saved and where its card was drawn.
     wrapped: Option<wrapped::WrappedView>,
@@ -412,6 +415,7 @@ impl App {
             smart_cache: Default::default(),
             smart_edit: None,
             lyrics: Default::default(),
+            updates: Default::default(),
             wrapped: None,
             wrapped_job: None,
             wrapped_slide: 0,
@@ -1438,6 +1442,7 @@ impl eframe::App for App {
         let dt = self.last_frame.elapsed().as_secs_f32().min(0.1);
         self.last_frame = Instant::now();
         self.poll(&ctx);
+        self.updates_poll(&ctx);
         self.keys(&ctx);
         self.art.poll(&ctx);
         self.reload_themes(&ctx, false);
@@ -1802,7 +1807,7 @@ impl App {
         let find = |s: &App, prefix: &str| s.lib.books.iter().position(|b| b.title.starts_with(prefix));
         let salt = find(self, "Salt").unwrap_or(0);
         let smart = self.playlists.iter().find(|p| p.rules.is_some()).map_or(0, |p| p.id);
-        let views: [(&str, View, bool, Option<usize>); 37] = [
+        let views: [(&str, View, bool, Option<usize>); 38] = [
             ("songs", View::Songs, false, None),
             ("albums", View::Albums, false, None),
             ("artists", View::Artists, false, None),
@@ -1847,6 +1852,8 @@ impl App {
             ("settings-eq", View::Settings, false, Some(6)),
             ("settings-books", View::Settings, false, Some(1)),
             ("settings-keys", View::Settings, false, Some(7)),
+            // Updates, with a made-up newer release in place of GitHub's answer.
+            ("settings-updates", View::Settings, false, Some(3)),
             ("mini", View::Songs, false, Some(0)),
         ];
         let total = n + views.len();
@@ -1875,6 +1882,7 @@ impl App {
                     "settings-eq" => 2,
                     "settings-books" => 3,
                     "settings-keys" => 4,
+                    "settings-updates" => 6,
                     _ => 0,
                 };
                 let look = name == "look" && self.settings.look.accent.is_none();
@@ -1922,6 +1930,9 @@ impl App {
                         self.stats_scroll = Some(f32::MAX);
                     }
                     self.smart_edit = (name == "smart-edit").then_some(smart);
+                    if name == "settings-updates" {
+                        self.fake_update();
+                    }
                     if name == "deck-lyrics" {
                         self.tab = Tab::Lyrics;
                         const WORDS: [&str; 9] = [

@@ -1,4 +1,4 @@
-//! Settings: Appearance, Playback, Equalizer, Audiobooks, Keys and Library. Every change applies
+//! Settings: Appearance, Playback, Equalizer, Audiobooks, Keys, Library and Updates. Every change applies
 //! in the next frame and is saved at once; nothing needs a restart.
 
 use egui::{Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
@@ -10,7 +10,7 @@ use crate::settings::{Glass, Glow, Rg, SceneMode, Settings, VizPick};
 use crate::theme::{self, SPACE_2, SPACE_3, SPACE_4, SPACE_5, Theme, alpha};
 use crate::ui::{self as w, GlassSource};
 
-pub(crate) const SECTIONS: [&str; 6] = ["Appearance", "Playback", "Equalizer", "Audiobooks", "Keys", "Library"];
+pub(crate) const SECTIONS: [&str; 7] = ["Appearance", "Playback", "Equalizer", "Audiobooks", "Keys", "Library", "Updates"];
 
 const EQ_PRESETS: [(&str, [f32; 10]); 4] = [
     ("Flat", [0.0; 10]),
@@ -43,7 +43,7 @@ impl App {
         let t = self.t;
         let before = self.settings.clone();
         let bottom = self.header(ui, inner, "Ongaku", "Settings", "Changes apply at once and are saved as you go.", false);
-        let tabs = Rect::from_min_size(pos2(inner.left(), bottom + SPACE_3), vec2((inner.width()).min(720.0), 36.0));
+        let tabs = Rect::from_min_size(pos2(inner.left(), bottom + SPACE_3), vec2((inner.width()).min(820.0), 36.0));
         if let Some(i) = w::segmented(ui, &t, "prefs-tabs", tabs, &SECTIONS, self.prefs.section) {
             self.prefs.section = i;
             self.prefs.capture = None;
@@ -62,7 +62,8 @@ impl App {
                     2 => self.prefs_eq(ui),
                     3 => self.prefs_books(ui),
                     4 => self.prefs_keys(ui),
-                    _ => self.prefs_library(ui),
+                    5 => self.prefs_library(ui),
+                    _ => self.prefs_updates(ui),
                 }
                 ui.add_space(SPACE_4);
             });
@@ -90,7 +91,7 @@ impl App {
 
     // ---------- building blocks ----------
 
-    fn section_title(&mut self, ui: &mut Ui, title: &str) {
+    pub(super) fn section_title(&mut self, ui: &mut Ui, title: &str) {
         let t = self.t;
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
         w::overline(ui.painter(), &t, title, r.left(), r.bottom() - 10.0);
@@ -98,7 +99,7 @@ impl App {
 
     /// A setting: its name and what it does on the left, a separator under it. Returns the
     /// space on the right for the control, `control_w` wide.
-    fn pref_row(&mut self, ui: &mut Ui, label: &str, desc: &str, control_w: f32) -> Rect {
+    pub(super) fn pref_row(&mut self, ui: &mut Ui, label: &str, desc: &str, control_w: f32) -> Rect {
         self.pref_row_h(ui, label, desc, control_w, ROW)
     }
 
@@ -126,7 +127,7 @@ impl App {
         w::segmented(ui, &t, id, r, options, value)
     }
 
-    fn toggle_row(&mut self, ui: &mut Ui, id: &str, label: &str, desc: &str, on: bool) -> bool {
+    pub(super) fn toggle_row(&mut self, ui: &mut Ui, id: &str, label: &str, desc: &str, on: bool) -> bool {
         let t = self.t;
         let r = self.pref_row(ui, label, desc, 48.0);
         w::toggle(ui, &t, id, Rect::from_min_size(pos2(r.right() - 44.0, r.top()), vec2(44.0, r.height())), on, t.p.accent, t.p.on_accent)

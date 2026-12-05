@@ -14,6 +14,7 @@ mod keys;
 mod library;
 mod lyrics;
 mod motion;
+mod net;
 mod perf;
 mod sampler;
 mod scene;
@@ -22,6 +23,7 @@ mod smart;
 mod store;
 mod theme;
 mod ui;
+mod update;
 mod viz;
 
 use std::path::PathBuf;

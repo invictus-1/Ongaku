@@ -212,12 +212,12 @@ pub struct Ask {
 pub fn online(ask: &Ask) -> Result<Found, String> {
     let q = format!(
         "/api/get?track_name={}&artist_name={}&album_name={}&duration={}",
-        encode(&ask.title),
-        encode(&ask.artist),
-        encode(&ask.album),
+        crate::net::encode(&ask.title),
+        crate::net::encode(&ask.artist),
+        crate::net::encode(&ask.album),
         ask.duration.round() as i64
     );
-    let (status, body) = http_get("lrclib.net", &q)?;
+    let (status, body) = crate::net::get(&format!("https://lrclib.net{q}"), 2 << 20, None)?;
     match status {
         200 => Ok(answer(&body)),
         404 => Ok(Found::None),
@@ -239,79 +239,6 @@ pub fn answer(body: &[u8]) -> Found {
         }
     }
     Found::None
-}
-
-fn encode(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.trim().bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
-            _ => out += &format!("%{b:02X}"),
-        }
-    }
-    out
-}
-
-/// One HTTPS GET through Windows' own HTTP stack (proxy settings included).
-#[cfg(windows)]
-fn http_get(host: &str, path: &str) -> Result<(u32, Vec<u8>), String> {
-    use windows::Win32::Networking::WinHttp::*;
-    use windows::core::{HSTRING, PCWSTR, w};
-    struct Handle(*mut core::ffi::c_void);
-    impl Drop for Handle {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe {
-                    let _ = WinHttpCloseHandle(self.0);
-                }
-            }
-        }
-    }
-    let err = |what: &str| format!("{what}: {}", std::io::Error::last_os_error());
-    unsafe {
-        let session = Handle(WinHttpOpen(w!("Ongaku"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0));
-        if session.0.is_null() {
-            return Err(err("open"));
-        }
-        let _ = WinHttpSetTimeouts(session.0, 5_000, 5_000, 8_000, 8_000);
-        let connect = Handle(WinHttpConnect(session.0, &HSTRING::from(host), INTERNET_DEFAULT_HTTPS_PORT, 0));
-        if connect.0.is_null() {
-            return Err(err("connect"));
-        }
-        let request = Handle(WinHttpOpenRequest(connect.0, w!("GET"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE));
-        if request.0.is_null() {
-            return Err(err("request"));
-        }
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(|e| format!("send: {e}"))?;
-        WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(|e| format!("receive: {e}"))?;
-        let mut status: u32 = 0;
-        let mut len = 4u32;
-        WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut status as *mut u32 as *mut _), &mut len, std::ptr::null_mut())
-            .map_err(|e| format!("status: {e}"))?;
-        let mut body = Vec::new();
-        loop {
-            let mut avail = 0u32;
-            WinHttpQueryDataAvailable(request.0, &mut avail).map_err(|e| format!("read: {e}"))?;
-            if avail == 0 {
-                break;
-            }
-            let start = body.len();
-            body.resize(start + avail as usize, 0);
-            let mut read = 0u32;
-            WinHttpReadData(request.0, body[start..].as_mut_ptr() as *mut _, avail, &mut read).map_err(|e| format!("read: {e}"))?;
-            body.truncate(start + read as usize);
-            // Lyrics are small; anything this big isn't them.
-            if body.len() > 2 << 20 {
-                return Err("answer too long".into());
-            }
-        }
-        Ok((status, body))
-    }
-}
-
-#[cfg(not(windows))]
-fn http_get(_host: &str, _path: &str) -> Result<(u32, Vec<u8>), String> {
-    Err("not on this system".into())
 }
 
 #[cfg(test)]
@@ -342,7 +269,6 @@ mod tests {
         let plain = br#"{"instrumental":false,"plainLyrics":"a\nb","syncedLyrics":null}"#;
         assert!(matches!(answer(plain), Found::Lyrics(Lyrics { synced: false, .. })));
         assert_eq!(answer(br#"{"instrumental":true,"plainLyrics":null,"syncedLyrics":null}"#), Found::Instrumental);
-        assert_eq!(encode("Hana Kurose & Co/夜"), "Hana%20Kurose%20%26%20Co%2F%E5%A4%9C");
     }
 
     /// Asks LRCLIB for a well-known song (needs the internet): `cargo test -- --ignored lrclib`.
