@@ -1,0 +1,251 @@
+//! The Deck's Lyrics tab: the playing song's lyrics in place of the list. Timed lyrics follow
+//! the song (the line being sung lit, the rest scrolling past; click a line to go there); plain
+//! ones are text to scroll. They're looked for on a worker thread when the song changes.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use crossbeam_channel::Receiver;
+use egui::{Align2, Rect, Sense, Ui, pos2, vec2};
+
+use super::App;
+use crate::lyrics::{self, Found, From, Lyrics};
+use crate::theme::{SPACE_2, alpha};
+use crate::ui as w;
+
+/// LRCLIB's "none" is asked again after this long, in case the song was added since.
+const RETRY_NONE: i64 = 14 * 86_400;
+
+#[derive(Default)]
+pub(crate) struct LyricsView {
+    /// The song (and whether online was on) the lyrics below are for.
+    for_song: Option<(PathBuf, bool)>,
+    found: Option<Found>,
+    job: Option<Receiver<Found>>,
+    /// Where the lines are scrolled to (pixels from the first line's top), and when the
+    /// listener last scrolled by hand (following the song waits a moment after).
+    y: f32,
+    user: Option<Instant>,
+}
+
+/// Finds a song's lyrics: beside it, inside it, then (when asked to) LRCLIB, through the kept
+/// answers first.
+fn find(path: PathBuf, ask: lyrics::Ask, online: bool) -> Found {
+    if let Some(l) = lyrics::local(&path) {
+        return Found::Lyrics(l);
+    }
+    let Ok(store) = crate::store::Store::open() else { return Found::None };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let kept = store.lyrics(&path);
+    match &kept {
+        Some((kind, text, _)) if kind == "found" => {
+            if let Some(l) = lyrics::parse(text, From::Online) {
+                return Found::Lyrics(l);
+            }
+        }
+        Some((kind, _, _)) if kind == "instrumental" => return Found::Instrumental,
+        Some((_, _, at)) if now - at < RETRY_NONE => return Found::None,
+        _ => {}
+    }
+    if !online || ask.title.trim().is_empty() {
+        return Found::None;
+    }
+    match lyrics::online(&ask) {
+        Ok(found) => {
+            let (kind, text) = match &found {
+                Found::Lyrics(l) => ("found", to_lrc(l)),
+                Found::Instrumental => ("instrumental", String::new()),
+                Found::None => ("none", String::new()),
+            };
+            let _ = store.set_lyrics(&path, kind, &text);
+            found
+        }
+        Err(e) => {
+            log::warn!("lyrics: {e}");
+            Found::None
+        }
+    }
+}
+
+/// Lyrics back to LRC text, for keeping.
+fn to_lrc(l: &Lyrics) -> String {
+    l.lines
+        .iter()
+        .map(|x| {
+            if l.synced {
+                let cs = (x.at * 100.0).round() as i64;
+                format!("[{:02}:{:02}.{:02}]{}\n", cs / 6000, cs / 100 % 60, cs % 100, x.text)
+            } else {
+                x.text.clone() + "\n"
+            }
+        })
+        .collect()
+}
+
+impl App {
+    /// Looks for the playing song's lyrics when it changes (and when online lookup is turned on).
+    fn lyrics_poll(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.lyrics.job
+            && let Ok(f) = rx.try_recv()
+        {
+            self.lyrics.found = Some(f);
+            self.lyrics.job = None;
+            self.lyrics.y = 0.0;
+            self.lyrics.user = None;
+        }
+        let Some(c) = self.current() else { return };
+        let tr = &self.lib.tracks[c];
+        let online = self.settings.playback.lyrics_online;
+        let want = (tr.path.clone(), online);
+        if self.lyrics.for_song.as_ref() == Some(&want) {
+            return;
+        }
+        // Turning online on asks again only for a song that had none.
+        let same_song = self.lyrics.for_song.as_ref().is_some_and(|f| f.0 == want.0);
+        self.lyrics.for_song = Some(want);
+        if same_song && !matches!(self.lyrics.found, Some(Found::None)) {
+            return;
+        }
+        if !same_song {
+            self.lyrics.found = None;
+        }
+        let ask = lyrics::Ask { title: tr.title.to_string(), artist: tr.artist.to_string(), album: tr.album.to_string(), duration: tr.duration };
+        let path = tr.path.clone();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new().name("ongaku-lyrics".into()).spawn(move || {
+            let _ = tx.send(find(path, ask, online));
+            ctx.request_repaint();
+        });
+        if spawned.is_ok() {
+            self.lyrics.job = Some(rx);
+        }
+    }
+
+    /// The Lyrics tab, in the Deck's list panel (`inner` is inside its padding).
+    pub(crate) fn deck_lyrics(&mut self, ui: &mut Ui, inner: Rect) {
+        let t = self.t;
+        let p = ui.painter().clone();
+        self.lyrics_poll(ui.ctx());
+        w::overline(&p, &t, "Lyrics", inner.left() + 4.0, inner.top() + 18.0);
+        let body = Rect::from_min_max(pos2(inner.left(), inner.top() + 36.0 + SPACE_2), inner.max);
+        let say = |head: &str, more: &str| {
+            let g = w::line(&p, head, w::font_sb(16.0), t.p.ink, body.width() - 48.0);
+            let r = w::put(&p, g, body.left() + 12.0, body.top() + 28.0);
+            if !more.is_empty() {
+                let g = p.layout(more.to_string(), w::font(13.0), t.p.ink_muted, (body.width() - 24.0).min(520.0));
+                p.galley(pos2(body.left() + 12.0, r.bottom() + 10.0), g, t.p.ink_muted);
+            }
+        };
+        if self.book_index().is_some() {
+            return say("Audiobooks don't have lyrics.", "");
+        }
+        if self.current().is_none() {
+            return say("Play a song to see its lyrics here.", "");
+        }
+        let found = match &self.lyrics.found {
+            None => return say("Looking for lyrics…", ""),
+            Some(Found::None) => {
+                let more = if self.settings.playback.lyrics_online {
+                    "Put a .lrc file with the song's name beside it (Song.flac → Song.lrc). LRCLIB doesn't have this one either."
+                } else {
+                    "Put a .lrc file with the song's name beside it (Song.flac → Song.lrc), or turn on Find lyrics online in Settings › Playback."
+                };
+                return say("No lyrics for this song.", more);
+            }
+            Some(Found::Instrumental) => {
+                w::display(&p, &t, "Instrumental", 30.0, body.left() + 12.0, body.top() + 24.0, body.width() - 24.0, t.p.ink_muted);
+                return;
+            }
+            Some(Found::Lyrics(l)) => l.clone(),
+        };
+        let from = match found.from {
+            From::File => "from the .lrc file",
+            From::Tag => "from the song's tags",
+            From::Online => "from LRCLIB",
+        };
+        let label = if found.synced { from.to_string() } else { format!("{from} · not timed") };
+        w::put_right(&p, w::line(&p, &label, w::mono(12.0), t.p.ink_faint, 260.0), inner.right() - 4.0, inner.top() + 18.0);
+        self.lyrics_lines(ui, body, &found);
+    }
+
+    fn lyrics_lines(&mut self, ui: &mut Ui, body: Rect, l: &Lyrics) {
+        let t = self.t;
+        let ctx = ui.ctx().clone();
+        let p = ui.painter().with_clip_rect(body);
+        let pos = self.status.position;
+        let cur = l.at(pos);
+        let wrap = (body.width() - 48.0).max(120.0);
+        let gap = if l.synced { 16.0 } else { 8.0 };
+        // Lay every line out once, to know where each one sits.
+        let font = |i: usize| if l.synced { w::font_sb(if Some(i) == cur { 24.0 } else { 20.0 }) } else { w::font(16.0) };
+        let mut tops = Vec::with_capacity(l.lines.len());
+        let mut galleys = Vec::with_capacity(l.lines.len());
+        let mut y = 0.0;
+        for (i, line) in l.lines.iter().enumerate() {
+            let text = if line.text.is_empty() && l.synced { "♪".to_string() } else { line.text.clone() };
+            let g = p.layout(text, font(i), t.p.ink, wrap);
+            tops.push(y);
+            y += g.size().y.max(if l.synced { 28.0 } else { 18.0 }) + gap;
+            galleys.push(g);
+        }
+        let total = y;
+        // By hand: the wheel scrolls, and following the song waits three seconds after.
+        let resp = ui.interact(body, ui.scope_id().with("lyrics"), Sense::hover());
+        let wheel = if resp.hovered() { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
+        let max = (total - body.height() * 0.5).max(0.0);
+        if wheel != 0.0 {
+            self.lyrics.y = (self.lyrics.y - wheel).clamp(-body.height() * 0.3, max);
+            self.lyrics.user = Some(Instant::now());
+        }
+        let following = l.synced && self.lyrics.user.is_none_or(|u| u.elapsed().as_secs_f32() > 3.0);
+        if following {
+            // The line being sung sits two fifths of the way down.
+            let target = match cur {
+                Some(i) => tops[i] + galleys[i].size().y / 2.0 - body.height() * 0.4,
+                None => -body.height() * 0.4 + 14.0,
+            };
+            self.lyrics.y = crate::motion::glide(&ctx, ui.scope_id().with("lyrics-y"), target, 0.45);
+            self.lyrics.user = None;
+        } else {
+            // Keep the glide where the hand left it, so following again starts from here.
+            let _ = crate::motion::glide(&ctx, ui.scope_id().with("lyrics-y"), self.lyrics.y, 0.0);
+        }
+        let mut seek = None;
+        for (i, g) in galleys.into_iter().enumerate() {
+            let top = body.top() + tops[i] - self.lyrics.y;
+            let h = g.size().y;
+            if top + h < body.top() - 40.0 || top > body.bottom() + 40.0 {
+                continue;
+            }
+            let x = body.center().x - g.size().x / 2.0;
+            let r = Rect::from_min_size(pos2(x, top), g.size());
+            // Lines fade towards the panel's edges.
+            let edge = ((r.center().y - body.top()).min(body.bottom() - r.center().y) / 60.0).clamp(0.0, 1.0);
+            let color = if !l.synced {
+                t.p.ink
+            } else if Some(i) == cur {
+                t.p.accent_ink
+            } else {
+                let lr = ui.interact(r.expand2(vec2(12.0, 4.0)).intersect(body), ui.scope_id().with(("lyric", i)), Sense::click());
+                w::hover_cursor(ui, &lr);
+                if lr.clicked() {
+                    seek = Some(l.lines[i].at);
+                }
+                let k = if cur.is_some_and(|c| i < c) { 0.45 } else { 0.75 };
+                if lr.hovered() { t.p.ink } else { alpha(t.p.ink_muted, k) }
+            };
+            p.galley_with_override_text_color(r.min, g, alpha(color, edge));
+        }
+        if l.synced && cur.is_none() && l.lines.first().is_some_and(|f| f.at > 3.0) {
+            // Before the first line: a countdown of dots.
+            let left = l.lines[0].at - pos;
+            let dots = "• ".repeat(((left / 1.5).ceil() as usize).clamp(1, 3));
+            p.text(pos2(body.center().x, body.top() + body.height() * 0.4 - 40.0), Align2::CENTER_CENTER, dots.trim_end(), w::font_sb(20.0), alpha(t.p.ink_muted, 0.6));
+        }
+        if let Some(at) = seek {
+            self.player.seek(at + 0.01);
+            self.lyrics.user = None;
+        }
+    }
+}

@@ -151,6 +151,8 @@ CREATE INDEX IF NOT EXISTS listens_started ON listens (started);
 -- Each counted play, with its time, so plays can be counted by period.
 CREATE TABLE IF NOT EXISTS play_events (path TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS play_events_at ON play_events (at);
+-- LRCLIB's answers: 'found' with the LRC text, 'none' or 'instrumental', and when.
+CREATE TABLE IF NOT EXISTS lyrics (path TEXT PRIMARY KEY, kind TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
 ";
 
 /// Schema 2 added the narrator (composer tag) and embedded chapters to tracks. Stored files are
@@ -584,6 +586,18 @@ impl Store {
         let mut st = self.db.prepare("SELECT path, count, last FROM plays")?;
         let rows = st.query_map([], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?, r.get(2)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // ---------- lyrics ----------
+
+    /// LRCLIB's answer for a song, as kept: kind, text and when it was asked.
+    pub fn lyrics(&self, path: &Path) -> Option<(String, String, i64)> {
+        self.db.query_row("SELECT kind, text, at FROM lyrics WHERE path = ?1", [path_str(path)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().ok().flatten()
+    }
+
+    pub fn set_lyrics(&self, path: &Path, kind: &str, text: &str) -> Result<()> {
+        self.db.execute("INSERT OR REPLACE INTO lyrics (path, kind, text, at) VALUES (?1, ?2, ?3, ?4)", params![path_str(path), kind, text, now()])?;
+        Ok(())
     }
 
     // ---------- playlists ----------

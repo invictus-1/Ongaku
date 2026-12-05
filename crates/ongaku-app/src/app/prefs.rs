@@ -419,6 +419,16 @@ impl App {
         if let Some(i) = self.seg_row(ui, "preamp", "Pre-amp", "Added to songs that have ReplayGain tags.", &["−6 dB", "−3 dB", "0 dB", "+3 dB", "+6 dB"], pi, 64.0) {
             self.settings.playback.preamp = pre[i];
         }
+        self.section_title(ui, "Lyrics");
+        if self.toggle_row(
+            ui,
+            "lyrics-online",
+            "Find lyrics online",
+            "For songs without a .lrc file or lyrics in their tags, ask LRCLIB (lrclib.net) by title, artist, album and length. Answers are kept, so each song is asked about once.",
+            self.settings.playback.lyrics_online,
+        ) {
+            self.settings.playback.lyrics_online = !self.settings.playback.lyrics_online;
+        }
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
         let p = ui.painter();
         let note = "Songs play gaplessly, always: one ends on the exact sample where the next begins.";

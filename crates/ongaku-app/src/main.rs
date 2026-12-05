@@ -12,6 +12,7 @@ mod chapters;
 mod icons;
 mod keys;
 mod library;
+mod lyrics;
 mod motion;
 mod perf;
 mod sampler;

@@ -4,6 +4,7 @@ mod books;
 mod deck;
 mod lists;
 mod mini;
+mod lyrics;
 mod prefs;
 mod smart;
 mod stats;
@@ -99,6 +100,8 @@ pub(crate) enum Tab {
     Songs,
     Liked,
     Playlist(i64),
+    /// The song's lyrics in place of a list.
+    Lyrics,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -197,6 +200,8 @@ pub struct App {
     smart_gen: u64,
     smart_cache: std::cell::RefCell<SmartCache>,
     smart_edit: Option<i64>,
+    /// The playing song's lyrics (see lyrics.rs) and the search for them.
+    lyrics: lyrics::LyricsView,
     /// Wrapped: the year's figures, the one being added up, the slide shown, a slide to go to
     /// once they arrive (the self-test), a picture being saved and where its card was drawn.
     wrapped: Option<wrapped::WrappedView>,
@@ -368,6 +373,7 @@ impl App {
         let tab = match store.as_ref().and_then(|s| s.get("tab")).as_deref() {
             Some("songs") => Tab::Songs,
             Some("liked") => Tab::Liked,
+            Some("lyrics") => Tab::Lyrics,
             Some(p) => p.strip_prefix("playlist:").and_then(|i| i.parse().ok()).map_or(Tab::Queue, Tab::Playlist),
             None => Tab::Queue,
         };
@@ -405,6 +411,7 @@ impl App {
             smart_gen: 0,
             smart_cache: Default::default(),
             smart_edit: None,
+            lyrics: Default::default(),
             wrapped: None,
             wrapped_job: None,
             wrapped_slide: 0,
@@ -1202,6 +1209,7 @@ impl App {
             Tab::Songs => "songs".into(),
             Tab::Liked => "liked".into(),
             Tab::Playlist(id) => format!("playlist:{id}"),
+            Tab::Lyrics => "lyrics".into(),
         };
         let _ = s.set("tab", &tab);
         let book = self.book.as_ref().map_or(String::new(), |b| b.id.clone());
@@ -1794,7 +1802,7 @@ impl App {
         let find = |s: &App, prefix: &str| s.lib.books.iter().position(|b| b.title.starts_with(prefix));
         let salt = find(self, "Salt").unwrap_or(0);
         let smart = self.playlists.iter().find(|p| p.rules.is_some()).map_or(0, |p| p.id);
-        let views: [(&str, View, bool, Option<usize>); 36] = [
+        let views: [(&str, View, bool, Option<usize>); 37] = [
             ("songs", View::Songs, false, None),
             ("albums", View::Albums, false, None),
             ("artists", View::Artists, false, None),
@@ -1807,6 +1815,8 @@ impl App {
             ("deck-synthwave", View::Songs, true, Some(7)),
             ("deck-netrunner", View::Songs, true, Some(6)),
             ("deck-studio", View::Songs, true, Some(0)),
+            // The Lyrics tab, following invented timed lyrics written beside the album's songs.
+            ("deck-lyrics", View::Songs, true, Some(7)),
             ("shelf", View::Shelf, false, Some(0)),
             ("book-liner", View::Book(salt), false, Some(1)),
             ("bookmarks", View::Bookmarks, false, Some(6)),
@@ -1912,6 +1922,32 @@ impl App {
                         self.stats_scroll = Some(f32::MAX);
                     }
                     self.smart_edit = (name == "smart-edit").then_some(smart);
+                    if name == "deck-lyrics" {
+                        self.tab = Tab::Lyrics;
+                        const WORDS: [&str; 9] = [
+                            "Lanterns drifting on the water",
+                            "every light a word unspoken",
+                            "",
+                            "Hold the hour, hold it closer",
+                            "paper moons above the harbour",
+                            "Call me home before the morning",
+                            "call me home",
+                            "",
+                            "Lanterns drifting, lanterns drifting",
+                        ];
+                        for &i in &self.queue {
+                            let path = &self.lib.tracks[i].path;
+                            let lrc = path.with_extension("lrc");
+                            let step = self.lib.tracks[i].duration / (WORDS.len() as f64 + 1.0);
+                            let text: String = WORDS.iter().enumerate().map(|(k, w)| format!("[00:{:05.2}]{w}
+", 0.3 + k as f64 * step)).collect();
+                            if !lrc.exists() {
+                                let _ = std::fs::write(&lrc, text);
+                            }
+                        }
+                    } else if self.tab == Tab::Lyrics {
+                        self.tab = Tab::Queue;
+                    }
                     if let Some(which) = name.strip_prefix("wrapped") {
                         self.wrapped_goto = Some(match which {
                             "" => "intro",

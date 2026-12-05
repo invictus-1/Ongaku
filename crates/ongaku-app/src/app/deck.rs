@@ -143,7 +143,7 @@ impl App {
         let key = format!("deck:{:?}:{filter}:{}", self.tab, self.smart_gen);
         let (base, source): (Vec<usize>, Source) = match self.tab {
             Tab::Queue => (self.queue.clone(), Source::Queue),
-            Tab::Songs => (Vec::new(), Source::Library),
+            Tab::Songs | Tab::Lyrics => (Vec::new(), Source::Library),
             Tab::Liked => (self.liked_tracks(), Source::Liked),
             Tab::Playlist(id) if self.is_smart(id) => (self.playlist_tracks(id), Source::Library),
             Tab::Playlist(id) => (self.playlist_tracks(id), Source::Playlist(id)),
@@ -198,6 +198,9 @@ impl App {
                 self.book_seek(b, s, true);
             }
             return;
+        }
+        if self.tab == Tab::Lyrics {
+            return self.deck_lyrics(ui, inner);
         }
         if self.lib.tracks.is_empty() {
             if self.loaded || self.scanning.is_some() {
@@ -278,7 +281,7 @@ impl App {
     fn deck_tabs(&mut self, ui: &mut Ui, r: Rect, src: GlassSource) {
         let t = self.t;
         let first = if self.book.is_some() { "Now reading" } else { "Now playing" };
-        let mut tabs: Vec<(Tab, String)> = vec![(Tab::Queue, first.into()), (Tab::Songs, "All songs".into()), (Tab::Liked, "Liked songs".into())];
+        let mut tabs: Vec<(Tab, String)> = vec![(Tab::Queue, first.into()), (Tab::Lyrics, "Lyrics".into()), (Tab::Songs, "All songs".into()), (Tab::Liked, "Liked songs".into())];
         tabs.extend(self.playlists.iter().map(|p| (Tab::Playlist(p.id), p.name.clone())));
         let mut y = r.top();
         let mut pick = None;

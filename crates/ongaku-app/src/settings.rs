@@ -166,11 +166,13 @@ pub struct Playback {
     pub eq: bool,
     /// dB per band: 31, 62, 125, 250, 500 Hz, 1, 2, 4, 8, 16 kHz.
     pub bands: [f32; 10],
+    /// Ask LRCLIB for lyrics a song doesn't have beside it or inside it (off unless turned on).
+    pub lyrics_online: bool,
 }
 
 impl Default for Playback {
     fn default() -> Self {
-        Self { exclusive: false, device: None, replay_gain: Rg::Off, preamp: 0.0, eq: false, bands: [0.0; 10] }
+        Self { exclusive: false, device: None, replay_gain: Rg::Off, preamp: 0.0, eq: false, bands: [0.0; 10], lyrics_online: false }
     }
 }
 
