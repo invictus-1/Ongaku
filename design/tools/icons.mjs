@@ -38,6 +38,7 @@ export const ICONS = {
   plus: { d: 'M12 5v14M5 12h14' },
   check: { d: 'M5 12.5l4.5 4.5L19 7' },
   close: { d: 'M6 6l12 12M18 6 6 18' },
+  pin: { d: 'M9 3h6M10 3v6l-3 4h10l-3-4V3M12 13v8' },
   'chevron-right': { d: 'M9 6l6 6-6 6' },
   'chevron-down': { d: 'M6 9l6 6 6-6' },
   expand: { d: 'M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7' },

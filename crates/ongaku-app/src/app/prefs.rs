@@ -366,6 +366,34 @@ impl App {
             let p = ui.painter();
             w::put(p, w::line(p, &format!("Not loaded: {e}"), w::font(12.0), t.p.danger, r.width()), r.left(), r.center().y);
         }
+        self.prefs_mini(ui);
+    }
+
+    fn prefs_mini(&mut self, ui: &mut Ui) {
+        self.section_title(ui, "Mini player");
+        if self.toggle_row(
+            ui,
+            "mini-top",
+            "Stay on top",
+            "The mini player (Ctrl+M) floats over other windows. The pin on the bar switches this too.",
+            self.settings.mini.on_top,
+        ) {
+            let on = !self.settings.mini.on_top;
+            self.set_mini_on_top(ui.ctx(), on);
+        }
+        let solid = [100u8, 85, 70, 55];
+        let si = solid.iter().position(|o| *o == self.settings.mini.opacity).unwrap_or(0);
+        if let Some(i) = self.seg_row(
+            ui,
+            "mini-see",
+            "See-through",
+            "How much shows through the mini player while the pointer is elsewhere. Point at it and it turns solid.",
+            &["Off", "15%", "30%", "45%"],
+            si,
+            64.0,
+        ) {
+            self.settings.mini.opacity = solid[i];
+        }
     }
 
     // ---------- playback ----------
@@ -734,6 +762,15 @@ impl App {
         }
         if self.toggle_row(ui, "resume", "Resume where you were", "Bring back the queue or the book, paused at the same second.", self.settings.startup.resume) {
             self.settings.startup.resume = !self.settings.startup.resume;
+        }
+        if self.toggle_row(
+            ui,
+            "remember-window",
+            "Remember the window",
+            "Open at the size and place you left it, maximized or full screen (F11) if it was.",
+            self.settings.window.remember,
+        ) {
+            self.settings.window.remember = !self.settings.window.remember;
         }
         let r = self.pref_row(ui, "Settings file", "Everything on this page, in one settings.json you can back up or edit.", 160.0);
         let (resp, _) = w::button(ui, &mut self.icons, &t, "open-settings-dir", pos2(r.right() - 140.0, r.top()), "Open folder", Some("folder"), false);

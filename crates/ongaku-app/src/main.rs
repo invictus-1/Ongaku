@@ -17,6 +17,7 @@ mod motion;
 mod net;
 mod perf;
 mod sampler;
+mod taskbar;
 mod scene;
 mod settings;
 mod smart;
@@ -41,14 +42,20 @@ fn main() -> eframe::Result {
         // The self-test keeps its library store to itself. Nothing else runs yet.
         unsafe { std::env::set_var("ONGAKU_DATA", dir.join("data")) };
     }
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Ongaku")
-            .with_inner_size([1280.0, 820.0])
-            .with_min_inner_size([960.0, 640.0])
-            .with_drag_and_drop(true)
-            .with_icon(app::window_icon()),
-        ..Default::default()
-    };
+    // The window as it was left: size, place, maximized or full screen (never in the self-test).
+    let saved = if selftest.is_none() { settings::Settings::load().window } else { settings::WindowState::default() };
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Ongaku")
+        .with_inner_size(saved.size.filter(|_| saved.remember).unwrap_or([1280.0, 820.0]))
+        .with_min_inner_size([960.0, 640.0])
+        .with_drag_and_drop(true)
+        .with_icon(app::window_icon());
+    if saved.remember {
+        if let Some(p) = saved.pos.filter(|p| app::on_screen(*p)) {
+            viewport = viewport.with_position(p);
+        }
+        viewport = viewport.with_maximized(saved.maximized).with_fullscreen(saved.fullscreen);
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native("Ongaku", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, folders, selftest, t0)))))
 }

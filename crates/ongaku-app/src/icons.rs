@@ -7,6 +7,11 @@ use egui::{Color32, Painter, Rect, TextureHandle, TextureOptions, pos2};
 
 include!(concat!(env!("OUT_DIR"), "/icons.rs"));
 
+/// The SVG path of icon `name` (a plain square if there is none).
+pub fn path(name: &str) -> &'static str {
+    ICONS.iter().find(|i| i.0 == name).map_or("M4 4h16v16H4z", |i| i.2)
+}
+
 #[derive(Default)]
 pub struct Icons {
     cache: HashMap<(&'static str, u32), TextureHandle>,

@@ -34,6 +34,43 @@ pub struct Settings {
     pub book_roots: Vec<PathBuf>,
     /// Pick up songs added, changed or removed in those folders while Ongaku is open.
     pub watch_folders: bool,
+    pub mini: MiniPrefs,
+    pub window: WindowState,
+}
+
+/// The mini player (Ctrl+M).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MiniPrefs {
+    /// Floats over other windows.
+    pub on_top: bool,
+    /// How solid it is, in percent, while the pointer is elsewhere (100: always solid).
+    pub opacity: u8,
+}
+
+impl Default for MiniPrefs {
+    fn default() -> Self {
+        Self { on_top: true, opacity: 100 }
+    }
+}
+
+/// The main window as it was last left, to open the same way.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowState {
+    /// Open at the last size and place, maximized or full screen if it was.
+    pub remember: bool,
+    /// The normal (not maximized, not full screen) window's place and inner size, in points.
+    pub pos: Option<[f32; 2]>,
+    pub size: Option<[f32; 2]>,
+    pub maximized: bool,
+    pub fullscreen: bool,
+}
+
+impl Default for WindowState {
+    fn default() -> Self {
+        Self { remember: true, pos: None, size: None, maximized: false, fullscreen: false }
+    }
 }
 
 impl Default for Settings {
@@ -54,6 +91,8 @@ impl Default for Settings {
             roots: Vec::new(),
             book_roots: Vec::new(),
             watch_folders: true,
+            mini: MiniPrefs::default(),
+            window: WindowState::default(),
         }
     }
 }
@@ -356,6 +395,10 @@ impl Settings {
     fn clean(mut self) -> Self {
         let top = if self.playback.boost { ongaku_engine::MAX_VOLUME } else { 1.0 };
         self.volume = if self.volume.is_finite() { self.volume.clamp(0.0, top) } else { 0.8 };
+        self.mini.opacity = self.mini.opacity.clamp(30, 100);
+        let w = &mut self.window;
+        w.pos = w.pos.filter(|p| p.iter().all(|v| v.is_finite() && v.abs() < 100_000.0));
+        w.size = w.size.filter(|s| s.iter().all(|v| v.is_finite())).map(|s| [s[0].clamp(960.0, 16_000.0), s[1].clamp(640.0, 16_000.0)]);
         self.playback.crossfade = if self.playback.crossfade.is_finite() { self.playback.crossfade.clamp(0.0, 12.0) } else { 0.0 };
         self.look.size = self.look.size.clamp(90, 130);
         for b in &mut self.playback.bands {

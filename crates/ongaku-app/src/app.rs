@@ -148,6 +148,8 @@ struct SelfTest {
     check: Option<(usize, Instant, f64)>,
     /// The folder-watching check: step and when it began.
     watch: Option<(usize, Instant)>,
+    /// The mini player's see-through check: step and when it began.
+    mini_check: Option<(usize, Instant)>,
 }
 
 use crate::perf::{Perf, mb};
@@ -185,6 +187,10 @@ pub struct App {
     loader: Option<Loader>,
     /// Watching the library folders, a rescan it asked for, and whether the running load is one.
     watcher: Option<crate::watch::Watcher>,
+    /// The window's handle (0 until the first frame), and the buttons under its taskbar thumbnail.
+    hwnd: isize,
+    thumbs: Option<crate::taskbar::Thumbs>,
+    thumbs_tried: bool,
     watch_due: bool,
     watch_scan: bool,
     /// A library (possibly empty) has arrived from the store or a scan.
@@ -408,6 +414,9 @@ impl App {
             lib: Library::default(),
             loader,
             watcher: None,
+            hwnd: 0,
+            thumbs: None,
+            thumbs_tried: false,
             watch_due: false,
             watch_scan: false,
             loaded: false,
@@ -472,7 +481,7 @@ impl App {
             rows_cache: Default::default(),
             selftest: selftest.map(|dir| {
                 let _ = std::fs::create_dir_all(&dir);
-                SelfTest { dir, step: 0, frames: 0, shots: Default::default(), asked: 0, log: String::new(), started: false, finished: false, soak: None, soak_cpu: 0.0, hwnd: 0, check: None, watch: None }
+                SelfTest { dir, step: 0, frames: 0, shots: Default::default(), asked: 0, log: String::new(), started: false, finished: false, soak: None, soak_cpu: 0.0, hwnd: 0, check: None, watch: None, mini_check: None }
             }),
             perf: Perf::default(),
             t0,
@@ -625,6 +634,14 @@ impl App {
                 }
             }
             "mini" => self.toggle_mini(ctx),
+            "fullscreen" if self.mini.is_none() => {
+                let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+                if !full {
+                    let key = crate::keys::bindings(&self.settings.keys.app, false).into_iter().find(|b| b.0 == "fullscreen").and_then(|b| b.1).map_or_else(|| "F11".to_string(), |c| c.label());
+                    self.toast(&format!("Full screen: {key} to leave"), None);
+                }
+            }
             "layout" => {
                 self.settings.deck = !self.settings.deck;
                 self.save_settings();
@@ -1246,6 +1263,47 @@ impl App {
         }
     }
 
+    /// The taskbar thumbnail's buttons, and keeping note of the window's size and state.
+    fn window_extras(&mut self, ctx: &egui::Context) {
+        if self.hwnd != 0 && !self.thumbs_tried {
+            self.thumbs_tried = true;
+            self.thumbs = crate::taskbar::Thumbs::new(self.hwnd, ctx.clone());
+        }
+        let mut clicks = Vec::new();
+        if let Some(t) = &mut self.thumbs {
+            t.refresh();
+            t.set_playing(self.status.state == State::Playing);
+            clicks.extend(t.rx.try_iter());
+        }
+        for a in clicks {
+            self.action(ctx, a);
+        }
+        // The window's normal place and size, and whether it's maximized or full screen, for
+        // the next start. The mini player's bar doesn't count.
+        if self.mini.is_some() || self.testing {
+            return;
+        }
+        let (inner, outer, maxed, full, minimized) = ctx.input(|i| {
+            let v = i.viewport();
+            (v.inner_rect, v.outer_rect, v.maximized.unwrap_or(false), v.fullscreen.unwrap_or(false), v.minimized.unwrap_or(false))
+        });
+        if minimized {
+            return;
+        }
+        let w = &mut self.settings.window;
+        if !maxed
+            && !full
+            && let (Some(i), Some(o)) = (inner, outer)
+        {
+            w.size = Some([i.width(), i.height()]);
+            w.pos = Some([o.min.x, o.min.y]);
+        }
+        if (maxed, full) != (w.maximized, w.fullscreen) {
+            (w.maximized, w.fullscreen) = (maxed, full);
+            self.save_settings();
+        }
+    }
+
     // ---------- the session ----------
 
     /// The queue, where it was, the view and the Deck tab: written on every track change and on
@@ -1588,6 +1646,14 @@ impl eframe::App for App {
         self.perf.frames += 1;
         self.perf.total += ms;
         self.perf.worst = self.perf.worst.max(ms);
+        #[cfg(windows)]
+        if self.hwnd == 0
+            && let Ok(h) = raw_window_handle::HasWindowHandle::window_handle(frame)
+            && let raw_window_handle::RawWindowHandle::Win32(w) = h.as_raw()
+        {
+            self.hwnd = w.hwnd.get();
+        }
+        self.window_extras(&ctx);
         // The self-test keeps every frame's whole cost (it is the last frame's, as eframe reports it).
         #[cfg(windows)]
         if let Some(st) = &mut self.selftest
@@ -1653,6 +1719,21 @@ impl eframe::App for App {
         self.save_session();
         self.save_settings();
     }
+}
+
+/// True when a window whose top left is at `p` (points) would have its title bar on a screen:
+/// a monitor unplugged since doesn't strand the window off-screen.
+#[cfg(windows)]
+pub fn on_screen(p: [f32; 2]) -> bool {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint};
+    let pt = POINT { x: p[0] as i32 + 80, y: p[1] as i32 + 12 };
+    !unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONULL) }.is_invalid()
+}
+
+#[cfg(not(windows))]
+pub fn on_screen(_p: [f32; 2]) -> bool {
+    true
 }
 
 /// Windows' "Animation effects" (Settings › Accessibility › Visual effects).
@@ -1789,6 +1870,42 @@ impl App {
                 st.log += &format!("watch check: a removed file goes: {} after {waited:.1} s
 ", self.lib.find(&copy).is_none());
                 st.watch = Some((3, Instant::now()));
+                return true;
+            }
+            3.. => return true,
+            _ => {}
+        }
+        false
+    }
+
+    /// In the mini player: the taskbar buttons are there, and see-through makes the window
+    /// itself see-through (read back from Windows), then solid again. True when done.
+    fn mini_checks(&mut self, st: &mut SelfTest) -> bool {
+        let (k, at) = st.mini_check.unwrap_or((0, Instant::now()));
+        let waited = at.elapsed().as_secs_f64();
+        match k {
+            0 => {
+                st.log += &format!("mini check: taskbar buttons added: {}
+", self.thumbs.is_some());
+                if self.mini.is_none() {
+                    st.log += "mini check: not in the mini player
+";
+                    return true;
+                }
+                self.settings.mini.opacity = 55;
+                st.mini_check = Some((1, Instant::now()));
+            }
+            1 if waited > 1.5 => {
+                let a = mini::alpha_now(self.hwnd);
+                st.log += &format!("mini check: see-through at 45%: window alpha {a} of 255 (140 unless the pointer is on it)
+");
+                self.settings.mini.opacity = 100;
+                st.mini_check = Some((2, Instant::now()));
+            }
+            2 if waited > 1.0 => {
+                st.log += &format!("mini check: see-through off: window alpha {}
+", mini::alpha_now(self.hwnd));
+                st.mini_check = Some((3, Instant::now()));
                 return true;
             }
             3.. => return true,
@@ -2167,7 +2284,7 @@ impl App {
                 return;
             }
         }
-        if st.step >= total && shots_done == st.asked && !st.finished && !(self.book_checks(&mut st) && self.watch_checks(&mut st)) {
+        if st.step >= total && shots_done == st.asked && !st.finished && !(self.book_checks(&mut st) && self.watch_checks(&mut st) && self.mini_checks(&mut st)) {
             self.selftest = Some(st);
             ctx.request_repaint();
             return;

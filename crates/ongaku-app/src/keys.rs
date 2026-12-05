@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use egui::Key;
 
 /// (id, label, default inside Ongaku, default everywhere). An empty default means unbound.
-pub const ACTIONS: [(&str, &str, &str, &str); 12] = [
+pub const ACTIONS: [(&str, &str, &str, &str); 13] = [
     ("toggle", "Play or pause", "Space", "Ctrl+Alt+Space"),
     ("next", "Next song, or chapter", "Ctrl+Right", "Ctrl+Alt+Right"),
     ("previous", "Previous song, or chapter", "Ctrl+Left", "Ctrl+Alt+Left"),
@@ -19,6 +19,7 @@ pub const ACTIONS: [(&str, &str, &str, &str); 12] = [
     ("mini", "Mini player", "Ctrl+M", "Ctrl+Alt+M"),
     ("layout", "Modern or Deck", "Ctrl+D", ""),
     ("settings", "Settings", "Ctrl+Comma", ""),
+    ("fullscreen", "Full screen", "F11", ""),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
