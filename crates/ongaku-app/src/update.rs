@@ -233,4 +233,14 @@ mod tests {
         assert!(r.version >= (0, 5, 0), "{r:?}");
         assert!(r.asset.is_some_and(|a| a.url.starts_with("https://") && a.size > 0));
     }
+
+    /// Ongaku's own releases: the newest has an exe with a checksum, and it's no older than this build.
+    #[test]
+    #[ignore]
+    fn own_releases_live() {
+        let r = latest().unwrap().expect("a release");
+        assert!(r.version >= current(), "{r:?}");
+        let a = r.asset.expect("an exe");
+        assert!(a.name.ends_with(".exe") && a.size > 1_000_000 && a.sha256.is_some(), "{a:?}");
+    }
 }
