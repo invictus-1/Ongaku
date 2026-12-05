@@ -239,9 +239,64 @@ impl Equalizer {
     }
 }
 
+/// A peak limiter for when the sound is turned up past full scale (volume boost, ReplayGain,
+/// the equalizer, two songs crossfading): any frame that would go over the ceiling is turned
+/// down to it at once, and the gain recovers over about 150 ms. Below the ceiling it does nothing.
+pub(crate) struct Limiter {
+    env: f32,
+    release: f32,
+}
+
+/// The limiter's ceiling, a little under full scale.
+pub(crate) const CEILING: f32 = 0.97;
+
+impl Limiter {
+    pub(crate) fn new(rate: u32) -> Self {
+        Self { env: 0.0, release: (-1.0 / (0.15 * rate as f32)).exp() }
+    }
+
+    /// Limits one interleaved frame in place.
+    pub(crate) fn frame(&mut self, frame: &mut [f32]) {
+        let peak = frame.iter().fold(0f32, |m, s| m.max(s.abs()));
+        self.env = peak.max(self.env * self.release);
+        if self.env > CEILING {
+            let k = CEILING / self.env;
+            for s in frame {
+                *s *= k;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limiter_keeps_peaks_under_the_ceiling_and_leaves_quiet_sound_alone() {
+        let rate = 48_000;
+        let mut l = Limiter::new(rate);
+        let mut quiet = [0.5f32, -0.4];
+        l.frame(&mut quiet);
+        assert_eq!(quiet, [0.5, -0.4]);
+        // A sine boosted well past full scale.
+        let mut max = 0f32;
+        for i in 0..rate as usize {
+            let s = (std::f32::consts::TAU * 440.0 * i as f32 / rate as f32).sin() * 1.8;
+            let mut f = [s, -s];
+            l.frame(&mut f);
+            max = max.max(f[0].abs()).max(f[1].abs());
+        }
+        assert!(max <= CEILING + 1e-6, "peak {max}");
+        assert!(max > 0.9, "turned down too far: {max}");
+        // After a second of quiet, it lets go again.
+        for _ in 0..rate {
+            l.frame(&mut [0.0, 0.0]);
+        }
+        let mut f = [0.6f32, 0.6];
+        l.frame(&mut f);
+        assert_eq!(f, [0.6, 0.6]);
+    }
 
     /// The level of a sine at `freq` after the equalizer, in dB.
     fn response(bands: &[f32; 10], freq: f32) -> f32 {

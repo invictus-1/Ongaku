@@ -168,11 +168,28 @@ pub struct Playback {
     pub bands: [f32; 10],
     /// Ask LRCLIB for lyrics a song doesn't have beside it or inside it (off unless turned on).
     pub lyrics_online: bool,
+    /// Let the volume go past 100% (to 125%), with a limiter so loud parts don't clip.
+    pub boost: bool,
+    /// Seconds one song fades into the next; 0 is gapless.
+    pub crossfade: f32,
+    /// Songs from the same folder still meet gaplessly when crossfade is on.
+    pub crossfade_albums: bool,
 }
 
 impl Default for Playback {
     fn default() -> Self {
-        Self { exclusive: false, device: None, replay_gain: Rg::Off, preamp: 0.0, eq: false, bands: [0.0; 10], lyrics_online: false }
+        Self {
+            exclusive: false,
+            device: None,
+            replay_gain: Rg::Off,
+            preamp: 0.0,
+            eq: false,
+            bands: [0.0; 10],
+            lyrics_online: false,
+            boost: false,
+            crossfade: 0.0,
+            crossfade_albums: true,
+        }
     }
 }
 
@@ -334,7 +351,9 @@ impl Settings {
 
     /// Values a hand-edited file might have put out of range.
     fn clean(mut self) -> Self {
-        self.volume = if self.volume.is_finite() { self.volume.clamp(0.0, 1.0) } else { 0.8 };
+        let top = if self.playback.boost { ongaku_engine::MAX_VOLUME } else { 1.0 };
+        self.volume = if self.volume.is_finite() { self.volume.clamp(0.0, top) } else { 0.8 };
+        self.playback.crossfade = if self.playback.crossfade.is_finite() { self.playback.crossfade.clamp(0.0, 12.0) } else { 0.0 };
         self.look.size = self.look.size.clamp(90, 130);
         for b in &mut self.playback.bands {
             *b = if b.is_finite() { b.clamp(-12.0, 12.0) } else { 0.0 };

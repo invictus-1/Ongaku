@@ -823,8 +823,13 @@ impl App {
         self.shuffle = was;
     }
 
+    /// The top of the volume range: 100%, or 125% with the boost on.
+    pub(crate) fn max_volume(&self) -> f32 {
+        if self.settings.playback.boost { ongaku_engine::MAX_VOLUME } else { 1.0 }
+    }
+
     pub(crate) fn set_volume(&mut self, v: f32) {
-        self.settings.volume = v.clamp(0.0, 1.0);
+        self.settings.volume = v.clamp(0.0, self.max_volume());
         self.player.set_volume(self.settings.volume);
     }
 
@@ -1100,6 +1105,9 @@ impl App {
         }
         let prev_state = self.status.state;
         self.status = self.player.status();
+        // Crossfade, but never between a book's parts.
+        let fade = if self.book.is_some() { 0.0 } else { self.settings.playback.crossfade };
+        self.player.set_crossfade(fade, self.settings.playback.crossfade_albums);
         // A book's place: every few seconds while playing, and at once on pause.
         if self.book.is_some() {
             let playing = self.status.state == State::Playing;
@@ -1903,6 +1911,14 @@ impl App {
                         l.visualizer = crate::settings::VizPick::Segments;
                         l.compact = true;
                         self.restyle(ctx);
+                    }
+                    if name != "settings-playback" {
+                        self.settings.volume = 0.0;
+                    } else {
+                        // Shows the boost past 100% on the slider; the player itself stays silent.
+                        let p = &mut self.settings.playback;
+                        (p.boost, p.crossfade) = (true, 6.0);
+                        self.settings.volume = 1.15;
                     }
                     if name == "settings-eq" {
                         self.settings.playback.eq = true;

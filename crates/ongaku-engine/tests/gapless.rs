@@ -198,3 +198,70 @@ fn replaygain_tags_are_read_if_present() {
         assert_eq!(l.track_peak, Some(0.5), "{ext}");
     }
 }
+
+/// Plays `paths` with a crossfade of `secs`, returning every sample and the track changes.
+fn play_faded(paths: Vec<PathBuf>, secs: f32, keep_albums: bool) -> (Vec<f32>, Vec<usize>) {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let player = Player::with_backend(Backend::Capture(tx)).unwrap();
+    player.set_crossfade(secs, keep_albums);
+    player.set_queue(paths, 0);
+    let mut changes = Vec::new();
+    loop {
+        match player.events().recv_timeout(Duration::from_secs(10)).expect("playback stalled") {
+            Event::QueueEnded => break,
+            Event::TrackChanged(i) => changes.push(i),
+            _ => {}
+        }
+    }
+    drop(player);
+    (rx.try_iter().flatten().collect(), changes)
+}
+
+/// Two flat stereo songs, one at `a` and one at `b`, in separate folders (or one folder).
+fn two_songs(name: &str, frames: usize, a: f32, b: f32, one_folder: bool) -> (PathBuf, Vec<PathBuf>) {
+    let dir = temp_dir(name);
+    let (da, db) = if one_folder { (dir.clone(), dir.clone()) } else { (dir.join("A"), dir.join("B")) };
+    std::fs::create_dir_all(&da).unwrap();
+    std::fs::create_dir_all(&db).unwrap();
+    let (pa, pb) = (da.join("1.wav"), db.join("2.wav"));
+    write_wav(&pa, &vec![a; frames * 2]);
+    write_wav(&pb, &vec![b; frames * 2]);
+    (dir, vec![pa, pb])
+}
+
+#[test]
+fn crossfade_overlaps_songs_from_different_albums() {
+    let frames = RATE as usize * 3;
+    let (dir, paths) = two_songs("crossfade", frames, 0.5, 0.25, false);
+    let (out, changes) = play_faded(paths, 1.0, true);
+    let n = out.len() / 2;
+    let fade = RATE as usize;
+    // The overlap starts on a chunk boundary within the last second of the first song.
+    assert!(n >= frames * 2 - fade && n < frames * 2 - fade + 2048, "length {n}");
+    assert_eq!(changes, [0, 1]);
+    assert_eq!(out[0], 0.5);
+    assert_eq!(*out.last().unwrap(), 0.25);
+    // Through the overlap the level moves smoothly from one song to the other, never dipping.
+    let start = out.iter().position(|s| *s != 0.5).unwrap() / 2;
+    let end = out.iter().rposition(|s| *s != 0.25).unwrap() / 2;
+    assert!(end - start > fade - 2048 && end - start <= fade, "overlap {}", end - start);
+    for w in out[start * 2..=end * 2].windows(2) {
+        assert!((w[0] - w[1]).abs() < 0.001, "a jump in the fade");
+    }
+    assert!(out[start * 2..=end * 2].iter().all(|s| *s > 0.24 && *s < 0.6));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn crossfade_leaves_an_album_gapless() {
+    let frames = RATE as usize * 2;
+    let (dir, paths) = two_songs("crossfade-album", frames, 0.5, 0.25, true);
+    let (out, _) = play_faded(paths.clone(), 1.0, true);
+    let mut want = vec![0.5; frames * 2];
+    want.extend(vec![0.25; frames * 2]);
+    assert!(out == want, "songs from one folder should still join sample for sample");
+    // With albums not kept apart, the same pair fades.
+    let (out, _) = play_faded(paths, 1.0, false);
+    assert!(out.len() < want.len());
+    let _ = std::fs::remove_dir_all(dir);
+}

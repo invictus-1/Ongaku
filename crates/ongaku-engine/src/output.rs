@@ -322,6 +322,7 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
     let mut dsp = crate::dsp::Dsp::default();
     let mut eq: Option<(crate::source::Format, crate::dsp::Equalizer)> = None;
     let mut frame_buf: Vec<f32> = Vec::new();
+    let mut limiter: Option<(u32, crate::dsp::Limiter)> = None;
 
     // A device call failed: the device went away. Drop it and reopen on the next pass.
     macro_rules! device_try {
@@ -503,6 +504,10 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
         } else if eq.as_ref().is_none_or(|e| e.0 != d.src) {
             eq = Some((d.src, crate::dsp::Equalizer::new(&dsp.bands, d.src.rate, ch)));
         }
+        if limiter.as_ref().is_none_or(|l| l.0 != d.src.rate) {
+            limiter = Some((d.src.rate, crate::dsp::Limiter::new(d.src.rate)));
+        }
+        let lim = &mut limiter.as_mut().unwrap().1;
         let mut frames_out = 0usize;
         bytes.clear();
         tapped.clear();
@@ -543,11 +548,15 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
                     }
                     frame_buf.copy_from_slice(frame);
                     e.frame(&mut frame_buf);
+                    for s in frame_buf.iter_mut() {
+                        *s *= gain;
+                    }
+                    lim.frame(&mut frame_buf);
                     for &s in &frame_buf {
-                        d.sample.push((s * gain).clamp(-1.0, 1.0), &mut bytes);
+                        d.sample.push(s.clamp(-1.0, 1.0), &mut bytes);
                     }
                 }
-            } else if gain == 1.0 && target == 1.0 {
+            } else if gain == 1.0 && target == 1.0 && !c.mixed {
                 // Untouched samples: bit-perfect.
                 for &s in frames {
                     d.sample.push(s, &mut bytes);
@@ -558,8 +567,15 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
                     if (target - gain).abs() < 1e-5 {
                         gain = target;
                     }
-                    for &s in frame {
-                        d.sample.push(s * gain, &mut bytes);
+                    frame_buf.resize(ch, 0.0);
+                    for (o, &s) in frame_buf.iter_mut().zip(frame) {
+                        *o = s * gain;
+                    }
+                    if gain > 1.0 || c.mixed {
+                        lim.frame(&mut frame_buf);
+                    }
+                    for &s in &frame_buf {
+                        d.sample.push(s.clamp(-1.0, 1.0), &mut bytes);
                     }
                 }
             }

@@ -12,7 +12,7 @@ mod stretch;
 
 pub use dsp::{Dsp, EQ_FREQS, EQ_RANGE, Loudness, ReplayGain};
 pub use output::{OutputDevice, output_devices};
-pub use player::{Backend, Event, OutputConfig, OutputInfo, Player, State, Status};
+pub use player::{Backend, Event, MAX_VOLUME, OutputConfig, OutputInfo, Player, State, Status};
 pub use source::{Format, Source};
 
 /// File extensions the engine reads.

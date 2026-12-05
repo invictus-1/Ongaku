@@ -83,6 +83,10 @@ impl App {
             self.player.set_output(OutputConfig { device: s.playback.device.clone(), exclusive: s.playback.exclusive });
         }
         self.player.set_dsp(self.settings.dsp());
+        if self.settings.playback.boost != before.playback.boost {
+            // Turning the boost off brings a volume above 100% back down to it.
+            self.set_volume(self.settings.volume);
+        }
         if self.settings.keys != before.keys {
             self.update_global_keys(ctx);
         }
@@ -398,6 +402,8 @@ impl App {
             let mut why = Vec::new();
             if self.settings.volume < 0.999 {
                 why.push("the volume is under 100%");
+            } else if self.settings.volume > 1.001 {
+                why.push("the volume is above 100%");
             }
             if self.settings.dsp().eq_active() {
                 why.push("the equalizer is on");
@@ -410,6 +416,32 @@ impl App {
         let r = self.pref_row_h(ui, "Now", &line, 0.0, 56.0);
         let _ = r;
 
+        self.section_title(ui, "Crossfade");
+        let secs = [0.0, 2.0, 4.0, 6.0, 8.0, 12.0];
+        let ci = secs.iter().position(|s| (*s - self.settings.playback.crossfade).abs() < 0.01).unwrap_or(0);
+        if let Some(i) = self.seg_row(
+            ui,
+            "crossfade",
+            "Crossfade",
+            "The end of one song fades into the start of the next. Skipping still cuts straight across, and audiobooks never fade.",
+            &["Off", "2 s", "4 s", "6 s", "8 s", "12 s"],
+            ci,
+            56.0,
+        ) {
+            self.settings.playback.crossfade = secs[i];
+        }
+        if self.settings.playback.crossfade > 0.0
+            && self.toggle_row(
+                ui,
+                "crossfade-albums",
+                "Keep albums gapless",
+                "Songs from the same folder still meet sample for sample, so live albums and mixes flow as recorded.",
+                self.settings.playback.crossfade_albums,
+            )
+        {
+            self.settings.playback.crossfade_albums = !self.settings.playback.crossfade_albums;
+        }
+
         self.section_title(ui, "Loudness");
         let ri = [Rg::Off, Rg::Track, Rg::Album].iter().position(|g| *g == self.settings.playback.replay_gain).unwrap_or(0);
         if let Some(i) = self.seg_row(ui, "rg", "ReplayGain", "Evens out loudness from the tags in your files. Album keeps an album's quiet songs quiet. Never louder than the peak allows.", &["Off", "Track", "Album"], ri, 72.0) {
@@ -420,6 +452,16 @@ impl App {
         if let Some(i) = self.seg_row(ui, "preamp", "Pre-amp", "Added to songs that have ReplayGain tags.", &["−6 dB", "−3 dB", "0 dB", "+3 dB", "+6 dB"], pi, 64.0) {
             self.settings.playback.preamp = pre[i];
         }
+        if self.toggle_row(
+            ui,
+            "boost",
+            "Volume boost",
+            "Lets the volume go up to 125% for quiet recordings. A limiter keeps the loud parts from clipping.",
+            self.settings.playback.boost,
+        ) {
+            self.settings.playback.boost = !self.settings.playback.boost;
+        }
+
         self.section_title(ui, "Lyrics");
         if self.toggle_row(
             ui,
@@ -432,7 +474,11 @@ impl App {
         }
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
         let p = ui.painter();
-        let note = "Songs play gaplessly, always: one ends on the exact sample where the next begins.";
+        let note = if self.settings.playback.crossfade > 0.0 {
+            "Songs that don't fade still play gaplessly: one ends on the exact sample where the next begins."
+        } else {
+            "Songs play gaplessly: one ends on the exact sample where the next begins."
+        };
         w::put(p, w::line(p, note, w::font(12.0), t.p.ink_faint, r.width()), r.left(), r.center().y);
     }
 

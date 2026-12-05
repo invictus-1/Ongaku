@@ -1190,9 +1190,24 @@ impl App {
             self.set_volume(if v > 0.0 { 0.0 } else { 0.8 });
         }
         let sr = Rect::from_min_max(pos2(vb.right() + 4.0, vol.top()), vol.max);
-        let (resp, nv) = w::slider(ui, &t, "bar-volume", sr, v, false);
+        let top = self.max_volume();
+        let (resp, nv) = w::slider(ui, &t, "bar-volume", sr, v / top, false);
         if let Some(nv) = nv {
-            self.set_volume(nv);
+            // Snap to 100% when dragging past it with the boost on, so it's easy to land on.
+            let nv = nv * top;
+            self.set_volume(if top > 1.0 && (nv - 1.0).abs() < 0.02 { 1.0 } else { nv });
+        }
+        if top > 1.0 {
+            // The boost: a notch at 100%, and the part past it in the theme's peak colour.
+            let p = ui.painter();
+            let track = Rect::from_center_size(sr.center(), vec2(sr.width(), 4.0));
+            let x100 = track.left() + track.width() / top;
+            let v = self.settings.volume;
+            if v > 1.0 {
+                let x = track.left() + track.width() * v / top;
+                p.rect_filled(Rect::from_min_max(pos2(x100, track.top()), pos2(x, track.bottom())), 2.0, t.p.viz_peak);
+            }
+            p.line_segment([pos2(x100, track.top() - 3.0), pos2(x100, track.bottom() + 3.0)], egui::Stroke::new(1.5, t.p.ink_faint));
         }
         // The wheel over the slider: 2% a notch.
         if resp.hovered() {
@@ -1222,9 +1237,9 @@ impl App {
         if resp.hovered() || resp.dragged() {
             let v = self.settings.volume;
             let track = Rect::from_center_size(sr.center(), vec2(sr.width(), 4.0));
-            let x = track.left() + track.width() * v;
+            let x = track.left() + track.width() * v / top;
             let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.make_persistent_id("volume-level")));
-            let galley = p.layout_no_wrap(format!("{:.0}%", v * 100.0), w::mono(12.0), t.p.ink);
+            let galley = p.layout_no_wrap(format!("{:.0}%", v * 100.0), w::mono(12.0), if v > 1.0 { t.p.viz_peak } else { t.p.ink });
             let size = galley.size() + vec2(14.0, 8.0);
             let bx = (x - size.x / 2.0).clamp(sr.left() - 8.0, ui.ctx().content_rect().right() - size.x - 4.0);
             let r = Rect::from_min_size(pos2(bx, track.top() - 14.0 - size.y), size);

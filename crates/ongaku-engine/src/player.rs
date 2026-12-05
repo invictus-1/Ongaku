@@ -16,6 +16,8 @@ use crate::stretch::Stretcher;
 
 /// Frames per chunk sent from the decoder to the output (about 46 ms at 44.1 kHz).
 const CHUNK_FRAMES: usize = 2048;
+/// The loudest the volume goes: 125%.
+pub const MAX_VOLUME: f32 = 1.25;
 /// Chunks buffered ahead of the output: about two seconds of read-ahead.
 const AHEAD_CHUNKS: usize = 48;
 
@@ -108,9 +110,19 @@ pub(crate) struct Chunk {
     pub(crate) speed: f64,
     /// The track's ReplayGain tags.
     pub(crate) loudness: crate::dsp::Loudness,
+    /// Two songs mixed (a crossfade): may go past full scale, so never passed through bit-perfect.
+    pub(crate) mixed: bool,
+}
+
+/// Crossfade between songs: its length (seconds, f32 bits; 0 is off) and whether songs from the
+/// same folder (an album) keep playing gaplessly instead.
+pub(crate) struct Fade {
+    secs: AtomicU32,
+    keep_albums: AtomicBool,
 }
 
 struct Shared {
+    fade: Arc<Fade>,
     generation: AtomicU64,
     quit: AtomicBool,
     /// Set when the output must reopen: a new config, or the default device changed.
@@ -184,6 +196,7 @@ impl Player {
 
     pub fn with_backend(backend: Backend) -> Result<Self> {
         let shared = Arc::new(Shared {
+            fade: Arc::new(Fade { secs: AtomicU32::new(0f32.to_bits()), keep_albums: AtomicBool::new(true) }),
             generation: AtomicU64::new(0),
             quit: AtomicBool::new(false),
             reopen: AtomicBool::new(false),
@@ -204,9 +217,10 @@ impl Player {
         let dec = {
             let ev = ev_tx.clone();
             let speed = shared.speed.clone();
+            let fade = shared.fade.clone();
             thread::Builder::new()
                 .name("ongaku-decode".into())
-                .spawn(move || decode_thread(cmd_rx, chunk_tx, recycle_rx, ev, speed))?
+                .spawn(move || decode_thread(cmd_rx, chunk_tx, recycle_rx, ev, speed, fade))?
         };
         let out = {
             let shared = shared.clone();
@@ -327,9 +341,18 @@ impl Player {
         }
     }
 
-    /// Volume on the slider's 0..1 scale. The engine maps it to a perceptual (cubic) gain.
+    /// Volume on the slider's scale: 0..1, up to 1.25 to boost quiet recordings (a limiter keeps
+    /// the boost from clipping). The engine maps it to a perceptual (cubic) gain.
     pub fn set_volume(&self, v: f32) {
-        self.shared.volume.store(v.clamp(0.0, 1.0).to_bits(), Ordering::SeqCst);
+        self.shared.volume.store(v.clamp(0.0, MAX_VOLUME).to_bits(), Ordering::SeqCst);
+    }
+
+    /// Crossfades `secs` long between songs that follow on by themselves (0: gapless, no fade).
+    /// With `keep_albums`, songs from the same folder still meet gaplessly. Only at 1× speed, and
+    /// only between songs with the same rate and channels; takes effect from the next song.
+    pub fn set_crossfade(&self, secs: f32, keep_albums: bool) {
+        self.shared.fade.secs.store(secs.clamp(0.0, 20.0).to_bits(), Ordering::Relaxed);
+        self.shared.fade.keep_albums.store(keep_albums, Ordering::Relaxed);
     }
 
     pub fn volume(&self) -> f32 {
@@ -424,10 +447,16 @@ impl Drop for Player {
 
 // ---------- decoder thread ----------
 
-fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f32>>, ev: Sender<Event>, speed: Arc<AtomicU32>) {
+fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f32>>, ev: Sender<Event>, speed: Arc<AtomicU32>, fade_cfg: Arc<Fade>) {
     let mut queue: Vec<PathBuf> = Vec::new();
     let mut generation = 0u64;
     let mut current: Option<(usize, Source)> = None;
+    // Crossfade: the next song, opened early, and how far the fade has gone (frames in all,
+    // frames done, whether the outgoing song has more, its decoded frames not mixed yet). A song
+    // the fade was ruled out for isn't tried again.
+    let mut incoming: Option<(usize, Source)> = None;
+    let mut fading: Option<Crossfade> = None;
+    let mut no_fade: Option<usize> = None;
     // Speed: a stretcher for the track being decoded, the source frame it started at, and the
     // frames it has produced. Any jump in the source starts a new one.
     let mut stretch: Option<(usize, Stretcher, u64, u64)> = None;
@@ -464,6 +493,16 @@ fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f
         if let Some(c) = next {
             if !matches!(c, Cmd::Edit { .. }) {
                 stretch = None;
+                incoming = None;
+                fading = None;
+                no_fade = None;
+            } else if let Cmd::Edit { paths } = &c
+                && incoming.as_ref().is_some_and(|(i, _)| queue.get(*i) != paths.get(*i))
+            {
+                // The song fading in is no longer next: let the current one play out.
+                incoming = None;
+                fading = None;
+                no_fade = current.as_ref().map(|c| c.0);
             }
             match c {
                 Cmd::Quit => return,
@@ -500,6 +539,99 @@ fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f
             continue;
         }
 
+        let rate = f32::from_bits(speed.load(Ordering::Relaxed)) as f64;
+        // Near the end of a song, open the next one and start fading.
+        let fade_secs = f32::from_bits(fade_cfg.secs.load(Ordering::Relaxed)) as f64;
+        if fade_secs > 0.0
+            && rate == 1.0
+            && incoming.is_none()
+            && let Some((index, src)) = current.as_ref()
+            && no_fade != Some(*index)
+            && let Some(total) = src.frames
+        {
+            let fade_frames = (fade_secs * src.format.rate as f64) as u64;
+            let left = total.saturating_sub(src.position);
+            if left <= fade_frames {
+                let index = *index;
+                no_fade = Some(index);
+                let next = queue.get(index + 1);
+                let same_folder = next.is_some_and(|n| n.parent() == queue[index].parent());
+                if let Some(n) = next
+                    && left > CHUNK_FRAMES as u64
+                    && !(same_folder && fade_cfg.keep_albums.load(Ordering::Relaxed))
+                    && let Ok(b) = Source::open(n)
+                    && b.format == src.format
+                    && b.frames.is_none_or(|t| t > left * 2)
+                {
+                    incoming = Some((index + 1, b));
+                    fading = Some(Crossfade { total: left, done: 0, more: true, pending: Vec::new() });
+                }
+            }
+        }
+        if let (Some((_, a)), Some((bi, b)), Some(f)) = (current.as_mut(), incoming.as_mut(), fading.as_mut()) {
+            // The fade: the incoming song sets the pace, the outgoing one is mixed under it.
+            let ch = b.format.channels as usize;
+            let mut data = recycle.try_recv().unwrap_or_else(|_| Vec::with_capacity(CHUNK_FRAMES * 8));
+            data.clear();
+            let first_frame = b.position;
+            let (format, duration, loudness, track) = (b.format, b.duration(), b.loudness, *bi);
+            let more_b = match b.read(&mut data, CHUNK_FRAMES) {
+                Ok(m) => m,
+                Err(e) => {
+                    let _ = ev.send(Event::TrackFailed { index: track, error: format!("{e:#}") });
+                    false
+                }
+            };
+            let n = data.len() / ch;
+            while f.more && f.pending.len() / ch < n {
+                let want = n - f.pending.len() / ch;
+                f.more = a.read(&mut f.pending, want).unwrap_or(false);
+            }
+            let take = n.min(f.pending.len() / ch);
+            for i in 0..n {
+                let k = ((f.done + i as u64) as f64 / f.total as f64).min(1.0);
+                let (ga, gb) = equal_power(k);
+                for c in 0..ch {
+                    let s = &mut data[i * ch + c];
+                    let under = if i < take { f.pending[i * ch + c] } else { 0.0 };
+                    *s = *s * gb + under * ga;
+                }
+            }
+            f.pending.drain(..take * ch);
+            f.done += n as u64;
+            // Ends on schedule even if the outgoing song ran dry early (its length was an
+            // estimate), so the incoming one never jumps in loudness.
+            let a_done = f.done >= f.total;
+            let mut last = false;
+            if !more_b {
+                // A song shorter than the fade: on to the one after it.
+                current = open(&queue, track + 1, &ev);
+                last = current.is_none();
+                incoming = None;
+                fading = None;
+            } else if a_done {
+                current = incoming.take();
+                fading = None;
+            }
+            if data.is_empty() && !last {
+                continue;
+            }
+            let mut chunk = Chunk { generation, track, first_frame, format, duration, data, last, speed: 1.0, loudness, mixed: true };
+            loop {
+                match out.send_timeout(chunk, Duration::from_millis(15)) {
+                    Ok(()) => break,
+                    Err(crossbeam_channel::SendTimeoutError::Timeout(c)) => {
+                        if !cmd.is_empty() {
+                            break;
+                        }
+                        chunk = c;
+                    }
+                    Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) => return,
+                }
+            }
+            continue;
+        }
+
         let Some((index, src)) = current.as_mut() else { continue };
         let mut data = recycle.try_recv().unwrap_or_else(|_| Vec::with_capacity(CHUNK_FRAMES * 8));
         data.clear();
@@ -513,7 +645,6 @@ fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f
             }
         };
         let track = *index;
-        let rate = f32::from_bits(speed.load(Ordering::Relaxed)) as f64;
         let mut chunk_speed = 1.0;
         if rate != 1.0 {
             if stretch.as_ref().is_none_or(|s| s.0 != track || s.1.speed() != rate) {
@@ -541,7 +672,7 @@ fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f
         if data.is_empty() && !last {
             continue;
         }
-        let mut chunk = Chunk { generation, track, first_frame, format, duration, data, last, speed: chunk_speed, loudness };
+        let mut chunk = Chunk { generation, track, first_frame, format, duration, data, last, speed: chunk_speed, loudness, mixed: false };
         // Send, but keep answering commands while the output is full.
         loop {
             match out.send_timeout(chunk, Duration::from_millis(15)) {
@@ -556,6 +687,21 @@ fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f
             }
         }
     }
+}
+
+/// A crossfade under way (see the decoder thread).
+struct Crossfade {
+    total: u64,
+    done: u64,
+    more: bool,
+    pending: Vec<f32>,
+}
+
+/// Gains for the outgoing and incoming songs `k` of the way through a fade: equal power, so
+/// the loudness holds steady through the middle.
+fn equal_power(k: f64) -> (f32, f32) {
+    let a = k.clamp(0.0, 1.0) * std::f64::consts::FRAC_PI_2;
+    (a.cos() as f32, a.sin() as f32)
 }
 
 // ---------- capture backend (tests) ----------
