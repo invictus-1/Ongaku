@@ -1,4 +1,5 @@
-//! Updates from the GitHub repository's releases.
+//! Updates from GitHub. The code's repository is private, so releases are published to a
+//! public one that holds only them: invictus-1/Ongaku-releases.
 //!
 //! A release is tagged `vX.Y.Z` and has an `.exe` attached: either Ongaku itself (it replaces
 //! the running exe: the old one is renamed `Ongaku.exe.old` and removed at the next start), or
@@ -8,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 
-pub const REPO: &str = "invictus-1/Ongaku";
+pub const REPO: &str = "invictus-1/Ongaku-releases";
 
 /// This build's version.
 pub fn current() -> (u32, u32, u32) {
