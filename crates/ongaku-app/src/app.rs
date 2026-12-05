@@ -5,6 +5,7 @@ mod deck;
 mod lists;
 mod mini;
 mod prefs;
+mod smart;
 mod stats;
 mod views;
 mod wrapped;
@@ -145,6 +146,9 @@ struct SelfTest {
 
 use crate::perf::{Perf, mb};
 
+/// Each smart playlist's songs, with the key they were picked under.
+type SmartCache = std::collections::HashMap<i64, (u64, std::sync::Arc<Vec<usize>>)>;
+
 pub struct App {
     /// The theme as drawn: `base` with the listener's look (visualizer, glow, glass, accent).
     t: Theme,
@@ -188,6 +192,11 @@ pub struct App {
     stats_view: Option<stats::StatsView>,
     /// Figures being added up on a worker thread.
     stats_job: Option<Receiver<Option<crate::store::Stats>>>,
+    /// Smart playlists: bumped when plays or rules change (likes and the library bump `rev`),
+    /// each one's songs as last picked, and the one whose rules are open for editing.
+    smart_gen: u64,
+    smart_cache: std::cell::RefCell<SmartCache>,
+    smart_edit: Option<i64>,
     /// Wrapped: the year's figures, the one being added up, the slide shown, a slide to go to
     /// once they arrive (the self-test), a picture being saved and where its card was drawn.
     wrapped: Option<wrapped::WrappedView>,
@@ -393,6 +402,9 @@ impl App {
             play_serial: 0,
             stats_view: None,
             stats_job: None,
+            smart_gen: 0,
+            smart_cache: Default::default(),
+            smart_edit: None,
             wrapped: None,
             wrapped_job: None,
             wrapped_slide: 0,
@@ -624,6 +636,8 @@ impl App {
                 self.history.remove(0);
             }
             self.view = v;
+            // A smart playlist's rules close when its page is left.
+            self.smart_edit = None;
         }
     }
 
@@ -832,7 +846,12 @@ impl App {
 
     pub(crate) fn new_playlist(&mut self, tracks: &[usize]) -> i64 {
         let n = (1..).find(|n| !self.playlists.iter().any(|p| p.name == format!("Playlist {n}"))).unwrap_or(1);
-        let mut p = Playlist { id: 0, name: format!("Playlist {n}"), items: tracks.iter().map(|&i| self.lib.tracks[i].path.clone()).collect() };
+        let p = Playlist { id: 0, name: format!("Playlist {n}"), items: tracks.iter().map(|&i| self.lib.tracks[i].path.clone()).collect(), rules: None };
+        self.push_playlist(p)
+    }
+
+    /// Saves a new playlist and adds it to the list; returns its id.
+    pub(crate) fn push_playlist(&mut self, mut p: Playlist) -> i64 {
         p.id = match &self.store {
             Some(s) => s.save_playlist(&p, self.playlists.len()).unwrap_or(0),
             None => 0,
@@ -911,9 +930,34 @@ impl App {
         self.save_playlist(id);
     }
 
-    /// Library indices of a playlist's items that are in the library now.
+    /// Library indices of a playlist's items that are in the library now; a smart playlist's
+    /// songs as its rules pick them.
     pub(crate) fn playlist_tracks(&self, id: i64) -> Vec<usize> {
-        self.playlists.iter().find(|p| p.id == id).map(|p| p.items.iter().filter_map(|path| self.lib.find(path)).collect()).unwrap_or_default()
+        match self.playlists.iter().find(|p| p.id == id) {
+            Some(p) if p.rules.is_some() => self.smart_tracks(id).to_vec(),
+            Some(p) => p.items.iter().filter_map(|path| self.lib.find(path)).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    pub(crate) fn is_smart(&self, id: i64) -> bool {
+        self.playlists.iter().any(|p| p.id == id && p.rules.is_some())
+    }
+
+    /// A smart playlist's songs, picked again when the library, likes, plays or its rules
+    /// change, and every hour (for "in the last 30 days").
+    pub(crate) fn smart_tracks(&self, id: i64) -> std::sync::Arc<Vec<usize>> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        let key = self.rev.wrapping_mul(1_000_003) ^ self.smart_gen.wrapping_mul(7919) ^ (now / 3600) as u64;
+        if let Some((k, v)) = self.smart_cache.borrow().get(&id)
+            && *k == key
+        {
+            return v.clone();
+        }
+        let Some(rules) = self.playlists.iter().find(|p| p.id == id).and_then(|p| p.rules.as_ref()) else { return Default::default() };
+        let v = std::sync::Arc::new(rules.pick(&self.lib, &crate::smart::Context { liked: &self.liked, now }));
+        self.smart_cache.borrow_mut().insert(id, (key, v.clone()));
+        v
     }
 
     pub(crate) fn liked_tracks(&self) -> Vec<usize> {
@@ -1715,6 +1759,11 @@ impl App {
             if let Some(p) = self.playlists.iter_mut().find(|p| p.id == id) {
                 p.name = "Late drive".into();
             }
+            // And a smart one, which fills up once the stats shot invents some plays.
+            let (name, rules) = crate::smart::presets().remove(0);
+            let mut rules = rules;
+            rules.rules.push(crate::smart::Rule { field: crate::smart::Field::Added, op: crate::smart::Op::InLast, value: "365".into() });
+            self.push_playlist(Playlist { id: 0, name: name.into(), items: Vec::new(), rules: Some(rules) });
             // A real album (ONGAKU_FAKE adds invented ones that can't play).
             let real = self.lib.albums.iter().position(|a| self.lib.tracks[a.tracks[0]].path.exists()).unwrap_or(0);
             self.view = View::Album(real);
@@ -1744,7 +1793,8 @@ impl App {
         // Steps: one shot per theme on the album page, then views, then the Deck.
         let find = |s: &App, prefix: &str| s.lib.books.iter().position(|b| b.title.starts_with(prefix));
         let salt = find(self, "Salt").unwrap_or(0);
-        let views: [(&str, View, bool, Option<usize>); 34] = [
+        let smart = self.playlists.iter().find(|p| p.rules.is_some()).map_or(0, |p| p.id);
+        let views: [(&str, View, bool, Option<usize>); 36] = [
             ("songs", View::Songs, false, None),
             ("albums", View::Albums, false, None),
             ("artists", View::Artists, false, None),
@@ -1776,6 +1826,9 @@ impl App {
             ("wrapped-persona", View::Wrapped(0), false, Some(11)),
             ("wrapped-books", View::Wrapped(0), false, Some(5)),
             ("wrapped-end", View::Wrapped(0), false, Some(0)),
+            // A smart playlist (its plays come from the stats shot), and its rules open.
+            ("smart", View::Playlist(smart), false, Some(0)),
+            ("smart-edit", View::Playlist(smart), false, Some(6)),
             // Settings, after a look of the listener's own: another accent, solid glass, LED
             // meters, compact rows.
             ("look", View::Songs, false, Some(0)),
@@ -1848,10 +1901,17 @@ impl App {
                         let book = self.lib.books.first().and_then(|b| b.files.first()).map(|f| f.path.clone());
                         let _ = s.seed_demo_listens(&songs, book.as_deref());
                         self.stats_view = None;
+                        for (path, n, last) in s.plays().unwrap_or_default() {
+                            if let Some(i) = self.lib.find(&path) {
+                                (self.lib.tracks[i].plays, self.lib.tracks[i].last) = (n, last);
+                            }
+                        }
+                        self.smart_gen += 1;
                     }
                     if name == "stats-end" {
                         self.stats_scroll = Some(f32::MAX);
                     }
+                    self.smart_edit = (name == "smart-edit").then_some(smart);
                     if let Some(which) = name.strip_prefix("wrapped") {
                         self.wrapped_goto = Some(match which {
                             "" => "intro",

@@ -482,7 +482,7 @@ impl App {
             self.play_list(tracks.to_vec(), start);
             self.shuffle = was;
         }
-        let playlists: Vec<(i64, String)> = self.playlists.iter().map(|p| (p.id, p.name.clone())).collect();
+        let playlists: Vec<(i64, String)> = self.playlists.iter().filter(|p| p.rules.is_none()).map(|p| (p.id, p.name.clone())).collect();
         let mut pick: Option<u8> = None;
         let mut to_playlist: Option<i64> = None;
         let album_key = match self.view {
@@ -782,12 +782,16 @@ impl App {
         let t = self.t;
         let rows = self.rows_for("playlists", |s| std::iter::once(Row::Playlist(-1)).chain(s.playlists.iter().map(|p| Row::Playlist(p.id))).collect());
         let bottom = self.header(ui, inner, "Library", "Playlists", &count(rows.len(), "playlist", "playlists"), false);
-        let (resp, _) = w::button(ui, &mut self.icons, &t, "new-playlist", pos2(inner.right() - 160.0, inner.top() + 24.0), "New playlist", Some("plus"), false);
+        let (resp, nr) = w::button(ui, &mut self.icons, &t, "new-playlist", pos2(inner.right() - 160.0, inner.top() + 24.0), "New playlist", Some("plus"), false);
         if resp.clicked() {
             let id = self.new_playlist(&[]);
             self.go(View::Playlist(id));
             self.start_rename(id);
         }
+        // Beside it, as wide as its label (w::button's padding and icon).
+        let sw = w::line(ui.painter(), "New smart playlist", w::font_sb(14.0), t.p.ink, 400.0).size().x + 32.0 + 26.0;
+        let (smart, _) = w::button(ui, &mut self.icons, &t, "new-smart", pos2(nr.left() - 8.0 - sw, inner.top() + 24.0), "New smart playlist", Some("tune"), false);
+        self.smart_menu(&smart);
         let panel = Rect::from_min_max(pos2(inner.left(), bottom + SPACE_5), inner.max);
         w::glass(ui.painter(), src, panel, &t, t.c.corner, false);
         self.rows(ui, panel.shrink(SPACE_3), "playlists", rows, Source::Library, Columns::MODERN);
@@ -810,12 +814,14 @@ impl App {
             },
             None => "Liked songs".to_string(),
         };
+        let smart = id.filter(|&i| self.is_smart(i));
         let dur: f64 = tracks.iter().map(|&i| self.lib.tracks[i].duration).sum();
         let sub = format!("{} · {}", count(tracks.len(), "song", "songs"), minutes(dur));
+        let over = if smart.is_some() { "Smart playlist" } else { "Playlist" };
         let renaming = id.is_some() && self.rename.as_ref().is_some_and(|r| Some(r.0) == id);
         let bottom = if renaming {
             let p = ui.painter().clone();
-            w::overline(&p, &t, "Playlist", inner.left(), inner.top() + 7.0);
+            w::overline(&p, &t, over, inner.left(), inner.top() + 7.0);
             let er = Rect::from_min_size(pos2(inner.left(), inner.top() + 16.0), vec2((inner.width() * 0.5).max(300.0), 40.0));
             w::fill(&p, er.expand(4.0), &t, t.c.corner_sm, t.p.surface_sunken);
             let font = egui::FontId::new(30.0, t.display_family());
@@ -834,7 +840,12 @@ impl App {
             w::put(&p, w::line(&p, &sub, w::font(12.0), t.p.ink_muted, 400.0), inner.left(), er.bottom() + 16.0);
             inner.top() + 84.0
         } else {
-            self.header(ui, inner, "Playlist", &name, &sub, false)
+            self.header(ui, inner, over, &name, &sub, false)
+        };
+        // A smart playlist's rules sit between its name and its songs.
+        let bottom = match smart {
+            Some(i) => self.smart_rules(ui, inner, src, i, bottom + SPACE_5),
+            None => bottom,
         };
         let right = self.actions(ui, "pl", pos2((inner.right() - 380.0).max(inner.left() + 360.0), inner.top() + 24.0), &tracks);
         if let Some(pid) = id {
@@ -857,11 +868,19 @@ impl App {
         if rows.is_empty() {
             w::glass(ui.painter(), src, panel, &t, t.c.corner, false);
             let p = ui.painter();
-            let msg = if id.is_some() { "Right-click any song and choose Add to playlist." } else { "Press the heart beside a song to keep it here." };
+            let msg = if smart.is_some() {
+                "No songs match these rules yet."
+            } else if id.is_some() {
+                "Right-click any song and choose Add to playlist."
+            } else {
+                "Press the heart beside a song to keep it here."
+            };
             w::put(p, w::line(p, msg, w::font(14.0), t.p.ink_muted, panel.width() - 48.0), panel.left() + 24.0, panel.top() + 36.0);
             return;
         }
+        // A smart playlist's order is its rules': no dragging, nothing to remove.
         let source = match id {
+            Some(_) if smart.is_some() => Source::Library,
             Some(i) => Source::Playlist(i),
             None => Source::Liked,
         };

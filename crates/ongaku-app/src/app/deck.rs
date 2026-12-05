@@ -139,11 +139,13 @@ impl App {
     /// narrowed by the quick search.
     fn deck_rows(&mut self) -> (Arc<Vec<Row>>, Source, String) {
         let filter = self.deck_filter.trim().to_string();
-        let key = format!("deck:{:?}:{filter}", self.tab);
+        // Smart playlists pick again when plays or rules change, which `rev` doesn't follow.
+        let key = format!("deck:{:?}:{filter}:{}", self.tab, self.smart_gen);
         let (base, source): (Vec<usize>, Source) = match self.tab {
             Tab::Queue => (self.queue.clone(), Source::Queue),
             Tab::Songs => (Vec::new(), Source::Library),
             Tab::Liked => (self.liked_tracks(), Source::Liked),
+            Tab::Playlist(id) if self.is_smart(id) => (self.playlist_tracks(id), Source::Library),
             Tab::Playlist(id) => (self.playlist_tracks(id), Source::Playlist(id)),
         };
         let tab = self.tab;
@@ -216,6 +218,7 @@ impl App {
                 (_, false) => "Nothing here matches.",
                 (Tab::Queue, _) => "Nothing queued. Double-click a song in All songs to start.",
                 (Tab::Liked, _) => "Press the heart beside a song to keep it here.",
+                (Tab::Playlist(id), _) if self.is_smart(id) => "No songs match these rules yet.",
                 _ => "Right-click any song and choose Add to playlist.",
             };
             w::put(&p, w::line(&p, msg, w::font(14.0), t.p.ink_muted, body.width()), body.left() + 12.0, body.top() + 28.0);

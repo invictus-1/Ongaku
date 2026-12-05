@@ -182,6 +182,8 @@ impl App {
                 let _ = s.add_play(&l.path);
             }
             self.lib.tracks[i].plays += 1;
+            self.lib.tracks[i].last = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+            self.smart_gen += 1;
             self.stats_view = None;
         }
     }

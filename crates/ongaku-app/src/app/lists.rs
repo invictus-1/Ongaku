@@ -206,7 +206,7 @@ impl App {
             let st = self.lists.state(id);
             (st.sel, st.scroll_to.take())
         };
-        let playlists: Vec<(i64, String)> = self.playlists.iter().map(|p| (p.id, p.name.clone())).collect();
+        let playlists: Vec<(i64, String)> = self.playlists.iter().filter(|p| p.rules.is_none()).map(|p| (p.id, p.name.clone())).collect();
         let drag_id = egui::Id::unique(("row-drag", id));
         let dragging: Option<usize> = ui.ctx().data(|d| d.get_temp(drag_id));
         let mut drop_at: Option<usize> = None;
@@ -301,7 +301,9 @@ impl App {
                                 ("Liked songs".to_string(), self.liked_order.len(), "heart-filled")
                             } else {
                                 let pl = self.playlists.iter().find(|p| p.id == pid);
-                                (pl.map(|p| p.name.clone()).unwrap_or_default(), pl.map_or(0, |p| p.items.len()), "playlist")
+                                let smart = pl.is_some_and(|p| p.rules.is_some());
+                                let n = if smart { self.smart_tracks(pid).len() } else { pl.map_or(0, |p| p.items.len()) };
+                                (pl.map(|p| p.name.clone()).unwrap_or_default(), n, if smart { "tune" } else { "playlist" })
                             };
                             self.icons.paint(ui.ctx(), ui.painter(), icon, Rect::from_center_size(pos2(x(0) + 16.0, cy), vec2(18.0, 18.0)), 18.0, if pid < 0 { t.p.accent_ink } else { t.p.ink_muted });
                             let p = ui.painter();

@@ -17,6 +17,7 @@ mod perf;
 mod sampler;
 mod scene;
 mod settings;
+mod smart;
 mod store;
 mod theme;
 mod ui;

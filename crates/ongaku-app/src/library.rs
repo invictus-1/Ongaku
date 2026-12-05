@@ -40,6 +40,8 @@ pub struct Track {
     /// Chapters embedded in the file (audiobooks).
     pub chapters: Vec<crate::chapters::Chapter>,
     pub plays: u32,
+    /// When it last counted as a play, seconds since 1970 (0: never).
+    pub last: i64,
     pub album_index: usize,
     pub folder_index: usize,
 }
@@ -230,7 +232,7 @@ pub fn load(roots: Vec<PathBuf>, spec: BookSpec, ctx: egui::Context) -> Loader {
 
 fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMsg>, ctx: &egui::Context, stop: &AtomicBool) -> anyhow::Result<()> {
     let mut store = Store::open()?;
-    let plays: HashMap<PathBuf, u32> = store.plays()?.into_iter().collect();
+    let plays: HashMap<PathBuf, (u32, i64)> = store.plays()?.into_iter().map(|(p, n, last)| (p, (n, last))).collect();
     let stored = store.tracks()?;
     let had = !stored.is_empty();
     // A self-test can add invented songs on top of the scan, to time a big library.
@@ -513,14 +515,14 @@ pub fn synthetic(n: usize) -> Vec<Track> {
     out
 }
 
-pub fn build(roots: Vec<PathBuf>, mut tracks: Vec<Track>, plays: &HashMap<PathBuf, u32>, spec: &BookSpec) -> Library {
+pub fn build(roots: Vec<PathBuf>, mut tracks: Vec<Track>, plays: &HashMap<PathBuf, (u32, i64)>, spec: &BookSpec) -> Library {
     let t0 = Instant::now();
     let mut names = Interner(HashMap::new());
     for t in &mut tracks {
         t.artist = names.get(&t.artist);
         t.album = names.get(&t.album);
         t.album_artist = names.get(&t.album_artist);
-        t.plays = plays.get(&t.path).copied().unwrap_or(0);
+        (t.plays, t.last) = plays.get(&t.path).copied().unwrap_or((0, 0));
     }
     // Albums: by album artist and title; without an album artist, by folder and title, so
     // "feat." credits don't split an album.

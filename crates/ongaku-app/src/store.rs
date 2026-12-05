@@ -61,6 +61,8 @@ pub struct Playlist {
     pub id: i64,
     pub name: String,
     pub items: Vec<PathBuf>,
+    /// A smart playlist's rules; it keeps no items of its own.
+    pub rules: Option<crate::smart::Smart>,
 }
 
 /// One year of listening, for Wrapped (see `Store::recap`). Times are local.
@@ -179,6 +181,14 @@ fn migrate(db: &Connection) -> Result<()> {
         }
         tx.execute_batch("PRAGMA user_version = 3;")?;
         tx.commit()?;
+    }
+    // Schema 4: smart playlists keep their rules (JSON) beside the name.
+    if v < 4 {
+        let cols: Vec<String> = db.prepare("PRAGMA table_info(playlists)")?.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<_>>()?;
+        if !cols.iter().any(|c| c == "rules") {
+            db.execute_batch("ALTER TABLE playlists ADD COLUMN rules TEXT NOT NULL DEFAULT '';")?;
+        }
+        db.execute_batch("PRAGMA user_version = 4;")?;
     }
     Ok(())
 }
@@ -569,19 +579,26 @@ impl Store {
         Ok(r)
     }
 
-    pub fn plays(&self) -> Result<Vec<(PathBuf, u32)>> {
-        let mut st = self.db.prepare("SELECT path, count FROM plays")?;
-        let rows = st.query_map([], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?)))?;
+    /// Each song's play count and when it last played.
+    pub fn plays(&self) -> Result<Vec<(PathBuf, u32, i64)>> {
+        let mut st = self.db.prepare("SELECT path, count, last FROM plays")?;
+        let rows = st.query_map([], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?, r.get(2)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     // ---------- playlists ----------
 
     pub fn playlists(&self) -> Result<Vec<Playlist>> {
-        let mut st = self.db.prepare("SELECT id, name, items FROM playlists ORDER BY position, id")?;
+        let mut st = self.db.prepare("SELECT id, name, items, rules FROM playlists ORDER BY position, id")?;
         let rows = st.query_map([], |r| {
             let items: String = r.get(2)?;
-            Ok(Playlist { id: r.get(0)?, name: r.get(1)?, items: items.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect() })
+            let rules: String = r.get(3)?;
+            Ok(Playlist {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                items: items.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect(),
+                rules: if rules.is_empty() { None } else { serde_json::from_str(&rules).ok() },
+            })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -589,14 +606,15 @@ impl Store {
     /// Creates or replaces a playlist; a new one (id 0) gets an id, which is returned.
     pub fn save_playlist(&self, p: &Playlist, position: usize) -> Result<i64> {
         let items: String = p.items.iter().map(|i| path_str(i) + "\n").collect();
+        let rules = p.rules.as_ref().and_then(|r| serde_json::to_string(r).ok()).unwrap_or_default();
         if p.id == 0 {
-            self.db.execute("INSERT INTO playlists (name, position, items) VALUES (?1, ?2, ?3)", params![p.name, position as i64, items])?;
+            self.db.execute("INSERT INTO playlists (name, position, items, rules) VALUES (?1, ?2, ?3, ?4)", params![p.name, position as i64, items, rules])?;
             Ok(self.db.last_insert_rowid())
         } else {
             self.db.execute(
-                "INSERT INTO playlists (id, name, position, items) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(id) DO UPDATE SET name = ?2, position = ?3, items = ?4",
-                params![p.id, p.name, position as i64, items],
+                "INSERT INTO playlists (id, name, position, items, rules) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET name = ?2, position = ?3, items = ?4, rules = ?5",
+                params![p.id, p.name, position as i64, items, rules],
             )?;
             Ok(p.id)
         }
@@ -680,8 +698,13 @@ mod tests {
         assert_eq!(s.peaks(&t.path), None);
         s.set_liked(&t.path, true).unwrap();
         assert_eq!(s.liked().unwrap(), vec![t.path.to_path_buf()]);
-        let pid = s.save_playlist(&Playlist { id: 0, name: "Late drive".into(), items: vec![t.path.to_path_buf()] }, 0).unwrap();
+        let pid = s.save_playlist(&Playlist { id: 0, name: "Late drive".into(), items: vec![t.path.to_path_buf()], rules: None }, 0).unwrap();
         assert_eq!(s.playlists().unwrap()[0].id, pid);
+        // A smart playlist keeps its rules.
+        let smart = crate::smart::presets().remove(0).1;
+        let sid = s.save_playlist(&Playlist { id: 0, name: "Heavy rotation".into(), items: Vec::new(), rules: Some(smart.clone()) }, 1).unwrap();
+        assert_eq!(s.playlists().unwrap()[1].rules.as_ref(), Some(&smart));
+        s.delete_playlist(sid).unwrap();
         s.delete_playlist(pid).unwrap();
         assert!(s.playlists().unwrap().is_empty());
         s.apply(&[], &[id]).unwrap();
