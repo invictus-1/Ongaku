@@ -1,56 +1,219 @@
+<div align="center">
+
+<img src="crates/ongaku-app/assets/icon/256.png" width="96" alt="Ongaku's icon">
+
 # Ongaku 音楽
 
-A fast, good-looking music and audiobook player for Windows 11.
+**A fast, good-looking music and audiobook player for Windows 11.**
 
-Most desktop music players feel decades old. Ongaku aims to be quick and smooth above all, and still nice to look at. Downloads, screenshots and the full feature list are on the public page: [invictus-1/Ongaku-releases](https://github.com/invictus-1/Ongaku-releases). This repository holds the code.
+Gapless · Bit-perfect · Synced lyrics · Audiobooks · 12 themes · Free and open (MIT)
 
-- **Snappy**: the first frame is up in about 0.6 s, and a frame of UI work averages under half a millisecond. Search answers as you type, and a 100,000-song library scrolls at full frame rate. It's native Rust (egui on OpenGL) with no web view.
-- **Themes with character**: twelve built-in themes (Studio, Liner notes, Hi-Fi, Cassette, Club, Kissa, Netrunner, Synthwave, Hearth, Lo-fi, Yatai, Last train). Each has its own fonts, corners, animated scene, visualizer and motion. You can also write your own theme files.
-- **Two layouts**: *Modern* (a sidebar, the view and a player bar) or *Deck* (an art panel, a playlist with tabs, a full-width visualizer and a waveform seek bar).
-- **Library**: a SQLite store with incremental rescans, and folder watching that picks up changes in about 2 s. It has albums, artists, folders, playlists, liked songs, **smart playlists** built from rules, and search as you type.
-- **Synced lyrics** in the Deck, from `.lrc` files or tags. LRCLIB lookup is available but off by default.
-- **Audiobooks**: a shelf that keeps your place, chapters, bookmarks with notes, speed with the pitch kept, and a sleep timer.
-- **Stats and Wrapped**: listening time, play counts, top songs, artists and albums, streaks, and a yearly recap.
-- **Sound**: gapless playback, crossfade (albums stay gapless), a volume boost to 125% with a limiter, a 10-band equalizer, ReplayGain, and bit-perfect WASAPI exclusive output.
-- **Windows**:
-  - Media keys and the media overlay
-  - Taskbar thumbnail buttons
-  - Rebindable and global hotkeys
-  - A mini player (stay on top, see-through, docks to screen edges)
-  - Full screen with F11, and the window's size and state remembered
-  - An update check against the public releases repo
+[**⬇ Download Ongaku**](../../releases/latest)
 
-> **Status:** v0.1.0 is released. Done since then: crossfade and the volume boost, folder watching, the mini player extras, taskbar buttons and the remembered window. Still to come: AIMP import (play counts and playlists), more themes, more motion, and an installer.
+An installer that takes five seconds, or a single portable exe. No account, no ads, no tracking.
 
-## Repository
+![Ongaku in its Synthwave theme, showing synced lyrics in the Deck layout](docs/images/hero.png)
 
-| Path | What |
+</div>
+
+## Why Ongaku
+
+Most desktop music players feel decades old. Ongaku is built to feel like a modern app, so
+it's quick and it looks the part:
+
+- ⚡ **Fast.** The window is up in about half a second, search answers as you type, and a
+  100,000-song library scrolls smoothly. It's native Rust with no web view inside.
+- 🎧 **Your music, played properly.** Playback is gapless, so live albums and DJ mixes never
+  hiccup. Exclusive mode is bit-perfect, and there's a 10-band equalizer and ReplayGain.
+  Crossfade is there if you want it.
+- 🎨 **Twelve themes with real character.** Each one has its own fonts, colours, animated
+  background, visualizer and motion. You can also make your own.
+- 📚 **Audiobooks done right.** A separate shelf remembers your place in every book. It has
+  chapters, bookmarks with notes, speed control that keeps the pitch, and a sleep timer.
+- 🔒 **Everything stays on your PC.** There's no account and no cloud.
+
+## Twelve themes
+
+Studio · Liner notes · Hi-Fi · Cassette · Club · Kissa · Netrunner · Synthwave · Hearth ·
+Lo-fi · Yatai · Last train
+
+![All twelve themes](docs/images/themes.png)
+
+Each theme is more than a colour swap, and the backgrounds come alive while music plays:
+- Synthwave has a sunset over a rolling neon grid
+- Netrunner has a rain-soaked city
+- Club has swinging lasers
+- Cassette has tape reels that turn
+- Kissa has steam rising from a coffee cup
+- Hearth has a fire in the corner
+- Yatai has paper lanterns
+- Last train has city lights rushing past
+
+Pick your own accent colour, match Windows' light or dark mode automatically, or write a
+theme file and watch it reload as you save.
+
+## Two layouts
+
+**Modern** gives you a sidebar, your library and a player bar.
+
+![The Modern layout in Synthwave](docs/images/modern.png)
+
+**Deck** puts big art up front, with a playlist, tabs, a full-width visualizer and a waveform
+seek bar.
+
+![The Deck layout in Netrunner](docs/images/deck.png)
+
+## Features
+
+### Library
+- Songs, albums, artists, folders and playlists, with liked songs
+- Search as you type across everything
+- **Folder watching**: songs you add, change or delete show up on their own in a couple of
+  seconds
+- **Coming from AIMP?** Your playlists come over in one click (Settings › Library), and so
+  does any `.m3u` playlist
+- Drag a folder onto the window to add it
+- Plays FLAC, ALAC, MP3, AAC/M4A, Ogg, Opus, WAV, AIFF and more, and shows each song's format
+  and resolution at a glance (`FLAC 24/96`)
+
+### Smart playlists
+Playlists that fill themselves from rules: *played more than 20 times in the last year*,
+*added this month*, *liked but not heard lately*, *hi-res only*. Mix and match any rules, set
+the order, and cap the length.
+
+![Editing a smart playlist](docs/images/smart.png)
+
+### Synced lyrics
+Lyrics scroll along with the song, the current line lights up, and clicking a line jumps
+there. They come from `.lrc` files beside your songs or from the song's own tags. You can
+also turn on [LRCLIB](https://lrclib.net) lookup to fetch lyrics online (off by default).
+
+### Audiobooks
+`.m4b` files and MP3 folders become books on their own shelf:
+- Your place is kept in every book
+- Chapters, and bookmarks with notes
+- Speed from 0.5× to 3× with the pitch kept
+- A sleep timer that fades out gently
+- Skip buttons and a rewind-on-resume, all adjustable
+
+![The audiobook shelf](docs/images/audiobooks.png)
+
+### Stats and Wrapped
+See how long you've listened this hour, today, this month, this year and in all. There are
+play counts, your top songs, artists and albums, your listening streaks, and the time of day
+you listen most. At the end of the year, **Wrapped** sums it all up: your song of the year,
+your listening personality, and a picture you can save.
+
+![Listening stats](docs/images/stats.png)
+
+![Wrapped](docs/images/wrapped.png)
+
+### Sound
+- **Gapless** playback, sample for sample
+- **WASAPI exclusive mode**: bit-perfect at 100% volume, at each song's own sample rate
+- **Crossfade** of 2 to 12 seconds. Albums from the same folder still play gaplessly.
+- **Volume boost** to 125%, with a limiter so nothing distorts
+- **10-band equalizer** with presets
+- **ReplayGain**, per track or per album
+
+![The 10-band equalizer](docs/images/eq.png)
+
+### Mini player
+Press **Ctrl+M** and the window shrinks to a small bar with the art, the title and the
+controls:
+- It can stay on top of other windows, or not
+- It can go see-through while your mouse is elsewhere
+- It snaps to the edges of the screen
+
+![The mini player](docs/images/mini.png)
+
+### Fits into Windows
+- Media keys and the Windows media overlay
+- Play, pause and skip buttons on the taskbar thumbnail
+- Hotkeys you can rebind, including ones that work from any app
+- Full screen with **F11**
+- It reopens at the size and place you left it, and can resume your queue paused at the
+  same second
+- Built-in update check (Settings › Updates) that can install the new version itself
+
+## Keyboard shortcuts
+
+| Keys | Does |
 | --- | --- |
-| `design/project/` | The design system: tokens (`tokens.json`), the brand book and sections (`*.md`), reference components with live previews (`components/`), icons and logos (`assets/`) |
-| `design/tools/` | Generators: `gen-tokens.mjs` (palettes + contrast check), `build.mjs` (component bundle + icon SVGs), `cards.mjs` (previews), `harness.mjs` (local preview pages) |
-| `design/src/` | Source of the reference component bundle |
-| `crates/ongaku-app/` | The app (`ongaku.exe`): window, themes, scenes, both layouts, the library store and folder watching, search, views, lyrics, smart playlists, stats and Wrapped, settings, updates, taskbar buttons |
-| `crates/ongaku-engine/` | The audio engine: gapless decoding, crossfade, speed with the pitch kept, WASAPI shared and exclusive output, the equalizer, ReplayGain and limiter, the visualizer tap |
-| `crates/ongaku-media/` | The Windows media overlay and media keys |
-| `docs/ARCHITECTURE.md` | How the app is put together |
+| Space | Play or pause |
+| Ctrl+← / Ctrl+→ | Previous or next song (chapter in a book) |
+| ← / → | Back or forward 5 seconds |
+| Ctrl+↑ / Ctrl+↓ | Volume |
+| Ctrl+K | Search |
+| Ctrl+M | Mini player |
+| Ctrl+D | Switch between Modern and Deck |
+| F11 | Full screen |
+| B | Bookmark (in a book) |
 
-To run the player (Rust 1.88+):
+All of them can be changed in Settings › Keys, and you can add global hotkeys that work
+while another app has focus.
+
+## Getting started
+
+![Ongaku Setup: the welcome screen and the finish](docs/images/setup.png)
+
+1. Download **`Ongaku-Setup.exe`** from [Releases](../../releases/latest) and run it.
+   It installs just for you, so it never asks for admin, and adds Ongaku to the Start menu.
+   - Rather not install? Download **`Ongaku.exe`** instead and run it from anywhere.
+2. Choose **Add folder**, or drop your music folder on the window.
+
+The exes aren't code-signed, so Windows SmartScreen may warn you the first time. Choose
+*More info › Run anyway*.
+
+To remove Ongaku, use *Settings › Apps › Installed apps › Ongaku › Uninstall*. Your library
+and settings are kept unless you tick the box to remove them, and your music files are
+never touched.
+
+Requires Windows 11 on x64.
+
+## Privacy
+
+Ongaku doesn't send anything about you or your music anywhere. It only goes online for two
+things, and you control both:
+- **The update check.** It's on by default and runs once a day, asking GitHub for the newest
+  release of this repository. You can turn it off in Settings › Updates.
+- **Online lyrics** from LRCLIB. This is off unless you turn it on.
+
+Settings live in `%APPDATA%\Ongaku`, and the library and listening history in
+`%LOCALAPPDATA%\Ongaku`.
+
+## Building from source
+
+You need Rust 1.88 or newer and Windows (MSVC toolchain).
 
 ```powershell
 cargo run --release -p ongaku-app -- <music folder>
 ```
 
-Or start it with no folder and use *Add folder*, or drop a folder on the window. Everything you can change is under *Settings* at the bottom of the sidebar, and is saved in `%APPDATA%\Ongaku\settings.json`. Ctrl+M switches to the mini player, and F11 to full screen. For audiobooks, open *Audiobooks → Shelf* and choose *Add audiobook folder*; any `.m4b` is a book wherever it is, and an album's menu has *This is an audiobook*.
-
-To work on the design system you need Node 20+:
+To build the installer with Ongaku packed inside it:
 
 ```powershell
-node design/tools/gen-tokens.mjs   # palettes -> tokens.json, fails on any contrast miss
-node design/tools/build.mjs        # bundle.js + icon SVGs
-node design/tools/cards.mjs        # component previews and guidelines
-node design/tools/harness.mjs      # local preview pages in design/.harness/
+cargo build --release -p ongaku-app
+$env:ONGAKU_PAYLOAD = "$PWD\target\release\ongaku.exe"; cargo build --release -p ongaku-setup
 ```
 
-## License
+| Path | What |
+| --- | --- |
+| `crates/ongaku-app/` | The app: window, themes, scenes, both layouts, the library store and folder watching, search, views, lyrics, smart playlists, stats and Wrapped, AIMP import, settings, updates, taskbar buttons |
+| `crates/ongaku-engine/` | The audio engine: gapless decoding, crossfade, speed with the pitch kept, WASAPI shared and exclusive output, the equalizer, ReplayGain and limiter, the visualizer tap |
+| `crates/ongaku-media/` | The Windows media overlay and media keys |
+| `crates/ongaku-setup/` | The animated installer and uninstaller |
+| `design/` | The design system: tokens, the brand book, reference components, icons and logos, and the tools that generate them (Node 20+) |
+| `docs/ARCHITECTURE.md` | How the app is put together |
 
-MIT
+Both exes have a self-test that drives every screen and saves screenshots:
+`ONGAKU_SELFTEST=<folder>` for the app and `ONGAKU_SETUP_SELFTEST=<folder>` for the setup
+(which installs into that folder and never touches the real Start menu or registry entry).
+
+## Licences
+
+Ongaku is released under the MIT licence (see [`LICENSE`](LICENSE)). The fonts built into it
+are under the SIL Open Font License 1.1, and their licences are beside them in
+[`crates/ongaku-app/assets/fonts`](crates/ongaku-app/assets/fonts).
+
+<sub>The screenshots use made-up demo songs, artists and books.</sub>
