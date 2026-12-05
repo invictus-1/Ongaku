@@ -2,6 +2,7 @@
 
 mod books;
 mod deck;
+mod importer;
 mod lists;
 mod mini;
 mod lyrics;
@@ -1914,6 +1915,47 @@ impl App {
         false
     }
 
+    /// An invented AIMP playlist: three demo songs, one copied outside the library and one that
+    /// is gone. Imported twice; the second time changes nothing. True when done.
+    fn import_checks(&mut self, st: &mut SelfTest) -> bool {
+        if st.log.contains("import check:") {
+            return true;
+        }
+        let songs: Vec<PathBuf> = self.lib.tracks.iter().filter(|t| t.path.as_os_str() != crate::library::FAKE_ROOT).take(3).map(|t| t.path.clone()).collect();
+        let pls = st.dir.join("aimp").join("PLS");
+        let elsewhere = st.dir.join("elsewhere").join("Night Freight");
+        let _ = std::fs::create_dir_all(&pls);
+        let _ = std::fs::create_dir_all(&elsewhere);
+        let Some(first) = songs.first() else { return true };
+        let outside = elsewhere.join(first.file_name().unwrap_or_default());
+        let _ = std::fs::copy(first, &outside);
+        let mut text = String::from("#-----SUMMARY-----#
+Name=Rainy evening
+
+#-----CONTENT-----#
+-Group
+");
+        for p in songs.iter().chain([&outside, &st.dir.join("gone.flac")]) {
+            text += &format!("{}|Title|Artist|||||||||320|2|44100|200000|1000|0|1|0||||0||FLAC||
+", p.display());
+        }
+        let mut bytes = vec![0xFF, 0xFE];
+        for u in text.encode_utf16() {
+            bytes.extend_from_slice(&u.to_le_bytes());
+        }
+        let _ = std::fs::write(pls.join("Rainy evening.aimppl4"), bytes);
+        let found = crate::import::aimp_playlists(&pls);
+        let a = self.import_playlists(found.clone(), "AIMP");
+        let b = self.import_playlists(found, "AIMP");
+        let n = self.playlists.iter().filter(|p| p.name == "Rainy evening").count();
+        st.log += &format!(
+            "import check: first {} added, {} songs, {} outside in {} folder(s), {} gone; again {} added, {} same; playlists named so: {n}
+",
+            a.added, a.songs, a.outside, a.folders.len(), a.gone, b.added, b.same
+        );
+        true
+    }
+
     /// Places, speeds and bookmarks for the demo books (in the self-test's own store), and a
     /// check of each book's chapters.
     fn selftest_books(&mut self) -> String {
@@ -2284,7 +2326,7 @@ impl App {
                 return;
             }
         }
-        if st.step >= total && shots_done == st.asked && !st.finished && !(self.book_checks(&mut st) && self.watch_checks(&mut st) && self.mini_checks(&mut st)) {
+        if st.step >= total && shots_done == st.asked && !st.finished && !(self.book_checks(&mut st) && self.watch_checks(&mut st) && self.mini_checks(&mut st) && self.import_checks(&mut st)) {
             self.selftest = Some(st);
             ctx.request_repaint();
             return;

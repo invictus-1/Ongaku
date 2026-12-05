@@ -1,0 +1,184 @@
+//! Settings › Library › Import: AIMP's playlists, or any playlist file, become Ongaku
+//! playlists. Playlists keep file paths, so songs outside the library are kept and show up as
+//! soon as their folders are added, which the report offers in one click.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use egui::{Sense, Ui, pos2, vec2};
+
+use super::App;
+use crate::import::{self, Found};
+use crate::store::Playlist;
+use crate::ui as w;
+
+/// What the last import did.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Report {
+    pub from: String,
+    pub added: usize,
+    pub updated: usize,
+    pub same: usize,
+    pub songs: usize,
+    /// Songs no longer where the other player had them.
+    pub gone: usize,
+    /// Songs that exist but sit outside the folders Ongaku reads, and the folders to add.
+    pub outside: usize,
+    pub folders: Vec<PathBuf>,
+}
+
+/// The store key listing the ids of playlists an import made, so importing again updates them.
+const IMPORTED: &str = "imported-playlists";
+
+impl App {
+    /// Makes or updates an Ongaku playlist for each one found. A playlist this import made
+    /// before is brought up to date; one of the listener's own with the same name is left
+    /// alone, and the import gets " (AIMP)" added to its name instead.
+    pub(crate) fn import_playlists(&mut self, found: Vec<Found>, from: &str) -> Report {
+        let mut ours: Vec<i64> = self.store.as_ref().and_then(|s| s.get(IMPORTED)).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        let mut r = Report { from: from.to_string(), ..Default::default() };
+        let mut outside = Vec::new();
+        for f in found {
+            let mut seen = HashSet::new();
+            let items: Vec<PathBuf> = f.items.into_iter().filter(|p| seen.insert(p.clone())).collect();
+            r.songs += items.len();
+            for p in &items {
+                if self.lib.find(p).is_some() {
+                    continue;
+                }
+                if p.is_file() {
+                    outside.push(p.clone());
+                } else {
+                    r.gone += 1;
+                }
+            }
+            let named = |s: &App, n: &str| s.playlists.iter().position(|p| p.rules.is_none() && p.name == n);
+            let mut name = f.name.clone();
+            let mut at = named(self, &name);
+            if let Some(i) = at
+                && !ours.contains(&self.playlists[i].id)
+                && self.playlists[i].items != items
+            {
+                name = format!("{} ({from})", f.name);
+                at = named(self, &name);
+            }
+            match at {
+                Some(i) if self.playlists[i].items == items => r.same += 1,
+                Some(i) => {
+                    self.playlists[i].items = items;
+                    let id = self.playlists[i].id;
+                    self.save_playlist(id);
+                    if !ours.contains(&id) {
+                        ours.push(id);
+                    }
+                    r.updated += 1;
+                }
+                None => {
+                    let id = self.push_playlist(Playlist { id: 0, name, items, rules: None });
+                    ours.push(id);
+                    r.added += 1;
+                }
+            }
+        }
+        if let Some(s) = &self.store {
+            let _ = s.set(IMPORTED, &serde_json::to_string(&ours).unwrap_or_default());
+        }
+        outside.sort();
+        outside.dedup();
+        r.outside = outside.len();
+        r.folders = import::folders_for(&outside);
+        self.smart_gen += 1;
+        r
+    }
+
+    /// The Import section of Settings › Library.
+    pub(super) fn prefs_import(&mut self, ui: &mut Ui) {
+        let t = self.t;
+        self.section_title(ui, "Import");
+        let aimp = import::aimp_dir();
+        let found = aimp.as_deref().map(import::aimp_playlists).unwrap_or_default();
+        let desc = if found.is_empty() {
+            "No AIMP playlists were found on this PC. A playlist file works too (below).".to_string()
+        } else {
+            let songs: usize = found.iter().map(|f| f.items.len()).sum();
+            format!(
+                "{} and {} in AIMP. They come over as Ongaku playlists, and importing again brings them up to date.",
+                crate::library::count(found.len(), "playlist", "playlists"),
+                crate::library::count(songs, "song", "songs")
+            )
+        };
+        let r = self.pref_row(ui, "Playlists from AIMP", &desc, 130.0);
+        if !found.is_empty() {
+            let (resp, _) = w::button(ui, &mut self.icons, &t, "import-aimp", pos2(r.right() - 120.0, r.top()), "Import", Some("playlist"), true);
+            if resp.clicked() {
+                let rep = self.import_playlists(found, "AIMP");
+                self.prefs.import = Some(rep);
+            }
+        }
+        let r = self.pref_row(ui, "A playlist file", "An .m3u or .m3u8 from any player, or an AIMP .aimppl4.", 130.0);
+        let (resp, _) = w::button(ui, &mut self.icons, &t, "import-file", pos2(r.right() - 120.0, r.top()), "Choose…", Some("folder"), false);
+        if resp.clicked()
+            && let Some(files) = rfd::FileDialog::new().set_title("Import playlists").add_filter("Playlists", &["m3u", "m3u8", "aimppl4"]).pick_files()
+        {
+            let found: Vec<Found> = files.iter().filter_map(|f| import::read_file(f)).filter(|f| !f.items.is_empty()).collect();
+            let rep = self.import_playlists(found, "imported");
+            self.prefs.import = Some(rep);
+        }
+        let Some(rep) = self.prefs.import.clone() else { return };
+        // The report: what came over, and what's needed for the rest to show up.
+        let mut lines = vec![match (rep.added, rep.updated, rep.same) {
+            (0, 0, 0) => "Nothing to import.".to_string(),
+            (a, u, s) => {
+                let mut parts = Vec::new();
+                if a > 0 {
+                    parts.push(format!("{} added", crate::library::count(a, "playlist", "playlists")));
+                }
+                if u > 0 {
+                    parts.push(format!("{u} brought up to date"));
+                }
+                if s > 0 {
+                    parts.push(format!("{s} already the same"));
+                }
+                format!("{}: {}.", if rep.from == "AIMP" { "From AIMP" } else { "Imported" }, parts.join(", "))
+            }
+        }];
+        if rep.gone > 0 {
+            lines.push(format!("{} no longer where they were, and are left out until they're back.", crate::library::count(rep.gone, "song is", "songs are")));
+        }
+        if rep.outside > 0 {
+            lines.push(format!("{} in folders Ongaku doesn't read yet:", crate::library::count(rep.outside, "song is", "songs are")));
+        }
+        let shown = rep.folders.len().min(6);
+        let h = 20.0 * (lines.len() + shown + usize::from(rep.folders.len() > shown)) as f32 + if rep.folders.is_empty() { 16.0 } else { 64.0 };
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+        let p = ui.painter();
+        w::fill(p, r, &t, t.c.corner_sm, t.p.surface_raised);
+        let mut y = r.top() + 18.0;
+        for (i, l) in lines.iter().enumerate() {
+            w::put(p, w::line(p, l, if i == 0 { w::font_sb(13.0) } else { w::font(13.0) }, if i == 0 { t.p.ink } else { t.p.ink_muted }, r.width() - 32.0), r.left() + 16.0, y);
+            y += 20.0;
+        }
+        for f in rep.folders.iter().take(shown) {
+            w::put(p, w::line(p, &f.display().to_string(), w::mono(12.0), t.p.ink, r.width() - 48.0), r.left() + 32.0, y);
+            y += 20.0;
+        }
+        if rep.folders.len() > shown {
+            w::put(p, w::line(p, &format!("and {} more", rep.folders.len() - shown), w::font(12.0), t.p.ink_faint, r.width() - 48.0), r.left() + 32.0, y);
+            y += 20.0;
+        }
+        if !rep.folders.is_empty() {
+            let label = if rep.folders.len() == 1 { "Add this folder".to_string() } else { format!("Add these {} folders", rep.folders.len()) };
+            let (resp, _) = w::button(ui, &mut self.icons, &t, "import-add", pos2(r.left() + 16.0, y), &label, Some("plus"), true);
+            if resp.clicked() {
+                let ctx = ui.ctx().clone();
+                let folders = rep.folders.clone();
+                self.add_folders(&ctx, folders);
+                if let Some(r) = &mut self.prefs.import {
+                    r.folders.clear();
+                    r.outside = 0;
+                }
+                self.toast("Adding the folders: the songs show up in the playlists as they're read", None);
+            }
+        }
+    }
+}

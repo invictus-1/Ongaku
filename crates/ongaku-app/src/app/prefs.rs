@@ -33,6 +33,8 @@ pub(crate) struct Prefs {
     /// Recording keys for an action: its id, and whether it is the everywhere binding.
     pub capture: Option<(&'static str, bool)>,
     pub devices: Option<Vec<ongaku_engine::OutputDevice>>,
+    /// What the last playlist import did.
+    pub import: Option<super::importer::Report>,
 }
 
 /// Row heights.
@@ -753,6 +755,8 @@ impl App {
         ) {
             self.settings.watch_folders = !self.settings.watch_folders;
         }
+
+        self.prefs_import(ui);
 
         self.section_title(ui, "Start-up");
         let si = STARTS.iter().position(|s| s.0 == self.settings.startup.view).unwrap_or(0);
