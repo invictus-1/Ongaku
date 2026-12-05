@@ -136,7 +136,7 @@ controls:
 - Full screen with **F11**
 - It reopens at the size and place you left it, and can resume your queue paused at the
   same second
-- Built-in update check (Settings › Updates) that can install the new version itself
+- Built-in updates: when a new version is out, a card offers it (Update now, Later, or Skip this version) and installs it for you
 
 ## Keyboard shortcuts
 
@@ -178,8 +178,8 @@ Requires Windows 11 on x64.
 
 Ongaku doesn't send anything about you or your music anywhere. It only goes online for two
 things, and you control both:
-- **The update check.** It's on by default and runs once a day, asking GitHub for the newest
-  release of this repository. You can turn it off in Settings › Updates.
+- **The update check.** It's on by default and runs twice a day while Ongaku is open,
+  asking GitHub for the newest release of this repository. You can turn it off in Settings › Updates.
 - **Online lyrics** from LRCLIB. This is off unless you turn it on.
 
 Settings live in `%APPDATA%\Ongaku`, and the library and listening history in

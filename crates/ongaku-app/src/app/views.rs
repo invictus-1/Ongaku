@@ -114,8 +114,16 @@ impl App {
         }
 
         let mut by = r.bottom() - 16.0 - 34.0;
+        let waiting = self.update_waiting();
         if self.nav_item(ui, r, by, "Settings", "tune", None, self.view == View::Settings, false) {
             self.open_settings();
+            if waiting {
+                // Straight to the update.
+                self.prefs.section = super::prefs::SECTIONS.len() - 1;
+            }
+        }
+        if waiting && self.view != View::Settings {
+            ui.painter().circle_filled(pos2(r.right() - 12.0 - 14.0, by + 17.0), 4.0, t.p.accent);
         }
         by -= 36.0;
         if self.nav_item(ui, r, by, "Add folder", "plus", None, false, false)

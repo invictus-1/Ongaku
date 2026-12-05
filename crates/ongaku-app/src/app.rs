@@ -1626,6 +1626,9 @@ impl eframe::App for App {
 
         let toast_at = if self.mini.is_some() { self.mini_ui(ui, win, src) } else if deck { self.deck(ui, win, src) } else { self.modern(ui, win, src) };
         self.toast_ui(ui, toast_at);
+        if self.mini.is_none() {
+            self.update_card(ui, win, toast_at);
+        }
         if let Some(s) = self.switch
             && !crate::motion::paint_switch(&ctx, &s, win)
         {
@@ -2077,7 +2080,7 @@ Name=Rainy evening
         let find = |s: &App, prefix: &str| s.lib.books.iter().position(|b| b.title.starts_with(prefix));
         let salt = find(self, "Salt").unwrap_or(0);
         let smart = self.playlists.iter().find(|p| p.rules.is_some()).map_or(0, |p| p.id);
-        let views: [(&str, View, bool, Option<usize>); 39] = [
+        let views: [(&str, View, bool, Option<usize>); 40] = [
             ("songs", View::Songs, false, None),
             ("albums", View::Albums, false, None),
             ("artists", View::Artists, false, None),
@@ -2126,6 +2129,8 @@ Name=Rainy evening
             ("settings-keys", View::Settings, false, Some(7)),
             // Updates, with a made-up newer release in place of GitHub's answer.
             ("settings-updates", View::Settings, false, Some(3)),
+            // The card that offers it, over the songs.
+            ("update-card", View::Songs, false, Some(4)),
             ("mini", View::Songs, false, Some(0)),
         ];
         let total = n + views.len();
@@ -2210,9 +2215,10 @@ Name=Rainy evening
                         self.stats_scroll = Some(f32::MAX);
                     }
                     self.smart_edit = (name == "smart-edit").then_some(smart);
-                    if name == "settings-updates" {
+                    if name == "settings-updates" || name == "update-card" {
                         self.fake_update();
                     }
+                    self.updates.card = (name == "update-card").then(Instant::now);
                     if name == "deck-lyrics" {
                         self.tab = Tab::Lyrics;
                         const WORDS: [&str; 9] = [
