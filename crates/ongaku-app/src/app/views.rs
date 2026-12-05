@@ -1232,6 +1232,10 @@ pub(crate) const THEME_NOTES: [&str; theme::THEME_COUNT] = [
     "Coffee house, lamplight, wood",
     "A city at night in the rain",
     "Sunset grid, neon and chrome",
+    "A cabin fire on a snowy night",
+    "A late-night room over a rainy city",
+    "A ramen stall under the neon",
+    "The city passing the last train home",
 ];
 
 /// `.og-hero` glass: solid on the left, fading out over the right half.

@@ -17,6 +17,8 @@ use resvg::{tiny_skia, usvg};
 
 use crate::theme::{Theme, alpha, hex, mix_ok, rgb};
 
+mod cozy;
+
 /// The player bar height: the scene's horizon sits on it.
 const HORIZON_INSET: f32 = crate::theme::PLAYERBAR_H;
 /// `.og-deck { --og-horizon: calc(100% - 156px) }`.
@@ -275,6 +277,26 @@ fn build_svg(spec: &Spec) -> String {
             g.glow(p.accent, 14.0, 50.0, 40.0, 0.0, 0.0, b);
             g.glow(p.book, 10.0, 50.0, 40.0, 100.0, 0.0, b);
         }
+        // The fire in the corner, and the cover's colour high on the wall.
+        "hearth" => {
+            g.glow(p.accent, 30.0, 70.0, 60.0, 4.0, 100.0, b);
+            g.glow(p.viz_mid, 14.0, 40.0, 36.0, 2.0, 98.0, b);
+            g.glow(tint, 10.0, 50.0, 40.0, 40.0, 0.0, b);
+        }
+        // The city's light through the window, the desk lamp low on the left.
+        "lofi" => {
+            g.glow(tint, 16.0, 60.0, 50.0, 70.0, 20.0, b);
+            g.glow(p.accent, 22.0, 40.0, 40.0, 6.0, 96.0, b);
+        }
+        "yatai" => {
+            g.glow(p.accent, 22.0, 60.0, 40.0, 80.0, 0.0, b);
+            g.glow(p.book, 14.0, 50.0, 50.0, 20.0, 60.0, b);
+            g.glow(tint, 8.0, 40.0, 40.0, 0.0, 100.0, b);
+        }
+        "train" => {
+            g.glow(p.book, 12.0, 70.0, 40.0, 50.0, 40.0, b);
+            g.glow(tint, 10.0, 50.0, 40.0, 90.0, 100.0, b);
+        }
         _ => g.glow(p.accent, 10.0, 60.0, 40.0, 20.0, 0.0, b),
     };
     atmos(&mut g);
@@ -341,6 +363,10 @@ fn build_svg(spec: &Spec) -> String {
             street(&mut g, &t, w, h, hz);
             city(&mut g, &t, w, hz);
         }
+        "hearth" => cozy::hearth(&mut g, &t, w, h, hz),
+        "lofi" => cozy::lofi(&mut g, &t, w, h, hz),
+        "yatai" => cozy::yatai(&mut g, &t, w, h, hz),
+        "train" => cozy::train(&mut g, &t, w, h, hz),
         "cassette" => {
             let _ = write!(
                 g.s,
@@ -723,6 +749,10 @@ pub fn paint_live(painter: &Painter, rect: Rect, t: &Theme, time: f64, playing: 
             beam(painter, base2, 1.7 * h, -swing(8.0, 1.2) + 6.0, p.book, 0.8, 0.65);
         }
         "cassette" => reels(painter, rect, t, time, playing),
+        "hearth" => cozy::hearth_live(painter, rect, t, time, deck),
+        "lofi" => cozy::lofi_live(painter, rect, t, time, deck),
+        "yatai" => cozy::yatai_live(painter, rect, t, time, deck),
+        "train" => cozy::train_live(painter, rect, t, time, deck),
         "kissa" if playing => steam(painter, rect, &p, time),
         "hifi" if playing => {
             // The refresh band rolling down the glass every 7 s.
@@ -754,13 +784,14 @@ pub fn paint_through(painter: &Painter, r: Rect, window: Rect, t: &Theme) {
         return;
     }
     let mut p = painter.with_clip_rect(r.intersect(painter.clip_rect()));
-    p.multiply_opacity(0.35);
+    // The train's lights rush past behind text: keep them fainter.
+    p.multiply_opacity(if t.scene == "train" { 0.22 } else { 0.35 });
     paint_live(&p, window, t, time, moving, deck);
 }
 
 /// True if the theme has anything that moves while music plays.
 pub fn has_live(t: &Theme) -> bool {
-    matches!(t.scene, "synthwave" | "netrunner" | "club" | "cassette" | "kissa" | "hifi")
+    matches!(t.scene, "synthwave" | "netrunner" | "club" | "cassette" | "kissa" | "hifi" | "hearth" | "lofi" | "yatai" | "train")
 }
 
 pub fn vgradient(painter: &Painter, r: Rect, stops: &[(f32, Color32)]) {

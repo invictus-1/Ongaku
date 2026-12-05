@@ -5,12 +5,12 @@ A fast, good-looking music and audiobook player for Windows 11.
 Most desktop music players feel decades old. Ongaku aims to be quick and smooth above all, and still nice to look at:
 
 - **Snappy**: opens in under a second, searches as you type, and scrolls a 100,000-song library at full frame rate. It is native Rust with no webview.
-- **Themes with character**: eight built-in themes (Studio, Liner notes, Hi-Fi, Cassette, Club, Kissa, Netrunner, Synthwave), each with its own fonts, corners, background texture and visualizer. You can also write your own theme files.
+- **Themes with character**: twelve built-in themes (Studio, Liner notes, Hi-Fi, Cassette, Club, Kissa, Netrunner, Synthwave, and four cozy ones: Hearth, Lo-fi, Yatai, Last train), each with its own fonts, corners, background texture and visualizer. You can also write your own theme files.
 - **Two layouts**: *Modern* (sidebar, view and player bar) or *Deck* (art panel, playlist, playlist tabs, a full-width visualizer strip, big transport and a waveform seek bar).
 - **Audiobooks**: a separate shelf that remembers your place in every book, plus chapters, bookmarks with notes, speed control with pitch kept, and a sleep timer.
 - **Sound left alone**: gapless playback, optional crossfade, ReplayGain, and bit-perfect WASAPI exclusive output.
 
-> **Status:** early. Done so far: the design system, the audio engine, all eight themes, both layouts (Modern and Deck), the library (a SQLite store with quick rescans, albums, artists, folders, playlists, liked songs, search as you type, keyboard navigation, and the session restored at launch), audiobooks (a shelf that keeps your place, chapters, bookmarks with notes, speed with pitch kept, and a sleep timer), and Settings (appearance, your own theme files, a 10-band equalizer, ReplayGain, output device, rebindable and global hotkeys, a mini player, audiobook skip amounts, start-up). Crossfade and the installer come later.
+> **Status:** early. Done so far: the design system, the audio engine, all twelve themes, both layouts (Modern and Deck), the library (a SQLite store with quick rescans, albums, artists, folders, playlists, liked songs, search as you type, keyboard navigation, and the session restored at launch), audiobooks (a shelf that keeps your place, chapters, bookmarks with notes, speed with pitch kept, and a sleep timer), and Settings (appearance, your own theme files, a 10-band equalizer, ReplayGain, output device, rebindable and global hotkeys, a mini player, audiobook skip amounts, start-up). Crossfade and the installer come later.
 
 ## Repository
 

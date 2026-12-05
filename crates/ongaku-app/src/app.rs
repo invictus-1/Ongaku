@@ -1178,7 +1178,7 @@ impl App {
             return;
         }
         if ctrl {
-            for (k, i) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8].into_iter().zip(0..) {
+            for (k, i) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9, Key::Num0].into_iter().zip(0..) {
                 if pressed(k) {
                     self.set_theme(ctx, i);
                 }

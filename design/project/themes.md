@@ -1,6 +1,6 @@
 # Themes
 
-The eight themes share one token set, and each also has its own character: display face, corners, a **scene** (the background of the whole window), a visualizer style and a way of moving (see Motion). A theme should feel like a different listening room, while every control stays where you expect it. Switching themes never moves a control or changes its size.
+The twelve themes share one token set, and each also has its own character: display face, corners, a **scene** (the background of the whole window), a visualizer style and a way of moving (see Motion). A theme should feel like a different listening room, while every control stays where you expect it. Switching themes never moves a control or changes its size.
 
 | Theme | Kanji | Room | Display face | Corners | Scene | Visualizer |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -12,6 +12,12 @@ The eight themes share one token set, and each also has its own character: displ
 | **Kissa** (dark) | 珈 *coffee* | A Tokyo jazz kissa: walnut, brass, terracotta leather spines. | Newsreader 500 italic | `radius-md` / `radius-sm` | lamplight, wood grain along the bottom, a faint 珈, and steam rising while playing | a single warm line |
 | **Netrunner** (dark) | 電 *electric* | Cyberpunk: a circuit board at night, hot coral-pink signal, cyan for books, a yellow highlight. | Rajdhani 700, capitals, wide tracking, soft neon glow | square, with **chamfered** (cut) corners on panels | a city at night in three depths standing on the horizon: far towers dissolving into violet smog, offices lit floor by floor, dark blocks in front with vertical neon signs (音楽, 電脳, 夜) and blinking beacons. A wet street with reflections below the horizon, fine slanted rain, scanlines | rain: a dense strip coloured coral → yellow → cyan |
 | **Synthwave** (dark) | 夕 *evening* | A sunset drive in 1986: deep indigo, magenta, sunset orange for books, a cyan focus ring. | Audiowide, neon glow | `radius-sm` / `radius-xs` | a striped sun setting on the horizon, stars, and a grid floor that rolls while playing | mirror: glowing bars around a centre line |
+| **Hearth** (dark, cozy) | 暖 *warmth* | A cabin on a snowy night: dark wood, ember orange, sage for books. | Newsreader 600 upright, an ember glow | 14px / 8px | firelight breathing in the corner, string lights across the top, and a window onto pines and a moon with snow falling while playing | rounded bars |
+| **Lo-fi** (dark, cozy) | 窓 *window* | A late-night room over the city: dusk indigo, a peach desk lamp, mint for books. | Bricolage Grotesque 560 | `radius-lg` / `radius-md`, the roundest | a big window onto a lit city and the moon, a mug and a plant on the sill, rain running down the glass while playing | a single soft line |
+| **Yatai** (dark, cozy cyberpunk) | 麺 *noodles* | A ramen stall in a neon street: lantern orange, violet neon for books. | Rajdhani 700, lantern glow | `radius-sm`, a small 6px chamfer | paper lanterns hanging from the stall's roof, towers with violet neon and signs (屋台, 麺), a warm counter with a bowl; rain, lantern light and steam while playing | peaks: bars with falling caps |
+| **Last train** (dark, cozy city) | 駅 *station* | The last train home: navy, sodium-lamp yellow, sky blue for books. | Geist Mono 700, like a station sign | `radius-md` / `radius-sm` | the inside of a car: window panes with the skyline outside, the hand rail and straps, blue seats; nearer buildings and street lights go by while playing | rounded bars |
+
+The four cozy themes (Hearth, Lo-fi, Yatai, Last train) were added in the app first: their scenes are drawn in `crates/ongaku-app/src/scene/cozy.rs`, and their colours live in `tools/gen-tokens.mjs` with the others, under the same contrast checks.
 
 ## Rules for a theme
 

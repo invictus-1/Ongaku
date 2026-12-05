@@ -65,6 +65,14 @@ pub const CHARACTERS: [Character; THEME_COUNT] = [
     Character { corner: 0.0, corner_sm: 0.0, display: "tech", track: 0.04, upper: true, chamfer: 14.0, glow: glow(255, 79, 109, 0.55), viz: Viz::Rain, glass: 0.87, blur: 18.0, kanji: '電', mark_opacity: 0.0 },
     // synthwave
     Character { corner: RADIUS_SM, corner_sm: RADIUS_XS, display: "retro", track: 0.02, upper: false, chamfer: 0.0, glow: glow(255, 62, 165, 0.6), viz: Viz::Mirror, glass: 0.88, blur: 18.0, kanji: '夕', mark_opacity: 0.0 },
+    // hearth: soft corners, an upright book face, embers glowing
+    Character { corner: 14.0, corner_sm: 8.0, display: "serif-display", track: -0.01, upper: false, chamfer: 0.0, glow: glow(255, 122, 61, 0.35), viz: Viz::Bars, glass: 0.87, blur: 24.0, kanji: '暖', mark_opacity: 0.03 },
+    // lofi: the roundest theme, a light face, a line that breathes
+    Character { corner: RADIUS_LG, corner_sm: RADIUS_MD, display: "display-soft", track: -0.02, upper: false, chamfer: 0.0, glow: None, viz: Viz::Line, glass: 0.86, blur: 26.0, kanji: '窓', mark_opacity: 0.0 },
+    // yatai: a touch of Netrunner's cut corners, lantern glow, peak meters
+    Character { corner: RADIUS_SM, corner_sm: RADIUS_XS, display: "tech", track: 0.03, upper: false, chamfer: 6.0, glow: glow(255, 154, 60, 0.45), viz: Viz::Peaks, glass: 0.87, blur: 18.0, kanji: '麺', mark_opacity: 0.0 },
+    // train: station-sign mono, plain bars
+    Character { corner: RADIUS_MD, corner_sm: RADIUS_SM, display: "mono-display", track: 0.0, upper: false, chamfer: 0.0, glow: None, viz: Viz::Bars, glass: 0.87, blur: 20.0, kanji: '駅', mark_opacity: 0.0 },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -208,7 +216,7 @@ mod faces {
 
 /// (family key, file, axes). Weights and widths are the ones bundle.css asks for; optical size
 /// follows the size the face is set at (display 30–44 px, serif 15–28 px).
-const FACES: [(&str, &[u8], &[(&[u8; 4], f32)]); 13] = [
+const FACES: [(&str, &[u8], &[(&[u8; 4], f32)]); 16] = [
     ("sans", faces::GEIST, &[(b"wght", 400.0)]),
     ("sans-medium", faces::GEIST, &[(b"wght", 500.0)]),
     ("sans-semibold", faces::GEIST, &[(b"wght", 600.0)]),
@@ -219,6 +227,9 @@ const FACES: [(&str, &[u8], &[(&[u8; 4], f32)]); 13] = [
     ("display-condensed", faces::BRICOLAGE, &[(b"wght", 800.0), (b"wdth", 75.0), (b"opsz", 36.0)]),
     ("serif", faces::NEWSREADER, &[(b"wght", 400.0), (b"opsz", 16.0)]),
     ("serif-italic", faces::NEWSREADER_ITALIC, &[(b"wght", 500.0), (b"opsz", 30.0)]),
+    ("serif-display", faces::NEWSREADER, &[(b"wght", 600.0), (b"opsz", 36.0)]),
+    ("display-soft", faces::BRICOLAGE, &[(b"wght", 560.0), (b"wdth", 100.0), (b"opsz", 36.0)]),
+    ("mono-display", faces::GEIST_MONO, &[(b"wght", 700.0)]),
     ("dot", faces::DOTGOTHIC, &[]),
     ("tech", faces::RAJDHANI_BOLD, &[]),
     ("retro", faces::AUDIOWIDE, &[]),
