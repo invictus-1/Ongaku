@@ -728,7 +728,8 @@ fn box_pass(src: &[[f32; 4]], dst: &mut [[f32; 4]], w: usize, h: usize, r: usize
 
 // ---------- the moving layers ----------
 
-/// Moving parts of the scene. `t` is seconds of play (frozen while paused), `rect` the window.
+/// Moving parts of the scene. `time` is seconds the scene has run (frozen only when motion is
+/// off or the window is minimized), `rect` the window.
 pub fn paint_live(painter: &Painter, rect: Rect, t: &Theme, time: f64, playing: bool, deck: bool) {
     let p = t.p;
     let (w, h) = (rect.width(), rect.height());
@@ -753,8 +754,8 @@ pub fn paint_live(painter: &Painter, rect: Rect, t: &Theme, time: f64, playing: 
         "lofi" => cozy::lofi_live(painter, rect, t, time, deck),
         "yatai" => cozy::yatai_live(painter, rect, t, time, deck),
         "train" => cozy::train_live(painter, rect, t, time, deck),
-        "kissa" if playing => steam(painter, rect, &p, time),
-        "hifi" if playing => {
+        "kissa" => steam(painter, rect, &p, time),
+        "hifi" => {
             // The refresh band rolling down the glass every 7 s.
             let bh = 0.18 * h;
             let k = (time / 7.0).fract() as f32;
@@ -789,7 +790,7 @@ pub fn paint_through(painter: &Painter, r: Rect, window: Rect, t: &Theme) {
     paint_live(&p, window, t, time, moving, deck);
 }
 
-/// True if the theme has anything that moves while music plays.
+/// True if the theme has anything that moves.
 pub fn has_live(t: &Theme) -> bool {
     matches!(t.scene, "synthwave" | "netrunner" | "club" | "cassette" | "kissa" | "hifi" | "hearth" | "lofi" | "yatai" | "train")
 }

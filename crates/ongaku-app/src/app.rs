@@ -306,14 +306,10 @@ pub fn window_icon() -> egui::IconData {
     }
 }
 
-/// The Ongaku mark: the sun's bars in a circle, the first one cut by a play arrow.
+/// The Ongaku mark: a sun whose top half holds a play arrow, its bars below (the app icon's
+/// small drawing, which reads at 26 px).
 fn logo_svg(t: &Theme) -> String {
-    let bars = [(6, 16), (25, 8), (36, 6), (46, 4), (54, 4)];
-    let mut paths = String::new();
-    for (i, (y, h)) in bars.iter().enumerate() {
-        let extra = if i == 0 { "M27 9v10l9-5z" } else { "" };
-        paths += &format!(r#"<path fill-rule="evenodd" d="M0 {y}h64v{h}H0z{extra}"/>"#);
-    }
+    let paths = r#"<path fill-rule="evenodd" d="M0 6h64v32H0zM0 43h64v7H0zM0 55h64v7H0zM25 11V33L43 22z"/>"#;
     format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><clipPath id="c"><circle cx="32" cy="32" r="26"/></clipPath></defs><g clip-path="url(#c)" fill="{}">{paths}</g></svg>"#,
         theme::hex(t.p.accent)
@@ -1574,8 +1570,9 @@ impl eframe::App for App {
         let mode = self.settings.look.scene;
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let live = mode == crate::settings::SceneMode::Full && self.mini.is_none() && scene::has_live(&t);
-        // Settings is where the look is chosen, so its scene keeps moving with the music paused.
-        let ambient = live && !playing && !minimized && self.view == View::Settings;
+        // The scene keeps moving with the music paused, on every page, unless motion is turned
+        // off (in Ongaku or in Windows). Minimized, nothing is drawn, so it rests.
+        let ambient = live && !playing && !minimized && crate::motion::on();
         self.listen_tick();
         let moving = playing || ambient;
         if moving {
