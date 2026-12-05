@@ -25,6 +25,7 @@ mod theme;
 mod ui;
 mod update;
 mod viz;
+mod watch;
 
 use std::path::PathBuf;
 use std::time::Instant;

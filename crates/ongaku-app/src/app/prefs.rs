@@ -715,6 +715,17 @@ impl App {
             }
         }
 
+        ui.add_space(SPACE_2);
+        if self.toggle_row(
+            ui,
+            "watch",
+            "Watch folders",
+            "Songs and books added, changed or removed in these folders show up on their own while Ongaku is open.",
+            self.settings.watch_folders,
+        ) {
+            self.settings.watch_folders = !self.settings.watch_folders;
+        }
+
         self.section_title(ui, "Start-up");
         let si = STARTS.iter().position(|s| s.0 == self.settings.startup.view).unwrap_or(0);
         let labels: Vec<&str> = STARTS.iter().map(|s| s.1).collect();

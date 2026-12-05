@@ -32,6 +32,8 @@ pub struct Settings {
     /// Folders whose contents are audiobooks.
     #[serde(rename = "book_folders")]
     pub book_roots: Vec<PathBuf>,
+    /// Pick up songs added, changed or removed in those folders while Ongaku is open.
+    pub watch_folders: bool,
 }
 
 impl Default for Settings {
@@ -51,6 +53,7 @@ impl Default for Settings {
             sort: Sorting::default(),
             roots: Vec::new(),
             book_roots: Vec::new(),
+            watch_folders: true,
         }
     }
 }

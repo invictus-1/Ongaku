@@ -146,6 +146,8 @@ struct SelfTest {
     hwnd: isize,
     /// The book checks: step, when it began, a place noted along the way.
     check: Option<(usize, Instant, f64)>,
+    /// The folder-watching check: step and when it began.
+    watch: Option<(usize, Instant)>,
 }
 
 use crate::perf::{Perf, mb};
@@ -181,6 +183,10 @@ pub struct App {
     store: Option<Store>,
     lib: Library,
     loader: Option<Loader>,
+    /// Watching the library folders, a rescan it asked for, and whether the running load is one.
+    watcher: Option<crate::watch::Watcher>,
+    watch_due: bool,
+    watch_scan: bool,
     /// A library (possibly empty) has arrived from the store or a scan.
     loaded: bool,
     scanning: Option<(usize, usize)>,
@@ -401,6 +407,9 @@ impl App {
             store,
             lib: Library::default(),
             loader,
+            watcher: None,
+            watch_due: false,
+            watch_scan: false,
             loaded: false,
             scanning: None,
             view,
@@ -463,7 +472,7 @@ impl App {
             rows_cache: Default::default(),
             selftest: selftest.map(|dir| {
                 let _ = std::fs::create_dir_all(&dir);
-                SelfTest { dir, step: 0, frames: 0, shots: Default::default(), asked: 0, log: String::new(), started: false, finished: false, soak: None, soak_cpu: 0.0, hwnd: 0, check: None }
+                SelfTest { dir, step: 0, frames: 0, shots: Default::default(), asked: 0, log: String::new(), started: false, finished: false, soak: None, soak_cpu: 0.0, hwnd: 0, check: None, watch: None }
             }),
             perf: Perf::default(),
             t0,
@@ -1026,15 +1035,19 @@ impl App {
             match m {
                 LibMsg::Progress { done, total } => self.scanning = Some((done, total)),
                 LibMsg::Loaded(lib) => self.apply_library(*lib),
-                LibMsg::Scanned { changed, ms } => {
+                LibMsg::Scanned { changed, added, removed, ms } => {
                     self.scanning = None;
                     log::info!("rescan: {changed} changed in {ms} ms");
                     if let Some(st) = &mut self.selftest {
-                        st.log += &format!("rescan: {changed} changed in {ms} ms\n");
+                        st.log += &format!("rescan: {changed} changed ({added} new, {removed} gone) in {ms} ms\n");
+                    }
+                    if std::mem::take(&mut self.watch_scan) && changed > 0 {
+                        self.toast(&watch_note(added, removed, changed - added - removed), None);
                     }
                 }
             }
         }
+        self.watch(ctx);
         while let Ok(e) = self.player.events().try_recv() {
             match e {
                 Event::TrackChanged(i) => self.on_track(i),
@@ -1200,6 +1213,37 @@ impl App {
         self.save_settings();
         self.loader = Some(crate::library::load(roots, self.book_spec(), ctx.clone()));
         self.scanning = Some((0, 0));
+    }
+
+    /// Keeps a watch on the library folders (when that's on) and rescans once they change,
+    /// never while another scan is running.
+    fn watch(&mut self, ctx: &egui::Context) {
+        let mut want: Vec<PathBuf> = Vec::new();
+        if self.settings.watch_folders && self.loaded {
+            let music = if self.lib.roots.is_empty() { &self.settings.roots } else { &self.lib.roots };
+            for r in music.iter().chain(&self.settings.book_roots) {
+                if r.as_os_str() != crate::library::FAKE_ROOT && !want.iter().any(|w| r.starts_with(w)) {
+                    want.retain(|w| !w.starts_with(r));
+                    want.push(r.clone());
+                }
+            }
+        }
+        if self.watcher.as_ref().map_or(&[][..], |w| &w.roots[..]) != &want[..] {
+            let ctx2 = ctx.clone();
+            self.watcher = if want.is_empty() { None } else { crate::watch::Watcher::start(want, Duration::from_secs(2), move || ctx2.request_repaint()) };
+        }
+        if let Some(w) = &self.watcher {
+            while w.rx.try_recv().is_ok() {
+                self.watch_due = true;
+            }
+        }
+        if self.watch_due && self.scanning.is_none() && self.loader.as_ref().is_none_or(|l| l.scanned()) {
+            self.watch_due = false;
+            self.watch_scan = true;
+            let roots = if self.lib.roots.is_empty() { self.settings.roots.clone() } else { self.lib.roots.clone() };
+            let roots = roots.into_iter().filter(|r| r.as_os_str() != crate::library::FAKE_ROOT).collect();
+            self.loader = Some(crate::library::rescan(roots, self.book_spec(), ctx.clone()));
+        }
     }
 
     // ---------- the session ----------
@@ -1639,6 +1683,17 @@ fn restore_after(hwnd: isize, wait: Duration) {
 #[cfg(not(windows))]
 fn restore_after(_hwnd: isize, _wait: Duration) {}
 
+/// "Library: 3 songs added, 1 removed": what a watched folder's change did.
+fn watch_note(added: usize, removed: usize, updated: usize) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for (n, what) in [(added, "added"), (removed, "removed"), (updated, "updated")] {
+        if n > 0 {
+            parts.push(if parts.is_empty() { format!("{n} {} {what}", if n == 1 { "song" } else { "songs" }) } else { format!("{n} {what}") });
+        }
+    }
+    format!("Library: {}", parts.join(", "))
+}
+
 impl App {
     /// Plays the demo books through the real engine: a jump across files, 2× speed, a bookmark,
     /// the sleep timer's fade, and a book running to its end. True when done.
@@ -1701,6 +1756,42 @@ impl App {
                 return true;
             }
             6.. => return true,
+            _ => {}
+        }
+        false
+    }
+
+    /// Copies a song into the demo library while the app runs, then removes it: each should
+    /// show up in the library by itself. True when done.
+    fn watch_checks(&mut self, st: &mut SelfTest) -> bool {
+        let Some(root) = self.lib.roots.iter().find(|r| r.as_os_str() != crate::library::FAKE_ROOT && r.is_dir()).cloned() else { return true };
+        let Some(src) = self.lib.tracks.iter().find(|t| t.path.starts_with(&root)).map(|t| t.path.clone()) else { return true };
+        let copy = root.join(format!("Watch check.{}", src.extension().and_then(|e| e.to_str()).unwrap_or("flac")));
+        let (k, at) = st.watch.unwrap_or((0, Instant::now()));
+        let waited = at.elapsed().as_secs_f64();
+        match k {
+            0 => {
+                if std::fs::copy(&src, &copy).is_err() {
+                    st.log += "watch check: couldn't copy a song in
+";
+                    st.watch = Some((3, Instant::now()));
+                    return true;
+                }
+                st.watch = Some((1, Instant::now()));
+            }
+            1 if self.lib.find(&copy).is_some() || waited > 12.0 => {
+                st.log += &format!("watch check: a new file shows up: {} after {waited:.1} s
+", self.lib.find(&copy).is_some());
+                let _ = std::fs::remove_file(&copy);
+                st.watch = Some((2, Instant::now()));
+            }
+            2 if self.lib.find(&copy).is_none() || waited > 12.0 => {
+                st.log += &format!("watch check: a removed file goes: {} after {waited:.1} s
+", self.lib.find(&copy).is_none());
+                st.watch = Some((3, Instant::now()));
+                return true;
+            }
+            3.. => return true,
             _ => {}
         }
         false
@@ -2076,7 +2167,7 @@ impl App {
                 return;
             }
         }
-        if st.step >= total && shots_done == st.asked && !st.finished && !self.book_checks(&mut st) {
+        if st.step >= total && shots_done == st.asked && !st.finished && !(self.book_checks(&mut st) && self.watch_checks(&mut st)) {
             self.selftest = Some(st);
             ctx.request_repaint();
             return;

@@ -198,14 +198,23 @@ pub enum LibMsg {
     /// A library to show: first what the store held, then again if the rescan changed it.
     Loaded(Box<Library>),
     Progress { done: usize, total: usize },
-    /// The rescan finished; `changed` tracks were new, changed or gone.
-    Scanned { changed: usize, ms: u128 },
+    /// The rescan finished; `changed` tracks were new, changed or gone (`added` and `removed`
+    /// of them new or gone).
+    Scanned { changed: usize, added: usize, removed: usize, ms: u128 },
 }
 
 /// A running load: the store, then a rescan of `roots`, then waveform peaks for new tracks.
 pub struct Loader {
     pub rx: crossbeam_channel::Receiver<LibMsg>,
     stop: Arc<AtomicBool>,
+    scanned: Arc<AtomicBool>,
+}
+
+impl Loader {
+    /// True once the rescan is done (waveforms may still be being measured).
+    pub fn scanned(&self) -> bool {
+        self.scanned.load(Ordering::Relaxed)
+    }
 }
 
 impl Drop for Loader {
@@ -215,26 +224,39 @@ impl Drop for Loader {
 }
 
 pub fn load(roots: Vec<PathBuf>, spec: BookSpec, ctx: egui::Context) -> Loader {
+    start(roots, spec, ctx, false)
+}
+
+/// A rescan while the library is already showing (a watched folder changed): sends a new
+/// library only if something changed.
+pub fn rescan(roots: Vec<PathBuf>, spec: BookSpec, ctx: egui::Context) -> Loader {
+    start(roots, spec, ctx, true)
+}
+
+fn start(roots: Vec<PathBuf>, spec: BookSpec, ctx: egui::Context, quiet: bool) -> Loader {
     let (tx, rx) = crossbeam_channel::unbounded();
     let stop = Arc::new(AtomicBool::new(false));
-    let stop2 = stop.clone();
+    let scanned = Arc::new(AtomicBool::new(false));
+    let (stop2, scanned2) = (stop.clone(), scanned.clone());
     std::thread::Builder::new()
         .name("ongaku-library".into())
         .spawn(move || {
-            if let Err(e) = run(roots, spec, &tx, &ctx, &stop2) {
+            if let Err(e) = run(roots, spec, &tx, &ctx, &stop2, &scanned2, quiet) {
                 log::error!("library: {e:#}");
             }
+            scanned2.store(true, Ordering::Relaxed);
             ctx.request_repaint();
         })
         .expect("library thread");
-    Loader { rx, stop }
+    Loader { rx, stop, scanned }
 }
 
-fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMsg>, ctx: &egui::Context, stop: &AtomicBool) -> anyhow::Result<()> {
+fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMsg>, ctx: &egui::Context, stop: &AtomicBool, scanned: &AtomicBool, quiet: bool) -> anyhow::Result<()> {
     let mut store = Store::open()?;
     let plays: HashMap<PathBuf, (u32, i64)> = store.plays()?.into_iter().map(|(p, n, last)| (p, (n, last))).collect();
-    let stored = store.tracks()?;
-    let had = !stored.is_empty();
+    // A quiet rescan has a library showing already, so the stored one isn't needed.
+    let stored = if quiet { Vec::new() } else { store.tracks()? };
+    let had = quiet || !stored.is_empty();
     // A self-test can add invented songs on top of the scan, to time a big library.
     let fake = fake_count();
     // Book files get no waveform: a twelve-hour book would take minutes to measure.
@@ -248,7 +270,7 @@ fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMs
         book_files = lib.books.iter().flat_map(|b| b.files.iter().map(|f| f.path.clone())).collect();
         lib
     };
-    if had {
+    if had && !quiet {
         let _ = tx.send(LibMsg::Loaded(Box::new(with_fake(roots.clone(), stored))));
         ctx.request_repaint();
     }
@@ -306,6 +328,7 @@ fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMs
         });
     }
     let changed = read.len() + removed.len();
+    let added = read.iter().filter(|t| !seen.contains_key(&t.path)).count();
     if changed > 0 {
         store.apply(&read, &removed)?;
     }
@@ -314,8 +337,12 @@ fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMs
     }
     let ms = t0.elapsed().as_millis();
     log::info!("library: rescan of {} files, {changed} changed, in {ms} ms", files.len());
-    let _ = tx.send(LibMsg::Scanned { changed, ms });
+    let _ = tx.send(LibMsg::Scanned { changed, added, removed: removed.len(), ms });
+    scanned.store(true, Ordering::Relaxed);
     ctx.request_repaint();
+    if quiet && changed == 0 {
+        return Ok(()); // nothing new to measure
+    }
 
     // Waveform peaks for every track that has none, quietly in the background.
     background_priority();
