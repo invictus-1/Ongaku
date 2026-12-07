@@ -21,7 +21,6 @@ pub struct Watcher {
     pub roots: Vec<PathBuf>,
     #[cfg(windows)]
     stop: isize,
-    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 #[cfg(windows)]
@@ -35,29 +34,20 @@ impl Watcher {
         let stop = stop.0 as isize;
         let (tx, rx) = crossbeam_channel::unbounded();
         let watched = roots.clone();
-        let thread = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("ongaku-watch".into())
             .spawn(move || run(watched, settle, stop, tx, wake))
             .ok()?;
-        Some(Watcher { rx, roots, stop, thread: Some(thread) })
+        Some(Watcher { rx, roots, stop })
     }
 }
 
 #[cfg(windows)]
 impl Drop for Watcher {
     fn drop(&mut self) {
-        use windows::Win32::Foundation::{CloseHandle, HANDLE};
-        use windows::Win32::System::Threading::SetEvent;
-        let stop = HANDLE(self.stop as *mut _);
-        unsafe {
-            let _ = SetEvent(stop);
-        }
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-        unsafe {
-            let _ = CloseHandle(stop);
-        }
+        // The thread closes the event itself. Nobody waits for it: it may be asking a network
+        // folder that takes a minute to not answer.
+        let _ = unsafe { windows::Win32::System::Threading::SetEvent(windows::Win32::Foundation::HANDLE(self.stop as *mut _)) };
     }
 }
 
@@ -158,6 +148,11 @@ fn run(roots: Vec<PathBuf>, settle: Duration, stop: isize, tx: crossbeam_channel
                 let _ = FindCloseChangeNotification(h);
             }
         }
+    }
+    // The app's side may still hold this handle to signal it: wait for that before closing.
+    unsafe {
+        let _ = windows::Win32::System::Threading::WaitForSingleObject(stop, windows::Win32::System::Threading::INFINITE);
+        let _ = windows::Win32::Foundation::CloseHandle(stop);
     }
 }
 

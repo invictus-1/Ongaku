@@ -286,24 +286,27 @@ fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMs
     // Rescan: stat every file, read tags only where the size or time changed.
     let t0 = Instant::now();
     let seen = store.seen()?;
-    let mut files: Vec<(PathBuf, i64, u64)> = Vec::new();
+    let mut files: Vec<Seen> = Vec::new();
+    // Folders that didn't answer (a drive waking up, a network share dropping out).
+    let mut unread: Vec<PathBuf> = Vec::new();
     let mut all_roots = roots.clone();
     all_roots.extend(spec.roots.iter().filter(|r| !roots.iter().any(|m| r.starts_with(m))).cloned());
     for r in &all_roots {
-        walk(r, &mut files);
+        walk(r, &mut files, &mut unread);
     }
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    files.dedup_by(|a, b| a.0 == b.0);
-    let todo: Vec<&(PathBuf, i64, u64)> = files.iter().filter(|(p, m, s)| seen.get(p).is_none_or(|x| x.mtime != *m || x.size != *s)).collect();
-    // Gone: stored tracks not found, unless their root is offline (an unplugged drive keeps its music).
-    let found: std::collections::HashSet<&Path> = files.iter().map(|f| f.0.as_path()).collect();
-    let online: Vec<&PathBuf> = all_roots.iter().filter(|r| r.is_dir()).collect();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files.dedup_by(|a, b| a.path == b.path);
+    let todo: Vec<&Seen> = files.iter().filter(|f| seen.get(&f.path).is_none_or(|x| x.mtime != f.mtime || x.size != f.size)).collect();
+    // Gone: stored tracks not found, unless their folder couldn't be read (an unplugged drive
+    // keeps its music).
+    let found: std::collections::HashSet<&Path> = files.iter().map(|f| f.path.as_path()).collect();
+    let in_unread = |p: &Path| unread.iter().any(|u| p.starts_with(u));
     // Songs outside every folder go (a folder was removed), but never all of them because the
     // folder list came up empty, unless the listener removed the last folder themselves.
     let outside_goes = forget || !all_roots.is_empty();
     let removed: Vec<i64> = seen
         .iter()
-        .filter(|(p, _)| !found.contains(p.as_path()) && (online.iter().any(|r| p.starts_with(r)) || (outside_goes && !all_roots.iter().any(|r| p.starts_with(r)))))
+        .filter(|(p, _)| !found.contains(p.as_path()) && if all_roots.iter().any(|r| p.starts_with(r)) { !in_unread(p) } else { outside_goes })
         .map(|(_, s)| s.id)
         .collect();
     let total = todo.len();
@@ -316,20 +319,26 @@ fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMs
             let handles: Vec<_> = todo
                 .chunks(chunk)
                 .map(|part| {
-                    let done = &done;
+                    let (done, seen) = (&done, &seen);
                     s.spawn(move || {
                         part.iter()
-                            .map(|(p, m, sz)| {
+                            .filter_map(|f| {
                                 // A tag reader that panics on a broken file costs that one
                                 // file its tags, not the rest of the batch.
-                                let mut t = std::panic::catch_unwind(|| read_track(p)).unwrap_or_else(|_| bare_track(p));
-                                (t.mtime, t.size) = (*m, *sz);
+                                let p = &f.path;
+                                let t = match std::panic::catch_unwind(|| read_track(p)) {
+                                    Ok(Some(t)) => Some((t, f.mtime)),
+                                    // It can't be read just now: what is known stays, and a new
+                                    // file goes in by name, to be read at the next scan.
+                                    Ok(None) => (!seen.contains_key(p)).then(|| (bare_track(p), 0)),
+                                    Err(_) => Some((bare_track(p), f.mtime)),
+                                };
                                 let n = done.fetch_add(1, Ordering::Relaxed) + 1;
                                 if n % 64 == 0 {
                                     let _ = tx.send(LibMsg::Progress { done: n, total });
                                     ctx.request_repaint();
                                 }
-                                t
+                                t.map(|(t, mtime)| Track { mtime, size: f.size, added: f.added, ..t })
                             })
                             .collect::<Vec<_>>()
                     })
@@ -356,6 +365,8 @@ fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMs
     if quiet && changed == 0 {
         return Ok(()); // nothing new to measure
     }
+    store.daily_backup();
+    crate::art::prune(180);
 
     // Waveform peaks for every track that has none, quietly in the background.
     background_priority();
@@ -364,6 +375,10 @@ fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMs
             break;
         }
         if book_files.contains(&path) {
+            continue;
+        }
+        // Offline or in use: another time.
+        if std::fs::File::open(&path).is_err() {
             continue;
         }
         if let Some(p) = crate::viz::peaks(&path) {
@@ -385,18 +400,58 @@ fn background_priority() {
     }
 }
 
-fn walk(path: &Path, out: &mut Vec<(PathBuf, i64, u64)>) {
-    let Ok(rd) = std::fs::read_dir(path) else { return };
-    for e in rd.flatten() {
-        let Ok(ft) = e.file_type() else { continue };
-        let p = e.path();
-        if ft.is_dir() {
-            walk(&p, out);
-        } else if ongaku_engine::is_audio(&p)
-            && let Ok(m) = e.metadata()
-        {
-            let mtime = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
-            out.push((p, mtime, m.len()));
+/// A song file as the walk finds it.
+struct Seen {
+    path: PathBuf,
+    mtime: i64,
+    size: u64,
+    /// Its creation time.
+    added: i64,
+}
+
+impl Seen {
+    fn new(path: PathBuf, m: &std::fs::Metadata) -> Self {
+        let secs = |t: std::io::Result<std::time::SystemTime>| t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+        Self { path, mtime: secs(m.modified()), size: m.len(), added: secs(m.created()) }
+    }
+}
+
+/// Every song under `root` (which may be a single song). Folders that can't be read go to `unread`.
+fn walk(root: &Path, out: &mut Vec<Seen>, unread: &mut Vec<PathBuf>) {
+    if ongaku_engine::is_audio(root) && !root.is_dir() {
+        match std::fs::metadata(root) {
+            Ok(m) => out.push(Seen::new(root.to_path_buf(), &m)),
+            // Gone only if its folder is there without it.
+            Err(_) if root.parent().is_some_and(Path::is_dir) => {}
+            Err(_) => unread.push(root.to_path_buf()),
+        }
+        return;
+    }
+    // A list, not recursion: an archive can hold a tree deep enough to run out of stack.
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            unread.push(dir);
+            continue;
+        };
+        for e in rd {
+            let Ok(e) = e else {
+                unread.push(dir.clone());
+                break;
+            };
+            let p = e.path();
+            let Ok(ft) = e.file_type() else {
+                unread.push(p);
+                continue;
+            };
+            if ft.is_dir() {
+                dirs.push(p);
+            } else if ongaku_engine::is_audio(&p) {
+                match e.metadata() {
+                    Ok(m) => out.push(Seen::new(p, &m)),
+                    Err(_) => unread.push(p),
+                }
+            }
         }
     }
 }
@@ -427,11 +482,16 @@ fn bare_track(path: &Path) -> Track {
     Track { path: path.to_path_buf(), title: stem(path).into(), album: folder.into(), disc: 1, ..Default::default() }
 }
 
-fn read_track(path: &Path) -> Track {
+/// A file's tags; a file whose tags make no sense by its name. None if it can't be read now.
+fn read_track(path: &Path) -> Option<Track> {
     let mut t = bare_track(path);
     t.codec = codec_name(path.extension().and_then(|e| e.to_str()).unwrap_or(""));
-    let Ok(f) = lofty::read_from_path(path) else {
-        return t;
+    let f = match lofty::read_from_path(path) {
+        Ok(f) => f,
+        Err(e) => {
+            let passing = matches!(e.kind(), lofty::error::ErrorKind::Io(e) if !matches!(e.kind(), std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::InvalidData | std::io::ErrorKind::InvalidInput));
+            return (!passing && std::fs::File::open(path).is_ok()).then_some(t);
+        }
     };
     let props = f.properties();
     t.duration = props.duration().as_secs_f64();
@@ -458,7 +518,7 @@ fn read_track(path: &Path) -> Track {
         t.composer = tag.get_string(&ItemKey::Composer).map(str::trim).unwrap_or_default().into();
     }
     t.chapters = crate::chapters::read(path);
-    t
+    Some(t)
 }
 
 // ---------- building ----------
@@ -951,7 +1011,10 @@ pub fn cover_bytes(file: &Path) -> Option<Vec<u8>> {
     }
     let dir = file.parent()?;
     for name in ["cover.jpg", "cover.png", "folder.jpg", "folder.png", "front.jpg", "front.png", "Cover.jpg", "Folder.jpg", "AlbumArt.jpg"] {
-        if let Ok(b) = std::fs::read(dir.join(name)) {
+        let f = dir.join(name);
+        if std::fs::metadata(&f).is_ok_and(|m| m.len() <= 64 << 20)
+            && let Ok(b) = std::fs::read(&f)
+        {
             return Some(b);
         }
     }
@@ -1037,6 +1100,26 @@ mod tests {
         let mut moved = d.clone();
         moved.files[0].path = PathBuf::from(r"D:\Elsewhere\x.m4b");
         assert_eq!(moved.id, d.id);
+    }
+
+    #[test]
+    fn a_folder_that_does_not_answer_is_not_an_empty_one() {
+        let dir = std::env::temp_dir().join(format!("ongaku-walk-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        for f in ["a/1.mp3", "2.mp3", "x.txt"] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        let look = |p: &Path| {
+            let (mut out, mut unread) = (Vec::new(), Vec::new());
+            walk(p, &mut out, &mut unread);
+            (out.len(), unread.len())
+        };
+        assert_eq!(look(&dir), (2, 0));
+        assert_eq!(look(&dir.join("2.mp3")), (1, 0), "a single song");
+        assert_eq!(look(&dir.join("gone.mp3")), (0, 0), "a deleted song");
+        assert_eq!(look(&dir.join("gone").join("1.mp3")), (0, 1), "its drive is away");
+        assert_eq!(look(&dir.join("gone")), (0, 1));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

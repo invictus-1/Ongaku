@@ -34,7 +34,7 @@ pub fn aimp_playlists(dir: &Path) -> Vec<Found> {
 
 /// A playlist file of any kind this module reads.
 pub fn read_file(path: &Path) -> Option<Found> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = read_small(path, 32 << 20)?;
     let text = decode(&bytes);
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
@@ -45,15 +45,39 @@ pub fn read_file(path: &Path) -> Option<Found> {
     }
 }
 
-/// UTF-16 (either order, by its mark) or UTF-8, with or without a mark; Latin-1 at worst.
-fn decode(b: &[u8]) -> String {
+/// A file's bytes, unless it is far bigger than its kind ever is.
+pub fn read_small(path: &Path, most: u64) -> Option<Vec<u8>> {
+    if std::fs::metadata(path).ok()?.len() > most {
+        return None;
+    }
+    std::fs::read(path).ok()
+}
+
+/// A path that makes Windows talk to another computer (`\\\\server\\share`). Looking at one offers
+/// that computer this user's Windows login, so a list from a stranger must not get to do it.
+pub fn on_network(p: &Path) -> bool {
+    let s = p.as_os_str().as_encoded_bytes();
+    s.len() >= 2 && s[..2].iter().all(|c| matches!(c, b'\\' | b'/'))
+}
+
+/// Text in this PC's own code page (Shift-JIS on a Japanese Windows, 1251 on a Russian one).
+fn ansi(b: &[u8]) -> String {
+    use windows::Win32::Globalization::{CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
+    let n = unsafe { MultiByteToWideChar(CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), b, None) };
+    let mut wide = vec![0u16; n.max(0) as usize];
+    let n = unsafe { MultiByteToWideChar(CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), b, Some(&mut wide)) };
+    String::from_utf16_lossy(&wide[..(n.max(0) as usize).min(wide.len())])
+}
+
+/// UTF-16 (either order, by its mark) or UTF-8, with or without a mark; else the PC's code page.
+pub fn decode(b: &[u8]) -> String {
     match b {
         [0xFF, 0xFE, rest @ ..] => String::from_utf16_lossy(&rest.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()),
         [0xFE, 0xFF, rest @ ..] => String::from_utf16_lossy(&rest.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect::<Vec<_>>()),
         [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
         _ => match std::str::from_utf8(b) {
             Ok(s) => s.to_string(),
-            Err(_) => b.iter().map(|&c| c as char).collect(),
+            Err(_) => ansi(b),
         },
     }
 }
@@ -138,16 +162,15 @@ pub fn folders_for(files: &[PathBuf]) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = files.iter().filter_map(|f| f.parent().map(Path::to_path_buf)).collect();
     dirs.sort();
     dirs.dedup();
-    let mut out: Vec<PathBuf> = Vec::new();
-    for d in &dirs {
-        let up = d.parent().filter(|p| p.parent().is_some() && dirs.iter().filter(|o| o.parent() == Some(p)).count() >= 2);
-        out.push(up.map_or_else(|| d.clone(), Path::to_path_buf));
+    let mut beside: std::collections::HashMap<&Path, usize> = std::collections::HashMap::new();
+    for p in dirs.iter().filter_map(|d| d.parent()) {
+        *beside.entry(p).or_default() += 1;
     }
-    out.sort();
-    out.dedup();
-    let all = out.clone();
-    out.retain(|d| !all.iter().any(|o| o != d && d.starts_with(o)));
-    out
+    let all: std::collections::BTreeSet<PathBuf> = dirs
+        .iter()
+        .map(|d| d.parent().filter(|p| p.parent().is_some() && beside[p] >= 2).map_or_else(|| d.clone(), Path::to_path_buf))
+        .collect();
+    all.iter().filter(|d| !d.ancestors().skip(1).any(|a| all.contains(a))).cloned().collect()
 }
 
 #[cfg(test)]
@@ -181,6 +204,18 @@ mod tests {
         let f = m3u("#EXTM3U\n#PLAYLIST:Road trip\n#EXTINF:200,Maren Vale - Glass\nWeather/01 Glass.flac\nD:\\Other\\x.mp3\nhttps://example.com/a.mp3\nfile:///E:/Rips/Ida%20Rennick/02%20Salt.flac\n", "list", Path::new("D:\\Music"));
         assert_eq!(f.name, "Road trip");
         assert_eq!(f.items, [PathBuf::from("D:\\Music\\Weather\\01 Glass.flac"), PathBuf::from("D:\\Other\\x.mp3"), PathBuf::from("E:\\Rips\\Ida Rennick\\02 Salt.flac")]);
+    }
+
+    #[test]
+    fn knows_network_paths() {
+        for p in ["\\\\host\\share\\a.mp3", "//host/a.mp3", "\\\\?\\UNC\\host\\a.mp3", "\\\\.\\pipe\\x"] {
+            assert!(on_network(Path::new(p)), "{p}");
+        }
+        assert!(!on_network(Path::new("D:\\Music\\a.mp3")));
+        // However a list writes it, it comes out as a path the check knows.
+        let f = m3u("//host/s/a.mp3\n\\\\host\\s\\a.mp3\nfile://///host/s/a.mp3\nfile:////host/s/a.mp3\n", "x", Path::new("D:\\"));
+        assert!(f.items.iter().filter(|p| on_network(p)).count() >= 3, "{:?}", f.items);
+        assert!(f.items.iter().all(|p| on_network(p) || p.starts_with("D:\\") || !p.to_string_lossy().contains("\\\\host")), "{:?}", f.items);
     }
 
     #[test]

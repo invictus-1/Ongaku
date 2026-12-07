@@ -116,7 +116,7 @@ fn main() -> anyhow::Result<()> {
                         last_timeline = Instant::now() - Duration::from_secs(60);
                     }
                 }
-                Event::QueueEnded => {
+                Event::QueueEnded { .. } => {
                     println!("\n■ end of queue");
                     if let Some(m) = &media {
                         let _ = m.set_playback(Playback::Stopped);

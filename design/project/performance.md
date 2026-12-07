@@ -10,7 +10,7 @@ Speed is part of the design, not an engineering afterthought. These budgets hold
 | Search, per keystroke | results ≤ 16 ms, from an in-memory index |
 | Scrolling any list | 60 fps or better (120 on fast displays), with no blank rows |
 | Theme switch | the new theme is ready in one frame; the sweep plays over it in ≤ 620 ms and never delays input |
-| Scene | one GPU pass behind the UI, ≤ 1 ms per frame; still when paused, hidden or minimized |
+| Scene | one GPU pass behind the UI, ≤ 1 ms per frame; still when hidden or minimized |
 | Animations | start on the frame of the input, run at the display's refresh rate, and draw nothing when nothing moves |
 | Install | ≤ 2 s on an SSD, with the window open in ≤ 150 ms |
 | Idle while playing | < 1% CPU with the window minimized, and no visualizer work while it is hidden |
@@ -39,7 +39,7 @@ Measured by the self-test (`ONGAKU_SELFTEST`, with `ONGAKU_FAKE=100000` for the 
 | Search, 100k songs | 0.3–3 ms |
 | Frame cost | median 0.5–0.7 ms, 99th percentile under 5 ms |
 | Playing | 58 fps at 12–14% of one core |
-| Paused | idle within about 2 s; the Deck's spectrum strip no longer keeps it drawing after the Deck is closed |
+| Nothing moving on screen | about 15 frames a second while playing, 4 in the mini player or with Motion Off. 60 only while a live scene or visualizer shows; the Deck's spectrum strip no longer keeps it drawing after the Deck is closed |
 | Minimized while playing | 1–1.7% of one core (budget < 1%) |
 | Memory, demo library | 99 MB working set once loaded |
 | Memory, 100k songs | 175–190 MB working set once loaded (budget 150). The library itself is about 80 MB: 24 MB for the song records, 10 MB for the search index, 8 MB for paths |

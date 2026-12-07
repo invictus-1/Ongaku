@@ -23,6 +23,8 @@ const FAR: f64 = 60.0;
 /// How often the place is saved while playing.
 pub(crate) const SAVE_EVERY: Duration = Duration::from_secs(5);
 const CARD_H: f32 = 120.0;
+/// From the middle of the player's last line of chips to its bottom edge.
+const PLAYER_END: f32 = 14.0 + 32.0;
 const PLAYER_H: f32 = 32.0 + 180.0 + 20.0 + 24.0 + 16.0 + 48.0 + 16.0 + 28.0 + 8.0 + 28.0 + 32.0;
 const MARK_H: f32 = 66.0;
 
@@ -44,6 +46,8 @@ pub(crate) struct Sleep {
     choice: usize,
     end: SleepEnd,
     faded: bool,
+    /// It has had more than a minute to go, so stirring now means "not asleep yet".
+    armed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -74,7 +78,9 @@ pub(crate) fn fmt_speed(s: f32) -> String {
 
 /// "Today", "Yesterday", "3 days ago", "2 weeks ago", "5 months ago".
 fn when(at: i64) -> String {
-    let days = (now_secs() - at).max(0) / 86_400;
+    // Calendar days here, not spans of 24 hours.
+    let day = |t: i64| (t + local_offset()).div_euclid(86_400);
+    let days = (day(now_secs()) - day(at)).max(0);
     match days {
         0 => "Today".into(),
         1 => "Yesterday".into(),
@@ -85,12 +91,22 @@ fn when(at: i64) -> String {
     }
 }
 
+/// Seconds this PC's clock is ahead of UTC.
+fn local_offset() -> i64 {
+    use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    let mut z = TIME_ZONE_INFORMATION::default();
+    let summer = unsafe { GetTimeZoneInformation(&mut z) } == 2;
+    -60 * (z.Bias + if summer { z.DaylightBias } else { z.StandardBias }) as i64
+}
+
 pub(crate) fn serif(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("serif".into()))
 }
 
 /// "E. M. Hollis · read by June Okafor".
 fn byline(author: &str, narrator: &str) -> String {
+    // Some files already say "Read by …" where the narrator's name goes.
+    let narrator = if narrator.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("read by ")) { narrator[8..].trim() } else { narrator };
     match (author.is_empty(), narrator.is_empty()) {
         (_, true) => author.to_string(),
         (true, false) => format!("Read by {narrator}"),
@@ -154,26 +170,24 @@ impl App {
             return;
         }
         let pos = self.book_pos();
-        let id = self.lib.books[b].id.clone();
-        let st = self.book_states.entry(id.clone()).or_default();
-        st.position = pos;
-        st.last = now_secs();
-        let st = st.clone();
-        if let Some(s) = &self.store {
-            let _ = s.set_book_state(&id, &st);
-        }
+        let playing = self.status.state == State::Playing;
+        self.put_state(b, |st| {
+            st.position = pos;
+            st.last = now_secs();
+            // Listening to a book marked as finished starts it again.
+            st.finished &= !playing;
+        });
         self.book_saved = Instant::now();
     }
 
     pub(crate) fn put_state(&mut self, b: usize, f: impl FnOnce(&mut BookState)) {
         let id = self.lib.books[b].id.clone();
-        let st = self.book_states.entry(id.clone()).or_default();
-        f(st);
-        let st = st.clone();
+        let mut st = self.book_state(b);
+        f(&mut st);
         if let Some(s) = &self.store {
             let _ = s.set_book_state(&id, &st);
         }
-        self.rev += 1;
+        self.book_states.insert(id, st);
     }
 
     // ---------- playback ----------
@@ -192,7 +206,7 @@ impl App {
         self.rev += 1;
         let book = &self.lib.books[b];
         let id = book.id.clone();
-        let mut st = self.book_states.get(&id).cloned().unwrap_or_default();
+        let mut st = self.book_state(b);
         let pos = match at {
             Some(t) => t,
             None if st.finished => 0.0,
@@ -205,10 +219,12 @@ impl App {
         let (file, off) = book.file_at(pos);
         let paths = book.files.iter().map(|f| f.path.clone()).collect();
         self.player.set_speed(st.speed);
+        // A part that can't be read stops the book there, rather than skipping on.
+        self.player.set_strict(true);
         if play {
             self.player.set_queue(paths, file);
             if off > 0.05 {
-                self.player.seek(off);
+                self.player.seek_to(file, off);
             }
         } else {
             self.player.set_queue_paused(paths, file, off);
@@ -230,24 +246,47 @@ impl App {
             self.save_book();
             self.book = None;
             self.rev += 1;
+            // The timer was for the book.
+            self.set_sleep(0);
         }
         self.player.set_speed(1.0);
     }
 
     /// The media overlay shows the book, its author and the chapter.
     pub(crate) fn book_media(&mut self) {
-        let Some(b) = self.book_index() else { return };
+        let (Some(b), true) = (self.book_index(), self.media.is_some()) else { return };
+        let first = self.lib.books[b].files[0].path.clone();
+        let art = crate::art::cached_large(self.lib.books[b].cover()).or_else(|| self.overlay_cover(&first));
         let Some(m) = &self.media else { return };
         let bk = &self.lib.books[b];
         let ch = bk.chapters.get(bk.chapter_at(self.book_pos())).map(|c| c.title.clone()).unwrap_or_default();
-        let art = crate::art::cached_large(bk.cover()).or_else(|| crate::library::cover_bytes(&bk.files[0].path));
         let _ = m.set_track(&MediaTrack { title: &bk.title, artist: &bk.author, album: &ch, art: art.as_deref() });
         let _ = m.set_playback(if self.status.state == State::Playing { Playback::Playing } else { Playback::Paused });
     }
 
-    /// The last file ended: the book is finished, and its place goes back to the start.
-    pub(crate) fn book_finished(&mut self) {
+    /// The player has nothing more to play. At the end of the last file the book is finished and
+    /// its place goes back to the start; anywhere else (a drive gone, a damaged file) it is kept.
+    pub(crate) fn book_ended(&mut self, failed: bool) {
         let Some(b) = self.book_index() else { return };
+        // As last seen while it played.
+        let at = self.book_pos();
+        let (last, dur) = (self.lib.books[b].files.len() - 1, self.lib.books[b].duration);
+        let file = self.status.track.or(self.book.as_ref().map(|n| n.file));
+        // Lengths read from tags can be off: the last tenth of the last file will do.
+        let near = ((dur - self.lib.books[b].files[last].start) * 0.1).max(30.0);
+        if failed || file != Some(last) || dur - at > near {
+            self.put_state(b, |s| {
+                s.position = at;
+                s.last = now_secs();
+            });
+            self.set_sleep(0);
+            if let Some(m) = &self.media {
+                let _ = m.set_playback(Playback::Stopped);
+            }
+            let title = self.lib.books[b].title.to_string();
+            self.toast(&format!("{title} stopped: the rest couldn't be read. Your place at {} is kept.", clock(at)), None);
+            return;
+        }
         self.put_state(b, |s| {
             s.finished = true;
             s.position = 0.0;
@@ -270,10 +309,12 @@ impl App {
         let pos = pos.clamp(0.0, (book.duration - 0.5).max(0.0));
         let old = self.book_pos();
         let (file, off) = book.file_at(pos);
-        if Some(file) != self.status.track {
-            self.player.jump(file);
+        let chapter = book.chapter_at(pos);
+        self.player.seek_to(file, off);
+        // "End of chapter" means the one being heard.
+        if let Some(Sleep { end: SleepEnd::Chapter(c), .. }) = &mut self.sleep {
+            *c = chapter;
         }
-        self.player.seek(off);
         if let Some(now) = &mut self.book {
             now.file = file;
         }
@@ -283,7 +324,7 @@ impl App {
             self.toast(msg, Some(Undo::Seek(old)));
         }
         self.save_book();
-        self.last_timeline = Instant::now() - Duration::from_secs(60);
+        self.last_timeline = None;
     }
 
     pub(crate) fn book_skip(&mut self, d: f64) {
@@ -321,7 +362,8 @@ impl App {
     }
 
     /// Ticks the sleep timer: the last 10 s fade out, movement or a key in the last minute adds 5.
-    pub(crate) fn sleep_tick(&mut self, ctx: &egui::Context) {
+    pub(crate) fn sleep_tick(&mut self) {
+        let stirred = std::mem::take(&mut self.stirred);
         let Some(sl) = &self.sleep else { return };
         let playing = self.status.state == State::Playing;
         let remaining = match sl.end {
@@ -340,11 +382,14 @@ impl App {
             }
             return;
         }
-        let stirred = ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })));
-        if remaining < 60.0 && remaining > 0.0 && stirred {
+        if remaining < 12.0 {
+            // A smooth fade, also while minimized.
+            self.ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if remaining < 60.0 && remaining > 0.0 && stirred && sl.armed {
             let choice = sl.choice;
             self.restore_volume();
-            self.sleep = Some(Sleep { choice, end: SleepEnd::At(Instant::now() + Duration::from_secs_f64(remaining + 300.0)), faded: false });
+            self.sleep = Some(Sleep { choice, end: SleepEnd::At(Instant::now() + Duration::from_secs_f64(remaining + 300.0)), faded: false, armed: false });
             self.toast("Sleep timer: 5 more minutes", None);
             return;
         }
@@ -362,12 +407,17 @@ impl App {
         } else if sl.faded {
             self.restore_volume();
         }
+        if remaining >= 60.0
+            && let Some(sl) = &mut self.sleep
+        {
+            sl.armed = true;
+        }
     }
 
     /// A sleep timer `secs` from now (the self-test).
     pub(crate) fn sleep_in(&mut self, secs: f64) {
         self.restore_volume();
-        self.sleep = Some(Sleep { choice: 1, end: SleepEnd::At(Instant::now() + Duration::from_secs_f64(secs)), faded: false });
+        self.sleep = Some(Sleep { choice: 1, end: SleepEnd::At(Instant::now() + Duration::from_secs_f64(secs)), faded: false, armed: false });
     }
 
     fn restore_volume(&mut self) {
@@ -381,8 +431,8 @@ impl App {
         self.restore_volume();
         self.sleep = match SLEEPS.get(choice).map_or(0, |s| s.1) {
             0 => None,
-            u32::MAX => self.book_index().map(|b| Sleep { choice, end: SleepEnd::Chapter(self.lib.books[b].chapter_at(self.book_pos())), faded: false }),
-            m => Some(Sleep { choice, end: SleepEnd::At(Instant::now() + Duration::from_secs(m as u64 * 60)), faded: false }),
+            u32::MAX => self.book_index().map(|b| Sleep { choice, end: SleepEnd::Chapter(self.lib.books[b].chapter_at(self.book_pos())), faded: false, armed: false }),
+            m => Some(Sleep { choice, end: SleepEnd::At(Instant::now() + Duration::from_secs(m as u64 * 60)), faded: false, armed: false }),
         };
     }
 
@@ -397,8 +447,13 @@ impl App {
     // ---------- bookmarks ----------
 
     pub(crate) fn add_bookmark(&mut self) {
-        let Some(b) = self.book_index() else { return };
-        let time = self.book_pos();
+        if let Some(b) = self.book_index() {
+            self.add_bookmark_at(b, self.book_pos());
+        }
+    }
+
+    /// Bookmarks any book, whatever is playing.
+    pub(crate) fn add_bookmark_at(&mut self, b: usize, time: f64) {
         let mut m = Bookmark { id: 0, book: self.lib.books[b].id.clone(), time, note: String::new(), at: now_secs() };
         m.id = self.store.as_ref().and_then(|s| s.save_bookmark(&m).ok()).unwrap_or(0);
         if m.id == 0 {
@@ -437,15 +492,63 @@ impl App {
         self.toast("Bookmark deleted", Some(Undo::Bookmark(m)));
     }
 
-    pub(crate) fn restore_bookmark(&mut self, m: Bookmark) {
-        if let Some(s) = &self.store {
-            let _ = s.save_bookmark(&m);
+    pub(crate) fn restore_bookmark(&mut self, mut m: Bookmark) {
+        // Its number may have gone to a bookmark made since.
+        if self.bookmarks.iter().any(|o| o.id == m.id) {
+            m.id = 0;
+        }
+        if let Some(id) = self.store.as_ref().and_then(|s| s.save_bookmark(&m).ok()) {
+            m.id = id;
         }
         self.bookmarks.push(m);
         self.sort_marks();
     }
 
     // ---------- library ----------
+
+    /// A book is known by its title, author and length, so new tags or an added file make it a
+    /// different one: its place, speed and bookmarks move along with its files. `reading` is the
+    /// book playing and its place, by the old library.
+    pub(crate) fn carry_books(&mut self, old: &crate::library::Library, reading: Option<(usize, f64)>, state: State) {
+        let mut by_file = std::collections::HashMap::new();
+        for (b, bk) in self.lib.books.iter().enumerate() {
+            by_file.extend(bk.files.iter().map(|f| (f.path.clone(), b)));
+        }
+        for (o, was) in old.books.iter().enumerate() {
+            let same = self.lib.books.iter().position(|b| b.id == was.id);
+            let now = same.or_else(|| was.files.iter().find_map(|f| by_file.get(&f.path).copied()));
+            if let (None, Some(b)) = (same, now)
+                && !self.book_states.contains_key(&self.lib.books[b].id)
+            {
+                let id = self.lib.books[b].id.clone();
+                if let Some(st) = self.book_states.get(&was.id).cloned() {
+                    self.put_state(b, |s| *s = st);
+                }
+                for m in self.bookmarks.iter_mut().filter(|m| m.book == was.id) {
+                    m.book = id.clone();
+                    if let Some(s) = &self.store {
+                        let _ = s.save_bookmark(m);
+                    }
+                }
+                self.sort_marks();
+            }
+            let Some((_, at)) = reading.filter(|r| r.0 == o) else { continue };
+            match now {
+                Some(b) if same.is_some() && self.lib.books[b].files.iter().map(|f| &f.path).eq(was.files.iter().map(|f| &f.path)) => {}
+                Some(b) if state != State::Stopped => {
+                    self.book = None;
+                    self.play_book(b, Some(at), state == State::Playing);
+                }
+                _ => {
+                    // It went back to the music, or is gone.
+                    self.book = None;
+                    self.set_sleep(0);
+                    self.player.set_queue_paused(Vec::new(), 0, 0.0);
+                    self.player.set_speed(1.0);
+                }
+            }
+        }
+    }
 
     pub(crate) fn book_spec(&self) -> crate::library::BookSpec {
         crate::library::BookSpec { roots: self.settings.book_roots.clone(), albums: self.store.as_ref().and_then(|s| s.book_albums().ok()).unwrap_or_default() }
@@ -519,15 +622,20 @@ impl App {
         resp
     }
 
-    /// `.og-chips`: returns the chip clicked.
-    fn chips(&mut self, ui: &mut Ui, id: &str, x: f32, cy: f32, labels: &[String], sel: Option<usize>) -> Option<usize> {
+    /// `.og-chips`, in as many lines as fit before `edge`: returns the chip clicked, and the last
+    /// one's right end and middle.
+    #[allow(clippy::too_many_arguments)]
+    fn chips(&mut self, ui: &mut Ui, id: &str, x0: f32, cy: f32, edge: f32, labels: &[String], sel: Option<usize>) -> (Option<usize>, egui::Pos2) {
         let t = self.t;
         let p = ui.painter().clone();
-        let mut x = x;
+        let (mut x, mut cy) = (x0, cy);
         let mut out = None;
         for (i, label) in labels.iter().enumerate() {
             let on = sel == Some(i);
             let g = w::line(&p, label, if on { w::font_sb(12.0) } else { w::font(12.0) }, t.p.ink, 200.0);
+            if x > x0 && x + g.size().x + 20.0 > edge {
+                (x, cy) = (x0, cy + 32.0);
+            }
             let r = Rect::from_min_size(pos2(x, cy - 14.0), vec2(g.size().x + 20.0, 28.0));
             let resp = ui.interact(r, ui.scope_id().with((id, i)), Sense::click());
             w::hover_cursor(ui, &resp);
@@ -545,7 +653,7 @@ impl App {
             }
             x = r.right() + 4.0;
         }
-        out
+        (out, pos2(x - 4.0, cy))
     }
 
     /// The round book-tone play button.
@@ -644,15 +752,22 @@ impl App {
             return;
         }
         let focus = pick.filter(|&b| b < n).unwrap_or_else(|| self.focus_book());
-        let panel_w = 340.0;
+        let panel_w = if body.width() < 860.0 { 264.0 } else { 340.0 };
         let left = Rect::from_min_max(body.min, pos2(body.right() - panel_w - SPACE_5, body.bottom()));
         let right = Rect::from_min_max(pos2(left.right() + SPACE_5, body.top()), body.max);
         // The player and the shelf scroll together.
         ui.scope_builder(UiBuilder::new().max_rect(left), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             egui::ScrollArea::vertical().id_salt("books-left").auto_shrink(false).show(ui, |ui| {
-                let (pr, _) = ui.allocate_exact_size(vec2(ui.available_width(), PLAYER_H), Sense::hover());
-                self.book_player(ui, pr, src, focus);
+                // As tall as it was last time: the chips take more lines in a narrow window.
+                let hid = egui::Id::unique("book-player-h");
+                let tall = ui.data(|d| d.get_temp(hid)).unwrap_or(PLAYER_H);
+                let (pr, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
+                let need = self.book_player(ui, pr, src, focus);
+                if need != tall {
+                    ui.data_mut(|d| d.insert_temp(hid, need));
+                    ui.ctx().request_repaint();
+                }
                 self.shelf(ui, focus);
             });
         });
@@ -679,7 +794,8 @@ impl App {
 
     /// `.og-bp`: art, title, who wrote and reads it, the chapter, the time left at this speed, the
     /// seek bar, transport, and the speed and sleep choices.
-    fn book_player(&mut self, ui: &mut Ui, card: Rect, src: GlassSource, b: usize) {
+    /// Returns the height it needs.
+    fn book_player(&mut self, ui: &mut Ui, card: Rect, src: GlassSource, b: usize) -> f32 {
         let t = self.t;
         let ctx = ui.ctx().clone();
         let p = ui.painter().clone();
@@ -700,10 +816,11 @@ impl App {
             (ch.title.clone(), ch.start, ch.duration)
         };
         let speed = st.speed as f64;
-        let pad = SPACE_6;
-        let art = Rect::from_min_size(card.min + vec2(pad, pad), vec2(180.0, 180.0));
+        let small = card.width() < 520.0;
+        let pad = if small { 20.0 } else { SPACE_6 };
+        let art = Rect::from_min_size(card.min + vec2(pad, pad), if small { vec2(120.0, 120.0) } else { vec2(180.0, 180.0) });
         self.paint_book_art(&ctx, &p, b, art, t.c.corner);
-        let x = art.right() + pad;
+        let x = art.right() + if small { 16.0 } else { pad };
         let wdt = card.right() - pad - x;
         let mut y = art.top();
         let over = if live && self.status.state != State::Stopped {
@@ -717,7 +834,7 @@ impl App {
         };
         w::overline(&p, &t, over, x, y + 7.0);
         y += 14.0 + 8.0;
-        w::put(&p, w::line(&p, &title, serif(28.0), t.p.ink, wdt), x, y + 17.0);
+        w::put(&p, w::line(&p, &title, serif(if small { 21.0 } else { 28.0 }), t.p.ink, wdt), x, y + 17.0);
         y += 34.0;
         w::put(&p, w::line(&p, &by, w::font(14.0), t.p.ink_muted, wdt), x, y + 10.0);
         y += 20.0 + 8.0;
@@ -727,10 +844,16 @@ impl App {
         let big = w::line(&p, &clock((dur - pos) / speed), w::mono(28.0), t.p.ink, wdt);
         let br = w::put(&p, big, x, y + 16.0);
         let note = format!("left at {} · {} in chapter", fmt_speed(st.speed), fmt_left((ch_start + ch_dur - pos) / speed));
-        w::put(&p, w::line(&p, &note, w::font(12.0), t.p.ink_muted, (wdt - br.width() - 8.0).max(40.0)), br.right() + 8.0, br.bottom() - 9.0);
+        let mut text_end = y + 34.0;
+        if small {
+            w::put(&p, w::line(&p, &note, w::font(12.0), t.p.ink_muted, wdt), x, y + 42.0);
+            text_end = y + 52.0;
+        } else {
+            w::put(&p, w::line(&p, &note, w::font(12.0), t.p.ink_muted, (wdt - br.width() - 8.0).max(40.0)), br.right() + 8.0, br.bottom() - 9.0);
+        }
 
         // Seek: the chapter or the whole book.
-        let sy = art.bottom() + 20.0 + 12.0;
+        let sy = art.bottom().max(text_end) + 20.0 + 12.0;
         let (lo, hi) = if self.book_scope { (0.0, dur) } else { (ch_start, ch_start + ch_dur) };
         let left_t = w::line(&p, &clock(pos - lo), w::mono(12.0), t.p.ink_faint, 80.0);
         let lt_w = left_t.size().x.max(40.0);
@@ -758,12 +881,14 @@ impl App {
         let label = "Bookmark";
         let bw = w::line(&p, label, w::font_sb(14.0), t.p.ink, 200.0).size().x + 32.0 + 26.0;
         let bpos = pos2(card.right() - pad - bw, ty - 18.0);
-        let (bresp, _) = w::button(ui, &mut self.icons, &t, "bp-mark", bpos, label, Some("bookmark-add"), false);
+        let bresp = if bpos.x > fwd.right() + 8.0 {
+            w::button(ui, &mut self.icons, &t, "bp-mark", bpos, label, Some("bookmark-add"), false).0
+        } else {
+            let r = Rect::from_center_size(pos2(card.right() - pad - 18.0, ty), vec2(36.0, 36.0));
+            w::icon_button(ui, &mut self.icons, &t, "bp-mark", r, "bookmark-add", 20.0, false)
+        };
         if bresp.on_hover_text("Add a bookmark here (B)").clicked() {
-            if !live {
-                self.play_book(b, Some(pos), false);
-            }
-            self.add_bookmark();
+            self.add_bookmark_at(b, pos);
         }
         let seg = Rect::from_min_size(pos2(bpos.x - 12.0 - 180.0, ty - 16.0), vec2(180.0, 32.0));
         if seg.left() > fwd.right() + 16.0
@@ -775,11 +900,13 @@ impl App {
         // Speed and sleep.
         let oy = ty + 24.0 + 16.0 + 14.0;
         let lx = card.left() + pad;
-        for (k, (icon, name)) in [("speed", "Speed"), ("moon", "Sleep")].into_iter().enumerate() {
-            let cy = oy + k as f32 * 36.0;
-            self.icons.paint(&ctx, &p, icon, Rect::from_center_size(pos2(lx + 8.0, cy), vec2(16.0, 16.0)), 16.0, t.p.ink_muted);
+        let name = |s: &mut Self, icon: &'static str, name: &str, cy: f32| {
+            s.icons.paint(&ctx, &p, icon, Rect::from_center_size(pos2(lx + 8.0, cy), vec2(16.0, 16.0)), 16.0, t.p.ink_muted);
             w::put(&p, w::line(&p, name, w::font(12.0), t.p.ink_muted, 60.0), lx + 22.0, cy);
-        }
+        };
+        let chips_x = lx + if small { 64.0 } else { 72.0 + 12.0 };
+        let edge = card.right() - pad;
+        name(self, "speed", "Speed", oy);
         let mut labels: Vec<String> = SPEEDS.iter().map(|&s| fmt_speed(s)).collect();
         let sel = SPEEDS.iter().position(|&s| (s - st.speed).abs() < 0.001);
         if sel.is_none() {
@@ -788,7 +915,8 @@ impl App {
         labels.push("−".into());
         labels.push("+".into());
         let sel = sel.or(Some(SPEEDS.len()));
-        if let Some(i) = self.chips(ui, "bp-speed", lx + 72.0 + 12.0, oy, &labels, sel) {
+        let (hit, end) = self.chips(ui, "bp-speed", chips_x, oy, edge, &labels, sel);
+        if let Some(i) = hit {
             let n = labels.len();
             let s = if i == n - 2 {
                 st.speed - 0.05
@@ -801,7 +929,10 @@ impl App {
         }
         let labels: Vec<String> = SLEEPS.iter().map(|s| s.0.to_string()).collect();
         let sel = Some(self.sleep.as_ref().map_or(0, |s| s.choice));
-        if let Some(i) = self.chips(ui, "bp-sleep", lx + 72.0 + 12.0, oy + 36.0, &labels, sel) {
+        let sy = end.y + 36.0;
+        name(self, "moon", "Sleep", sy);
+        let (hit, mut end) = self.chips(ui, "bp-sleep", chips_x, sy, edge, &labels, sel);
+        if let Some(i) = hit {
             if i > 0 && !live {
                 self.play_book(b, None, true);
             }
@@ -811,8 +942,13 @@ impl App {
             && let SleepEnd::At(_) = sl.end
         {
             let hint = self.sleep_hint();
-            w::put_right(&p, w::line(&p, &hint, w::font(12.0), t.p.book_ink, 240.0), card.right() - pad, oy + 36.0);
+            let g = w::line(&p, &hint, w::font(12.0), t.p.book_ink, 240.0);
+            if end.x + 12.0 + g.size().x > edge {
+                end.y += 28.0;
+            }
+            w::put_right(&p, g, edge, end.y);
         }
+        end.y + PLAYER_END - card.top()
     }
 
     /// The shelf under the player: continue listening, new, then finished (folded).
@@ -935,15 +1071,18 @@ impl App {
         match act {
             Some(0) => self.play_book(b, None, true),
             Some(1) => self.go(View::Book(b)),
-            Some(2) => self.play_book(b, Some(0.0), true),
+            Some(2) => {
+                self.play_book(b, Some(0.0), true);
+                if pos > FAR {
+                    self.toast("Playing from the start", Some(Undo::Seek(pos)));
+                }
+            }
             Some(3) => {
                 if self.book_index() == Some(b) {
                     self.player.pause();
                 }
-                self.put_state(b, |s| {
-                    s.finished = true;
-                    s.position = 0.0;
-                });
+                // The place stays, for "Mark as not finished".
+                self.put_state(b, |s| s.finished = true);
             }
             Some(4) => self.put_state(b, |s| s.finished = false),
             Some(5) => self.set_book_album(&ctx, key, false),
@@ -1044,10 +1183,7 @@ impl App {
         head(&p, by, "Bookmarks");
         let ar = Rect::from_center_size(pos2(inner.right() - 14.0, by + 12.0), vec2(28.0, 28.0));
         if w::icon_button(ui, &mut self.icons, &t, "panel-mark-add", ar, "bookmark-add", 16.0, false).on_hover_text("Add a bookmark (B)").clicked() {
-            if self.book_index() != Some(b) {
-                self.play_book(b, Some(pos), false);
-            }
-            self.add_bookmark();
+            self.add_bookmark_at(b, pos);
         }
         let body = Rect::from_min_max(pos2(inner.left(), by + 24.0 + SPACE_2), inner.max);
         if marks.is_empty() {

@@ -27,6 +27,8 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 "#;
 
 fn main() {
+    // DLLs linked to come from System32, never from beside the exe.
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     let icons = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("ongaku-app").join("assets").join("icon");
     let icons: Vec<_> = [256, 64, 48, 40, 32, 24, 20, 16].iter().map(|px| icons.join(format!("{px}.png"))).collect();
     winres::link(&icons, "Ongaku Setup", "ongaku-setup", "Ongaku-Setup.exe", Some(MANIFEST));

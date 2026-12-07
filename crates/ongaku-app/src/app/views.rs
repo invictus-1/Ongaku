@@ -2,7 +2,6 @@
 //! list; albums are a grid.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use egui::{Pos2, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 use ongaku_engine::{OutputConfig, State};
@@ -42,6 +41,7 @@ impl App {
         let x = r.left() + 12.0;
         let wdt = r.width() - 24.0;
         let mut y = r.top() + 16.0;
+        let pitch = nav_pitch(r);
 
         // Brand: the mark, the wordmark in the theme's face, the kanji.
         let logo = self.art.logo(ui.ctx(), &t, &super::logo_svg(&t));
@@ -84,7 +84,7 @@ impl App {
                 self.search.clear();
                 self.go(view);
             }
-            y += 36.0;
+            y += pitch;
         }
         y += 16.0;
         w::overline(&p, &t, "Audiobooks", x + 8.0, y + 7.0);
@@ -99,11 +99,11 @@ impl App {
                 self.search.clear();
                 self.go(view);
             }
-            y += 36.0;
+            y += pitch;
         }
 
         // Reading the library: quietly, under the list.
-        if let Some((done, total)) = self.scanning.filter(|_| self.loaded) {
+        if let Some((done, total)) = self.scanning.filter(|_| self.loaded && y + 34.0 < r.bottom() - 16.0 - 3.0 * pitch) {
             y += 12.0;
             let msg = if total > 0 { format!("Reading {done} of {total} files") } else { "Looking for new music…".into() };
             w::put(&p, w::line(&p, &msg, w::font(12.0), t.p.ink_faint, wdt - 16.0), x + 8.0, y + 6.0);
@@ -113,7 +113,7 @@ impl App {
             p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * k, 2.0)), 1.0, t.p.accent);
         }
 
-        let mut by = r.bottom() - 16.0 - 34.0;
+        let mut by = r.bottom() - 14.0 - pitch;
         let waiting = self.update_waiting();
         if self.nav_item(ui, r, by, "Settings", "tune", None, self.view == View::Settings, false) {
             self.open_settings();
@@ -123,15 +123,15 @@ impl App {
             }
         }
         if waiting && self.view != View::Settings {
-            ui.painter().circle_filled(pos2(r.right() - 12.0 - 14.0, by + 17.0), 4.0, t.p.accent);
+            ui.painter().circle_filled(pos2(r.right() - 12.0 - 14.0, by + pitch / 2.0 - 1.0), 4.0, t.p.accent);
         }
-        by -= 36.0;
+        by -= pitch;
         if self.nav_item(ui, r, by, "Add folder", "plus", None, false, false)
             && let Some(dir) = rfd::FileDialog::new().set_title("Add a music folder").pick_folder()
         {
             self.add_folders(ui.ctx(), vec![dir]);
         }
-        by -= 36.0;
+        by -= pitch;
         if self.nav_item(ui, r, by, "Themes", "palette", None, self.view == View::Themes, false) {
             self.go(View::Themes);
         }
@@ -192,7 +192,7 @@ impl App {
     /// A sidebar item; `book` gives the current one the book tone.
     fn nav_item(&mut self, ui: &mut Ui, side: Rect, y: f32, label: &str, icon: &'static str, count: Option<usize>, current: bool, book: bool) -> bool {
         let t = self.t;
-        let r = Rect::from_min_size(pos2(side.left() + 12.0, y), vec2(side.width() - 24.0, 34.0));
+        let r = Rect::from_min_size(pos2(side.left() + 12.0, y), vec2(side.width() - 24.0, nav_pitch(side) - 2.0));
         let id = ui.scope_id().with(("nav", label));
         let resp = ui.interact(r, id, Sense::click());
         w::hover_cursor(ui, &resp);
@@ -274,7 +274,7 @@ impl App {
                 let rows = self.rows_for(&format!("songs:{sort:?}:{reversed}"), |a| a.song_order().into_iter().map(Row::Track).collect());
                 let total: f64 = self.lib.tracks.iter().map(|t| t.duration).sum();
                 let sub = format!("{} · {}", count(rows.len(), "song", "songs"), minutes(total));
-                let bottom = self.header(ui, inner, "Library", "Songs", &sub, true);
+                let bottom = self.header_with(ui, inner, "Library", "Songs", &sub, true, 230.0);
                 use crate::settings::SongSort;
                 let cur = SongSort::ALL.iter().position(|&s| s == sort).unwrap_or(0);
                 if let Some((i, rev)) = self.sort_chip(ui, "songs-sort", &SongSort::LABELS, &SongSort::WAYS, cur, reversed) {
@@ -311,7 +311,7 @@ impl App {
             View::Artists => {
                 let rows = self.rows_for("artists", |a| (0..a.lib.artists.len()).map(Row::Artist).collect());
                 let bottom = self.header(ui, inner, "Library", "Artists", &count(rows.len(), "artist", "artists"), false);
-                let panel = Rect::from_min_max(pos2(inner.left(), bottom + SPACE_5), inner.max);
+                let panel = Self::hug(Rect::from_min_max(pos2(inner.left(), bottom + SPACE_5), inner.max), rows.len(), 0.0);
                 w::glass(ui.painter(), src, panel, &t, t.c.corner, false);
                 self.rows(ui, panel.shrink(SPACE_3), "artists", rows, Source::Library, Columns::MODERN);
             }
@@ -343,6 +343,12 @@ impl App {
 
     /// Overline, display title, subline, and the visualizer at the right. Returns the bottom.
     pub(crate) fn header(&mut self, ui: &mut Ui, r: Rect, over: &str, title: &str, sub: &str, viz: bool) -> f32 {
+        self.header_with(ui, r, over, title, sub, viz, 0.0)
+    }
+
+    /// `header`, keeping `room` beside the subline for a button.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn header_with(&mut self, ui: &mut Ui, r: Rect, over: &str, title: &str, sub: &str, viz: bool, room: f32) -> f32 {
         let t = self.t;
         let p = ui.painter().clone();
         w::overline(&p, &t, over, r.left(), r.top() + 7.0);
@@ -350,7 +356,7 @@ impl App {
         self.header_sub = w::put(&p, w::line(&p, sub, w::font(12.0), t.p.ink_muted, r.width() * 0.55), r.left(), tr.bottom() + 12.0);
         let bottom = r.top() + 84.0;
         if viz {
-            let vr = Rect::from_min_max(pos2((r.right() - 360.0).max(tr.right() + 24.0), r.top() + 4.0), pos2(r.right(), bottom - 4.0));
+            let vr = Rect::from_min_max(pos2((r.right() - 360.0).max(tr.right() + 24.0).max(self.header_sub.right() + room + 24.0), r.top() + 4.0), pos2(r.right(), bottom - 4.0));
             if vr.width() > 120.0 {
                 self.spectrum.paint(&p, vr, &t);
             }
@@ -371,7 +377,7 @@ impl App {
         w::hover_cursor(ui, &resp);
         let hot = resp.hovered() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
         w::fill(&p, r, &t, t.c.corner_sm, if hot { t.p.surface_raised } else { t.p.surface_sunken });
-        p.rect_stroke(r, t.c.corner_sm, egui::Stroke::new(1.0, if hot { t.p.line_strong } else { t.p.line }), egui::StrokeKind::Inside);
+        w::edge(&p, r, &t, t.c.corner_sm, egui::Stroke::new(1.0, if hot { t.p.line_strong } else { t.p.line }));
         let color = if hot { t.p.ink } else { t.p.ink_muted };
         p.galley(pos2(r.left() + 10.0, r.center().y - g.size().y / 2.0), g, color);
         let mut pick = None;
@@ -563,7 +569,7 @@ impl App {
         let sub_y = actions_y - 8.0 - 10.0;
         let title_top = sub_y - 10.0 - 8.0 - 48.0;
         w::overline(&p, &t, "Album", x, title_top - 8.0 - 7.0);
-        let title_rect = w::display(&p, &t, &title, 44.0, x, title_top, text_w, t.p.ink);
+        let title_rect = w::display_fit(&p, &t, &title, 44.0, 28.0, x, title_top, text_w, t.p.ink);
         let sub_r = w::put(&p, w::line(&p, &sub, w::font(12.0), t.p.ink_muted, text_w), x, sub_y);
         // The artist's name opens their page.
         let who_w = w::line(&p, &who, w::font(12.0), t.p.ink_muted, text_w).size().x;
@@ -801,7 +807,7 @@ impl App {
         let sw = w::line(ui.painter(), "New smart playlist", w::font_sb(14.0), t.p.ink, 400.0).size().x + 32.0 + 26.0;
         let (smart, _) = w::button(ui, &mut self.icons, &t, "new-smart", pos2(nr.left() - 8.0 - sw, inner.top() + 24.0), "New smart playlist", Some("tune"), false);
         self.smart_menu(&smart);
-        let panel = Rect::from_min_max(pos2(inner.left(), bottom + SPACE_5), inner.max);
+        let panel = Self::hug(Rect::from_min_max(pos2(inner.left(), bottom + SPACE_5), inner.max), rows.len(), 0.0);
         w::glass(ui.painter(), src, panel, &t, t.c.corner, false);
         self.rows(ui, panel.shrink(SPACE_3), "playlists", rows, Source::Library, Columns::MODERN);
     }
@@ -809,10 +815,14 @@ impl App {
     /// A playlist's page, or Liked songs when `id` is None.
     fn playlist_page(&mut self, ui: &mut Ui, inner: Rect, src: GlassSource, id: Option<i64>) {
         let t = self.t;
-        let tracks = match id {
-            Some(i) => self.playlist_tracks(i),
-            None => self.liked_tracks(),
-        };
+        let rows = self.rows_for(&format!("list:{id:?}:{}", self.smart_gen), |s| {
+            let list = match id {
+                Some(i) => s.playlist_tracks(i),
+                None => s.liked_tracks(),
+            };
+            list.into_iter().map(Row::Track).collect()
+        });
+        let tracks: Vec<usize> = rows.iter().filter_map(|r| if let Row::Track(t) = r { Some(*t) } else { None }).collect();
         let name = match id {
             Some(i) => match self.playlists.iter().find(|p| p.id == i) {
                 Some(p) => p.name.clone(),
@@ -872,9 +882,9 @@ impl App {
             Some(i) => format!("playlist:{i}"),
             None => "liked".into(),
         };
-        let rows = Arc::new(tracks.iter().map(|&i| Row::Track(i)).collect::<Vec<_>>());
         let panel = Rect::from_min_max(pos2(inner.left(), bottom + SPACE_5), inner.max);
         if rows.is_empty() {
+            let panel = Self::hug(panel, 1, 12.0);
             w::glass(ui.painter(), src, panel, &t, t.c.corner, false);
             let p = ui.painter();
             let msg = if smart.is_some() {
@@ -902,11 +912,7 @@ impl App {
             self.hits = self.lib.index.search(&q);
             self.hits_for = Some(q);
             self.rev += 1;
-            if let Some((id, _, _)) = &self.lists.active
-                && id == "search"
-            {
-                self.lists.state("search").sel = None;
-            }
+            self.lists.state("search").sel = None;
         }
     }
 
@@ -942,7 +948,7 @@ impl App {
                 let resp = ui.interact(cr, ui.scope_id().with(("chip", a)), Sense::click());
                 w::hover_cursor(ui, &resp);
                 w::fill(&p, cr, &t, if t.c.corner > 0.0 { 16.0 } else { 0.0 }, if resp.hovered() { t.p.surface_raised } else { t.p.surface });
-                p.rect_stroke(cr.shrink(0.5), if t.c.corner > 0.0 { 16.0 } else { 0.0 }, egui::Stroke::new(1.0, t.p.line_strong), egui::StrokeKind::Middle);
+                w::edge(&p, cr, &t, if t.c.corner > 0.0 { 16.0 } else { 0.0 }, egui::Stroke::new(1.0, t.p.line_strong));
                 self.icons.paint(ui.ctx(), &p, "mic", Rect::from_center_size(pos2(cr.left() + 20.0, cr.center().y), vec2(14.0, 14.0)), 14.0, t.p.ink_muted);
                 w::put(&p, g, cr.left() + 32.0, cr.center().y);
                 if resp.clicked() {
@@ -995,46 +1001,59 @@ impl App {
             self.settings.deck = i == 1;
             self.save_settings();
         }
-        let top = title.bottom() + 24.0;
         let gap = SPACE_3;
-        let per_row = 4usize;
-        let cw = (inner.width() - gap * (per_row - 1) as f32) / per_row as f32;
-        let ch = 132.0;
+        let body = Rect::from_min_max(pos2(inner.left(), title.bottom() + 24.0), inner.max);
         let mut pick = None;
-        let all = self.themes.clone();
-        for (i, th) in all.into_iter().enumerate() {
-            let (row, col) = (i / per_row, i % per_row);
-            let r = Rect::from_min_size(pos2(inner.left() + col as f32 * (cw + gap), top + row as f32 * (ch + gap)), vec2(cw, ch));
-            let resp = ui.interact(r, ui.scope_id().with(("theme", i)), Sense::click());
-            w::hover_cursor(ui, &resp);
-            let p = ui.painter();
-            w::fill(p, r, &th, th.c.corner, th.p.bg);
-            let band = Rect::from_min_size(r.min, vec2(r.width(), 6.0));
-            let sw = r.width() / 4.0;
-            for (k, c) in [th.p.accent, th.p.viz_mid, th.p.book, th.p.viz_peak].into_iter().enumerate() {
-                p.rect_filled(Rect::from_min_size(band.min + vec2(k as f32 * sw, 0.0), vec2(sw, 6.0)), 0.0, c);
-            }
-            let card = Rect::from_min_max(pos2(r.left() + 12.0, r.top() + 18.0), r.max - vec2(12.0, 12.0));
-            w::fill(p, card, &th, th.c.corner_sm, th.p.surface);
-            w::display(p, &th, th.name, 17.0, card.left() + 12.0, card.top() + 10.0, card.width() - 24.0, th.p.ink);
-            let sub = w::line(p, THEME_NOTES.get(i).copied().unwrap_or("Your theme"), w::font(12.0), th.p.ink_muted, card.width() - 24.0);
-            w::put(p, sub, card.left() + 12.0, card.top() + 46.0);
-            let cy = card.bottom() - 22.0;
-            p.circle_filled(pos2(card.left() + 24.0, cy), 12.0, th.p.accent);
-            self.icons.paint(ui.ctx(), p, "play", Rect::from_center_size(pos2(card.left() + 25.0, cy), vec2(12.0, 12.0)), 12.0, th.p.on_accent);
-            let track = Rect::from_min_max(pos2(card.left() + 46.0, cy - 2.0), pos2(card.right() - 12.0, cy + 2.0));
-            p.rect_filled(track, 2.0, th.p.surface_sunken);
-            p.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * 0.42, 4.0)), 2.0, th.p.accent);
-            let edge = if th.index == self.base.index { egui::Stroke::new(2.0, t.p.focus) } else if resp.hovered() { egui::Stroke::new(1.0, t.p.line_strong) } else { egui::Stroke::new(1.0, t.p.line) };
-            let pts = w::outline(r, th.c.corner, th.c.chamfer);
-            let mut closed = pts.clone();
-            closed.push(pts[0]);
-            p.add(egui::Shape::line(closed, edge));
-            let resp = if i < theme::THEME_COUNT { resp.on_hover_text(format!("Ctrl {}", i + 1)) } else { resp };
-            if resp.clicked() {
-                pick = Some(i);
-            }
-        }
+        ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
+            egui::ScrollArea::vertical().id_salt("themes").auto_shrink(false).show(ui, |ui| {
+                let all = self.themes.clone();
+                let per_row = if inner.width() < 800.0 { 3 } else { 4usize };
+                let ch = 132.0;
+                let rows = all.len().div_ceil(per_row) as f32;
+                let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows * (ch + gap)), Sense::hover());
+                let inner = area.shrink2(vec2(1.0, 0.0));
+                let top = area.top() + 1.0;
+                let cw = (inner.width() - gap * (per_row - 1) as f32) / per_row as f32;
+                for (i, th) in all.into_iter().enumerate() {
+                    let (row, col) = (i / per_row, i % per_row);
+                    let r = Rect::from_min_size(pos2(inner.left() + col as f32 * (cw + gap), top + row as f32 * (ch + gap)), vec2(cw, ch));
+                    let resp = ui.interact(r, ui.scope_id().with(("theme", i)), Sense::click());
+                    w::hover_cursor(ui, &resp);
+                    let p = ui.painter();
+                    // The card in its own shape, with a band of its colours along the top.
+                    let part = |x0: f32, y0: f32, x1: f32, y1: f32, c| {
+                        let clip = Rect::from_min_max(pos2(x0, y0), pos2(x1, y1)).intersect(p.clip_rect());
+                        w::fill(&p.with_clip_rect(clip), r, &th, th.c.corner, c);
+                    };
+                    part(r.left(), r.top() + 6.0, r.right(), r.bottom(), th.p.bg);
+                    let sw = r.width() / 4.0;
+                    for (k, c) in [th.p.accent, th.p.viz_mid, th.p.book, th.p.viz_peak].into_iter().enumerate() {
+                        let x = r.left() + k as f32 * sw;
+                        part(x, r.top(), x + sw, r.top() + 6.0, c);
+                    }
+                    let card = Rect::from_min_max(pos2(r.left() + 12.0, r.top() + 18.0), r.max - vec2(12.0, 12.0));
+                    w::fill(p, card, &th, th.c.corner_sm, th.p.surface);
+                    w::display(p, &th, th.name, 17.0, card.left() + 12.0, card.top() + 10.0, card.width() - 24.0, th.p.ink);
+                    let sub = w::line(p, THEME_NOTES.get(i).copied().unwrap_or("Your theme"), w::font(12.0), th.p.ink_muted, card.width() - 24.0);
+                    w::put(p, sub, card.left() + 12.0, card.top() + 46.0);
+                    let cy = card.bottom() - 22.0;
+                    p.circle_filled(pos2(card.left() + 24.0, cy), 12.0, th.p.accent);
+                    self.icons.paint(ui.ctx(), p, "play", Rect::from_center_size(pos2(card.left() + 25.0, cy), vec2(12.0, 12.0)), 12.0, th.p.on_accent);
+                    let track = Rect::from_min_max(pos2(card.left() + 46.0, cy - 2.0), pos2(card.right() - 12.0, cy + 2.0));
+                    p.rect_filled(track, 2.0, th.p.surface_sunken);
+                    p.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * 0.42, 4.0)), 2.0, th.p.accent);
+                    let edge = if th.index == self.base.index { egui::Stroke::new(2.0, t.p.focus) } else if resp.hovered() { egui::Stroke::new(1.0, t.p.line_strong) } else { egui::Stroke::new(1.0, t.p.line) };
+                    let pts = w::outline(r, th.c.corner, th.c.chamfer);
+                    let mut closed = pts.clone();
+                    closed.push(pts[0]);
+                    p.add(egui::Shape::line(closed, edge));
+                    let resp = if i < 10 { resp.on_hover_text(format!("Ctrl {}", (i + 1) % 10)) } else { resp };
+                    if resp.clicked() {
+                        pick = Some(i);
+                    }
+                }
+            });
+        });
         if let Some(i) = pick {
             self.settings.match_windows = false;
             self.set_theme(ui.ctx(), i);
@@ -1182,10 +1201,10 @@ impl App {
             }
         }
         if w::icon_button(ui, &mut self.icons, &t, "bar-prev", prev, "prev", isz, false).clicked() {
-            self.player.prev();
+            self.previous_song();
         }
         if w::icon_button(ui, &mut self.icons, &t, "bar-next", next, "next", isz, false).clicked() {
-            self.player.next();
+            self.next_song();
         }
         let shuf = Rect::from_center_size(pos2(prev.left() - 8.0 - small / 2.0, c.y), vec2(small, small));
         let rep = Rect::from_center_size(pos2(next.right() + 8.0 + small / 2.0, c.y), vec2(small, small));
@@ -1195,7 +1214,7 @@ impl App {
             }
         }
         if w::icon_button(ui, &mut self.icons, &t, "bar-shuffle", shuf, "shuffle", 18.0, self.shuffle).on_hover_text("Shuffle").clicked() {
-            self.shuffle = !self.shuffle;
+            self.set_shuffle(!self.shuffle);
         }
         let rep_icon = if self.repeat == Repeat::One { "repeat-one" } else { "repeat" };
         if w::icon_button(ui, &mut self.icons, &t, "bar-repeat", rep, rep_icon, 18.0, self.repeat != Repeat::Off).on_hover_text("Repeat").clicked() {
@@ -1204,6 +1223,7 @@ impl App {
                 Repeat::All => Repeat::One,
                 Repeat::One => Repeat::Off,
             };
+            self.save_modes();
         }
         Rect::from_min_max(shuf.min, rep.max)
     }
@@ -1214,7 +1234,11 @@ impl App {
         let vicon = if v == 0.0 { "mute" } else if v < 0.5 { "volume-low" } else { "volume" };
         let vb = Rect::from_min_size(pos2(vol.left(), vol.center().y - 16.0), vec2(32.0, 32.0));
         if w::icon_button(ui, &mut self.icons, &t, "bar-mute", vb, vicon, 18.0, false).clicked() {
-            self.set_volume(if v > 0.0 { 0.0 } else { 0.8 });
+            if v > 0.0 {
+                self.unmute = v;
+            }
+            self.set_volume(if v > 0.0 { 0.0 } else { self.unmute });
+            self.save_settings();
         }
         let sr = Rect::from_min_max(pos2(vb.right() + 4.0, vol.top()), vol.max);
         let top = self.max_volume();
@@ -1271,7 +1295,7 @@ impl App {
             let bx = (x - size.x / 2.0).clamp(sr.left() - 8.0, ui.ctx().content_rect().right() - size.x - 4.0);
             let r = Rect::from_min_size(pos2(bx, track.top() - 14.0 - size.y), size);
             w::fill(&p, r, &t, t.c.corner_sm, t.p.surface_raised);
-            p.rect_stroke(r, t.c.corner_sm, egui::Stroke::new(1.0, t.p.line_strong), egui::StrokeKind::Inside);
+            w::edge(&p, r, &t, t.c.corner_sm, egui::Stroke::new(1.0, t.p.line_strong));
             p.galley(r.center() - galley.size() / 2.0, galley, t.p.ink);
         }
     }
@@ -1347,7 +1371,7 @@ impl App {
             if resp.drag_stopped() || resp.clicked() {
                 if let Some(f) = at.or(self.seek_drag) {
                     self.player.seek(f as f64 * dur);
-                    self.last_timeline = Instant::now() - Duration::from_secs(60);
+                    self.last_timeline = None;
                 }
                 self.seek_drag = None;
             }
@@ -1355,9 +1379,14 @@ impl App {
     }
 }
 
+/// From one sidebar item to the next: closer together when the window is low, so all 11 fit.
+fn nav_pitch(side: Rect) -> f32 {
+    ((side.height() - 200.0) / 11.0).clamp(28.0, 36.0)
+}
+
 /// `.og-deck-transport .og-iconbtn { border: 1px solid var(--line-strong) }`.
 fn outline_box(p: &egui::Painter, r: Rect, t: &Theme) {
-    p.rect_stroke(r.shrink(0.5), t.c.corner_sm, egui::Stroke::new(1.0, t.p.line_strong), egui::StrokeKind::Middle);
+    w::edge(p, r, t, t.c.corner_sm, egui::Stroke::new(1.0, t.p.line_strong));
 }
 
 pub(crate) const THEME_NOTES: [&str; theme::THEME_COUNT] = [
@@ -1377,16 +1406,30 @@ pub(crate) const THEME_NOTES: [&str; theme::THEME_COUNT] = [
 
 /// `.og-hero` glass: solid on the left, fading out over the right half.
 pub(crate) fn glass_fade(painter: &egui::Painter, src: GlassSource, r: Rect, t: &Theme) {
-    let stops = [(0.0, 1.0), (0.55, 1.0), (1.0, 0.0)];
+    // The left corners in the theme's shape: for each x, how far the top and bottom edges sit in.
+    let (rad, cut) = (t.c.corner, t.c.chamfer);
+    let mut stops: Vec<(f32, f32, f32, f32)> = Vec::new();
+    if cut > 0.0 {
+        stops.extend([(0.0, 1.0, cut, 0.0), (cut / r.width(), 1.0, 0.0, 0.0)]);
+    } else if rad >= 0.5 {
+        stops.extend((0..=8).map(|i| {
+            let a = (i as f32 / 8.0 * 90.0).to_radians();
+            let d = rad * (1.0 - a.sin());
+            (rad * (1.0 - a.cos()) / r.width(), 1.0, d, d)
+        }));
+    } else {
+        stops.push((0.0, 1.0, 0.0, 0.0));
+    }
+    stops.extend([(0.55, 1.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)]);
     let strip = |tex: Option<(egui::TextureId, egui::Vec2)>, color: egui::Color32| {
         let mut m = match tex {
             Some((id, _)) => egui::Mesh::with_texture(id),
             None => egui::Mesh::default(),
         };
-        for (i, (f, a)) in stops.iter().enumerate() {
+        for (i, (f, a, top, bottom)) in stops.iter().enumerate() {
             let x = r.left() + r.width() * f;
             let c = color.gamma_multiply(*a);
-            for y in [r.top(), r.bottom()] {
+            for y in [r.top() + top, r.bottom() - bottom] {
                 let uv = match tex {
                     Some((_, size)) => pos2((x - src.window.left()) / size.x, (y - src.window.top()) / size.y),
                     None => egui::epaint::WHITE_UV,

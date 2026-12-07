@@ -76,10 +76,11 @@ impl Setup {
             let _ = std::fs::create_dir_all(&dir);
             SelfTest { dir, step: 0, at: 0.0, asked: 0, shots: Default::default(), log: String::new(), failed: false, payload_len: 0 }
         });
+        let opts = Options::usual(&places);
         Setup {
             mode,
             places,
-            opts: Options { start_menu: true, desktop: true },
+            opts,
             remove_data: false,
             existing,
             screen: Screen::Welcome,
@@ -718,7 +719,7 @@ impl Setup {
         self.check(exe.metadata().map(|m| m.len()).ok() == Some(len), &format!("Ongaku.exe installed ({len} bytes)"));
         self.check(pl.dir.join(install::UNINSTALLER).is_file(), "uninstaller beside it");
         let lic = std::fs::read_dir(pl.dir.join("licenses")).map(|d| d.count()).unwrap_or(0);
-        self.check(lic == 8, &format!("{lic} licences"));
+        self.check(lic == crate::licences::LICENCES.len(), &format!("{lic} licences"));
         for (name, folder) in [("Start menu", &pl.start_menu), ("desktop", &pl.desktop)] {
             let target = install::shortcut_target(&folder.join("Ongaku.lnk"));
             let same = target.as_ref().is_some_and(|t| t.eq_ignore_ascii_case_path(&exe));

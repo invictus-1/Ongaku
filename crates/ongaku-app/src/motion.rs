@@ -300,6 +300,7 @@ pub fn entrance(ctx: &Context, key: &str) -> Entrance {
     let id = Id::unique("og-entrance");
     if changed(ctx, id.with("key"), &key.to_string()) {
         fire(ctx, id);
+        fire(ctx, id.with("rows"));
     }
     if !full() {
         return Entrance::STILL;
@@ -334,7 +335,7 @@ pub fn stagger(ctx: &Context, i: usize) -> f32 {
     if !full() {
         return 1.0;
     }
-    let Some(k) = moment_peek(ctx, Id::unique("og-entrance")) else { return 1.0 };
+    let Some(k) = moment_peek(ctx, Id::unique("og-entrance").with("rows")) else { return 1.0 };
     let delay = 0.03 * i.min(14) as f32;
     ease_out(((k - delay) / 0.25).clamp(0.0, 1.0))
 }
@@ -385,10 +386,9 @@ pub fn paint_switch(ctx: &Context, s: &Switch, screen: Rect) -> bool {
             p.rect_filled(Rect::from_min_max(pos2(screen.left(), y - 2.0), pos2(screen.right(), y + 1.0)), 0.0, s.glow);
             p.rect_filled(Rect::from_min_max(pos2(screen.left(), y - 14.0), pos2(screen.right(), y - 2.0)), 0.0, alpha(s.glow, 0.18));
         }
-        // The display flickers on.
+        // The display warms up, in steps. Once: a flickering window is hard on the eyes.
         Feel::Phosphor => {
-            let a = if ((k * 14.0) as u32).is_multiple_of(2) { 1.0 - k } else { (1.0 - k) * 0.4 };
-            p.rect_filled(screen, 0.0, alpha(s.old, a));
+            p.rect_filled(screen, 0.0, alpha(s.old, 1.0 - steps(k, 8.0)));
         }
         // Sliced: bands drop out at their own times, shifted sideways first.
         Feel::Glitch => {

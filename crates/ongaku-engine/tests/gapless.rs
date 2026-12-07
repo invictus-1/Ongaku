@@ -70,7 +70,7 @@ fn play_all(paths: Vec<PathBuf>) -> (Vec<f32>, Vec<Event>) {
     let mut events = Vec::new();
     loop {
         let e = player.events().recv_timeout(Duration::from_secs(10)).expect("playback stalled");
-        let end = e == Event::QueueEnded;
+        let end = matches!(e, Event::QueueEnded { .. });
         events.push(e);
         if end {
             break;
@@ -142,7 +142,7 @@ fn a_restored_queue_waits_then_plays_what_was_added() {
     player.edit_queue(paths.clone());
     player.play();
     loop {
-        if player.events().recv_timeout(Duration::from_secs(10)).expect("playback stalled") == Event::QueueEnded {
+        if matches!(player.events().recv_timeout(Duration::from_secs(10)).expect("playback stalled"), Event::QueueEnded { .. }) {
             break;
         }
     }
@@ -164,7 +164,7 @@ fn speed_shortens_playback_and_keeps_book_time() {
     let mut changes = Vec::new();
     loop {
         match player.events().recv_timeout(Duration::from_secs(10)).expect("playback stalled") {
-            Event::QueueEnded => break,
+            Event::QueueEnded { .. } => break,
             Event::TrackChanged(i) => changes.push(i),
             _ => {}
         }
@@ -208,7 +208,7 @@ fn play_faded(paths: Vec<PathBuf>, secs: f32, keep_albums: bool) -> (Vec<f32>, V
     let mut changes = Vec::new();
     loop {
         match player.events().recv_timeout(Duration::from_secs(10)).expect("playback stalled") {
-            Event::QueueEnded => break,
+            Event::QueueEnded { .. } => break,
             Event::TrackChanged(i) => changes.push(i),
             _ => {}
         }
@@ -264,4 +264,105 @@ fn crossfade_leaves_an_album_gapless() {
     let (out, _) = play_faded(paths, 1.0, false);
     assert!(out.len() < want.len());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Plays `paths` from `start` in strict mode and returns the events.
+fn strict(paths: Vec<PathBuf>, start: usize) -> Vec<Event> {
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let player = Player::with_backend(Backend::Capture(tx)).unwrap();
+    player.set_strict(true);
+    player.set_queue(paths, start);
+    let mut events = Vec::new();
+    while !matches!(events.last(), Some(Event::QueueEnded { .. })) {
+        events.push(player.events().recv_timeout(Duration::from_secs(10)).expect("playback stalled"));
+    }
+    events
+}
+
+#[test]
+fn a_book_never_moves_past_a_file_it_cannot_read() {
+    let dir = temp_dir("strict");
+    let mut paths = split(&dir, &signal(RATE as usize), &[30_000]);
+    paths.insert(1, dir.join("gone.wav"));
+    let events = strict(paths.clone(), 0);
+    assert!(events.contains(&Event::TrackChanged(0)) && !events.contains(&Event::TrackChanged(2)), "{events:?}");
+    assert_eq!(events.last(), Some(&Event::QueueEnded { failed: true }));
+    // Starting on the missing file says so too, instead of waiting forever.
+    assert_eq!(strict(paths, 1).last(), Some(&Event::QueueEnded { failed: true }));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_queue_where_nothing_opens_ends() {
+    let (_, events) = play_all(vec!["C:/nowhere/a.mp3".into(), "C:/nowhere/b.mp3".into()]);
+    assert_eq!(events.last(), Some(&Event::QueueEnded { failed: true }));
+}
+
+/// Holds the capture paused, edits the queue once everything is read ahead, and plays on.
+fn edited(name: &str, first: &[usize], then: &[usize]) -> (Vec<f32>, Vec<f32>) {
+    // Songs of half a second: the read-ahead holds several.
+    let n = RATE as usize / 2;
+    let dir = temp_dir(name);
+    let songs: Vec<(PathBuf, Vec<f32>)> = (0..4)
+        .map(|i| {
+            let (p, data) = (dir.join(format!("{i}.wav")), vec![(i + 1) as f32 / 8.0; n * 2]);
+            write_wav(&p, &data);
+            (p, data)
+        })
+        .collect();
+    let pick = |ix: &[usize]| -> Vec<PathBuf> { ix.iter().map(|&i| songs[i].0.clone()).collect() };
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let player = Player::with_backend(Backend::Capture(tx)).unwrap();
+    player.set_queue_paused(pick(first), 0, 0.0);
+    std::thread::sleep(Duration::from_millis(300));
+    player.edit_queue(pick(then));
+    std::thread::sleep(Duration::from_millis(100));
+    player.play();
+    while !matches!(player.events().recv_timeout(Duration::from_secs(10)).expect("playback stalled"), Event::QueueEnded { .. }) {}
+    drop(player);
+    let want = then.iter().flat_map(|&i| songs[i].1.clone()).collect();
+    let _ = std::fs::remove_dir_all(dir);
+    (rx.try_iter().flatten().collect(), want)
+}
+
+#[test]
+fn queue_edits_reach_songs_already_read_ahead() {
+    for (name, first, then) in [
+        ("next", &[0, 1, 2][..], &[0, 3, 1, 2][..]),
+        ("remove", &[0, 1, 2], &[0, 2]),
+        ("remove-all", &[0, 1, 2], &[0]),
+        ("add-at-end", &[0, 1], &[0, 1, 2]),
+        ("same", &[0, 1, 2], &[0, 1, 2]),
+    ] {
+        let (out, want) = edited(name, first, then);
+        assert_eq!(out.len(), want.len(), "{name}");
+        assert!(out == want, "{name}: not the songs asked for");
+    }
+}
+
+#[test]
+fn repeat_one_starts_the_song_again() {
+    let dir = temp_dir("repeat");
+    let paths = split(&dir, &signal(RATE as usize), &[30_000]);
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let player = Player::with_backend(Backend::Capture(tx)).unwrap();
+    player.set_repeat_one(true);
+    player.set_queue(paths, 0);
+    for _ in 0..3 {
+        assert_eq!(player.events().recv_timeout(Duration::from_secs(10)), Ok(Event::TrackChanged(0)));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Opus files made with ffmpeg, if `ONGAKU_TEST_OPUS` names one of 24 s.
+#[test]
+fn opus_plays_if_present() {
+    let Some(f) = std::env::var_os("ONGAKU_TEST_OPUS") else { return };
+    let mut src = Source::open(std::path::Path::new(&f)).unwrap();
+    let mut out = Vec::new();
+    while src.read(&mut out, 4096).unwrap() {}
+    let secs = out.len() as f64 / src.format.channels as f64 / src.format.rate as f64;
+    assert!((secs - 24.0).abs() < 0.05, "{secs} s");
+    assert!(out.iter().any(|s| s.abs() > 0.05), "silent");
+    src.seek(12.0).unwrap();
 }

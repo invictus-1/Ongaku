@@ -280,15 +280,20 @@ impl App {
             Some(d) => format!("Listening since {} · {}", nice_date(d), count(s.plays[4] as usize, "play", "plays")),
             None => "Ongaku starts counting with the next song you play.".to_string(),
         };
-        let bottom = self.header(ui, inner, "Library", "Stats", &sub, true);
+        let bottom = self.header_with(ui, inner, "Library", "Stats", &sub, true, 220.0);
         // Wrapped, for the year so far, once there is something to look back on.
-        if s.music[3] >= 60.0 {
-            let year = s.today.get(..4).unwrap_or("");
+        // In January, and until this year has some music in it, that is last year's.
+        let before = s.music[4] - s.music[3] >= 60.0;
+        let last = before && (s.music[3] < 60.0 || s.today.get(5..7) == Some("01"));
+        if s.music[3] >= 60.0 || last {
+            let year = s.today.get(..4).and_then(|y| y.parse::<i32>().ok()).unwrap_or_else(|| self.this_year()) - i32::from(last);
             let sub = self.header_sub;
             let (b, _) = w::button(ui, &mut self.icons, &t, "open-wrapped", pos2(sub.right() + 16.0, sub.center().y - 18.0), &format!("Your {year} Wrapped"), Some("chart"), true);
             if b.clicked() {
                 self.wrapped_slide = 0;
-                self.go(super::View::Wrapped(0));
+                self.wrapped = None;
+                self.wrapped_failed = false;
+                self.go(super::View::Wrapped(if last { year } else { 0 }));
             }
         }
         let body = Rect::from_min_max(pos2(inner.left(), bottom + SPACE_4), inner.max);
@@ -296,7 +301,10 @@ impl App {
         let list_rows = v.top_songs.len().max(5) as f32;
         let lists_h = 56.0 + list_rows * 40.0 + 12.0;
         let forgotten_h = if v.forgotten.is_empty() { 0.0 } else { 24.0 + 56.0 + v.forgotten.len().div_ceil(2) as f32 * 44.0 + 12.0 };
-        let height = 112.0 + 24.0 + lists_h + 24.0 + 220.0 + 24.0 + 200.0 + 24.0 + 104.0 + forgotten_h + 16.0;
+        // Six facts in a row, or two rows of three.
+        let facts_in = if inner.width() < 900.0 { 3 } else { 6usize };
+        let facts_h = if facts_in == 3 { 104.0 * 2.0 + gap } else { 104.0 };
+        let height = 112.0 + 24.0 + lists_h + 24.0 + 220.0 + 24.0 + 200.0 + 24.0 + facts_h + forgotten_h + 16.0;
         let mut play: Option<(Vec<usize>, usize)> = None;
         let ctx = ui.ctx().clone();
         ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
@@ -317,7 +325,7 @@ impl App {
                     let r = Rect::from_min_size(pos2(x0 + i as f32 * (tw + gap), y), vec2(tw, 112.0));
                     w::glass(&p, src, r, &t, t.c.corner, true);
                     w::overline(&p, &t, label, r.left() + 16.0, r.top() + 22.0);
-                    w::display(&p, &t, &span(s.music[i]), 28.0, r.left() + 16.0, r.top() + 38.0, tw - 32.0, if i == 4 { t.p.accent_ink } else { t.p.ink });
+                    w::display_fit(&p, &t, &span(s.music[i]), 28.0, 16.0, r.left() + 16.0, r.top() + 38.0, tw - 32.0, if i == 4 { t.p.accent_ink } else { t.p.ink });
                     w::put(&p, w::line(&p, &count(s.plays[i] as usize, "play", "plays"), w::font(12.0), t.p.ink_muted, tw - 32.0), r.left() + 16.0, r.bottom() - 18.0);
                 }
                 y += 112.0 + 24.0;
@@ -423,16 +431,16 @@ impl App {
                     ("After dark", if has { format!("{:.0}%", 100.0 * late / total) } else { "–".into() }, "from 10 pm to 4 am".into()),
                     ("Audiobooks", span(s.book_secs), format!("{} finished", count(s.books_finished as usize, "book", "books"))),
                 ];
-                let fw = (wd - 5.0 * gap) / 6.0;
+                let fw = (wd - (facts_in - 1) as f32 * gap) / facts_in as f32;
                 for (i, (label, value, note)) in facts.iter().enumerate() {
-                    let r = Rect::from_min_size(pos2(x0 + i as f32 * (fw + gap), y), vec2(fw, 104.0));
+                    let r = Rect::from_min_size(pos2(x0 + (i % facts_in) as f32 * (fw + gap), y + (i / facts_in) as f32 * (104.0 + gap)), vec2(fw, 104.0));
                     w::glass(&p, src, r, &t, t.c.corner, true);
                     w::overline(&p, &t, label, r.left() + 16.0, r.top() + 22.0);
                     let color = if i == 5 { t.p.book_ink } else { t.p.ink };
-                    w::display(&p, &t, value, 22.0, r.left() + 16.0, r.top() + 36.0, fw - 32.0, color);
+                    w::display_fit(&p, &t, value, 22.0, 14.0, r.left() + 16.0, r.top() + 36.0, fw - 32.0, color);
                     w::put(&p, w::line(&p, note, w::font(12.0), t.p.ink_muted, fw - 32.0), r.left() + 16.0, r.bottom() - 18.0);
                 }
-                y += 104.0;
+                y += facts_h;
 
                 // Loved, not lately: liked songs that haven't played for two months.
                 if !v.forgotten.is_empty() {

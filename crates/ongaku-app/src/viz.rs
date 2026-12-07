@@ -287,7 +287,7 @@ impl Waveform {
                     let p = match stored {
                         Some(q) => Some(dequantize(&q)),
                         None => {
-                            let p = peaks(&job.1);
+                            let p = peaks(&job.1); // a decoder that panics is caught in the engine
                             if let (Some(p), Some(s)) = (&p, &store) {
                                 let _ = s.set_peaks(&job.1, &quantize(p));
                             }

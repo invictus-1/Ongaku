@@ -10,6 +10,8 @@ use crate::settings::{Glass, Glow, Rg, SceneMode, Settings, VizPick};
 use crate::theme::{self, SPACE_2, SPACE_3, SPACE_4, SPACE_5, Theme, alpha};
 use crate::ui::{self as w, GlassSource};
 
+/// The Library section's place in the list below.
+pub(crate) const LIBRARY: usize = 5;
 pub(crate) const SECTIONS: [&str; 7] = ["Appearance", "Playback", "Equalizer", "Audiobooks", "Keys", "Library", "Updates"];
 
 const EQ_PRESETS: [(&str, [f32; 10]); 4] = [
@@ -32,7 +34,7 @@ pub(crate) struct Prefs {
     pub accent_error: Option<String>,
     /// Recording keys for an action: its id, and whether it is the everywhere binding.
     pub capture: Option<(&'static str, bool)>,
-    pub devices: Option<Vec<ongaku_engine::OutputDevice>>,
+    pub devices: Option<(std::time::Instant, Vec<ongaku_engine::OutputDevice>)>,
     /// What the last playlist import did.
     pub import: Option<super::importer::Report>,
     /// AIMP's playlists as last read, and when (read again every few seconds, not every frame).
@@ -113,9 +115,11 @@ impl App {
 
     fn pref_row_h(&mut self, ui: &mut Ui, label: &str, desc: &str, control_w: f32, h: f32) -> Rect {
         let t = self.t;
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+        // A control too wide to sit beside its label goes under it.
+        let under = control_w + SPACE_5 + 160.0 > ui.available_width();
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h + if under { 44.0 } else { 0.0 }), Sense::hover());
         let p = ui.painter();
-        let text_w = (r.width() - control_w - SPACE_5).clamp(160.0, 440.0);
+        let text_w = if under { r.width() } else { r.width() - control_w - SPACE_5 }.clamp(160.0, 440.0);
         let lg = w::line(p, label, w::font_sb(14.0), t.p.ink, text_w);
         let dg = p.layout(desc.to_string(), w::font(12.0), t.p.ink_muted, text_w);
         let total = lg.size().y + if desc.is_empty() { 0.0 } else { 4.0 + dg.size().y };
@@ -125,6 +129,9 @@ impl App {
             p.galley(pos2(r.left(), top + lg.size().y + 4.0), dg, t.p.ink_muted);
         }
         p.line_segment([pos2(r.left(), r.bottom() - 0.5), pos2(r.right(), r.bottom() - 0.5)], Stroke::new(1.0, alpha(t.p.line, 0.7)));
+        if under {
+            return Rect::from_min_size(pos2(r.left(), r.top() + h.min(ROW) - 2.0), vec2(control_w.min(r.width()), 34.0));
+        }
         Rect::from_min_size(pos2(r.right() - control_w, r.top() + h.min(ROW) / 2.0 - 17.0), vec2(control_w, 34.0))
     }
 
@@ -291,7 +298,11 @@ impl App {
         }
         let edit = egui::TextEdit::singleline(&mut self.prefs.accent_text).id(aid).frame(egui::Frame::NONE).font(w::mono(13.0)).text_color(t.p.ink).char_limit(9);
         let resp = ui.put(er.shrink2(vec2(8.0, 6.0)), edit);
-        if resp.lost_focus() {
+        // Only a colour that was typed: clicking in and out again picks nothing.
+        let was = self.settings.look.accent.clone().unwrap_or_else(|| theme::hex(self.base.p.accent));
+        if resp.lost_focus() && self.prefs.accent_text.trim().eq_ignore_ascii_case(&was) {
+            self.prefs.accent_error = None;
+        } else if resp.lost_focus() {
             match theme::parse_hex(&self.prefs.accent_text) {
                 Some(c) => self.try_accent(c),
                 None => self.prefs.accent_error = Some(format!("\"{}\" isn't a colour: use #rrggbb.", self.prefs.accent_text.trim())),
@@ -347,7 +358,7 @@ impl App {
             && let Some(d) = &dir
         {
             let _ = std::fs::create_dir_all(d);
-            let _ = std::process::Command::new("explorer").arg(d).spawn();
+            let _ = std::process::Command::new(crate::dlls::windows_exe("explorer.exe")).arg(d).spawn();
         }
         let customs = self.customs.clone();
         if customs.is_empty() && self.theme_errors.is_empty() {
@@ -405,10 +416,11 @@ impl App {
     fn prefs_playback(&mut self, ui: &mut Ui) {
         let t = self.t;
         self.section_title(ui, "Output");
-        if self.prefs.devices.is_none() {
-            self.prefs.devices = Some(ongaku_engine::output_devices().unwrap_or_default());
+        // Read again now and then: headphones come and go.
+        if self.prefs.devices.as_ref().is_none_or(|d| d.0.elapsed().as_secs() >= 5) {
+            self.prefs.devices = Some((std::time::Instant::now(), ongaku_engine::output_devices().unwrap_or_default()));
         }
-        let devices = self.prefs.devices.clone().unwrap_or_default();
+        let devices = self.prefs.devices.as_ref().map(|d| d.1.clone()).unwrap_or_default();
         let mut names = vec!["Windows default".to_string()];
         names.extend(devices.iter().map(|d| d.name.clone()));
         let at = self.settings.playback.device.as_ref().and_then(|id| devices.iter().position(|d| &d.id == id)).map_or(0, |i| i + 1);
@@ -523,7 +535,7 @@ impl App {
         let (card, _) = ui.allocate_exact_size(vec2(wdt, 16.0 + 36.0 + 16.0 + 180.0 + 16.0), Sense::hover());
         let p = ui.painter().clone();
         w::fill(&p, card, &t, t.c.corner, t.p.surface);
-        p.rect_stroke(card, t.c.corner, Stroke::new(1.0, t.p.line), egui::StrokeKind::Inside);
+        w::edge(&p, card, &t, t.c.corner, Stroke::new(1.0, t.p.line));
         let head = Rect::from_min_size(card.min + vec2(16.0, 16.0), vec2(card.width() - 32.0, 36.0));
         self.icons.paint(ui.ctx(), &p, "eq", Rect::from_center_size(pos2(head.left() + 9.0, head.center().y), vec2(18.0, 18.0)), 18.0, t.p.ink);
         w::put(&p, w::line(&p, "Equalizer", w::font_sb(14.0), t.p.ink, 120.0), head.left() + 26.0, head.center().y);
@@ -784,7 +796,7 @@ impl App {
             && let Some(d) = crate::settings::dir()
         {
             let _ = std::fs::create_dir_all(&d);
-            let _ = std::process::Command::new("explorer").arg(d).spawn();
+            let _ = std::process::Command::new(crate::dlls::windows_exe("explorer.exe")).arg(d).spawn();
         }
     }
 

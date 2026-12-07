@@ -26,8 +26,10 @@ impl App {
         let strip_h = if self.settings.look.strip { STRIP_H + SPACE_4 } else { 0.0 };
         let strip = Rect::from_min_max(pos2(inner.left(), transport.top() - strip_h), pos2(inner.right(), transport.top() - SPACE_4));
         let top = Rect::from_min_max(inner.min, pos2(inner.right(), transport.top() - strip_h - SPACE_4));
-        let now = Rect::from_min_size(top.min, vec2(NOW_W, top.height()));
-        let tabs = Rect::from_min_max(pos2(top.right() - TABS_W, top.top()), top.max);
+        // A narrow window takes from the sides before the list.
+        let k = ((inner.width() - 928.0) / 252.0).clamp(0.0, 1.0);
+        let now = Rect::from_min_size(top.min, vec2(NOW_W - 70.0 * (1.0 - k), top.height()));
+        let tabs = Rect::from_min_max(pos2(top.right() - TABS_W + 50.0 * (1.0 - k), top.top()), top.max);
         let list = Rect::from_min_max(pos2(now.right() + SPACE_4, top.top()), pos2(tabs.left() - SPACE_4, top.bottom()));
 
         self.deck_now(ui, now, src);
@@ -45,7 +47,10 @@ impl App {
     fn deck_now(&mut self, ui: &mut Ui, r: Rect, src: GlassSource) {
         let t = self.t;
         let pad = SPACE_3;
-        let height = pad + 28.0 + SPACE_3 + ART + SPACE_3 + 28.0 + SPACE_3 + 3.0 * 24.0 + SPACE_3 + 32.0 + pad;
+        let side = ART.min(r.width() - 2.0 * pad);
+        let height = pad + 28.0 + SPACE_3 + side + SPACE_3 + 28.0 + SPACE_3 + 3.0 * 24.0 + SPACE_3 + 32.0 + pad;
+        // The art gives way in a low window; the volume stays inside the panel.
+        let side = (side - (height - r.height()).max(0.0)).max(64.0);
         let panel = Rect::from_min_size(r.min, vec2(r.width(), height.min(r.height())));
         w::glass(ui.painter(), src, panel, &t, t.c.corner, false);
         let p = ui.painter().clone();
@@ -56,7 +61,7 @@ impl App {
         let word = w::display(&p, &t, "Ongaku", 20.0, x + 32.0, y, 140.0, t.p.ink);
         w::put(&p, w::line(&p, "音楽", w::font(12.0), t.p.ink_muted, 60.0), word.right() + 8.0, word.center().y + 2.0);
         y += 28.0 + SPACE_3;
-        let art = Rect::from_min_size(pos2(x, y), vec2(ART.min(panel.width() - 2.0 * pad), ART.min(panel.width() - 2.0 * pad)));
+        let art = Rect::from_min_size(pos2(x, y), vec2(side, side));
         let cur = self.current();
         let book = self.book_index();
         match cur {
@@ -141,12 +146,12 @@ impl App {
         let filter = self.deck_filter.trim().to_string();
         // Smart playlists pick again when plays or rules change, which `rev` doesn't follow.
         let key = format!("deck:{:?}:{filter}:{}", self.tab, self.smart_gen);
-        let (base, source): (Vec<usize>, Source) = match self.tab {
-            Tab::Queue => (self.queue.clone(), Source::Queue),
-            Tab::Songs | Tab::Lyrics => (Vec::new(), Source::Library),
-            Tab::Liked => (self.liked_tracks(), Source::Liked),
-            Tab::Playlist(id) if self.is_smart(id) => (self.playlist_tracks(id), Source::Library),
-            Tab::Playlist(id) => (self.playlist_tracks(id), Source::Playlist(id)),
+        let source = match self.tab {
+            Tab::Queue => Source::Queue,
+            Tab::Songs | Tab::Lyrics => Source::Library,
+            Tab::Liked => Source::Liked,
+            Tab::Playlist(id) if self.is_smart(id) => Source::Library,
+            Tab::Playlist(id) => Source::Playlist(id),
         };
         let tab = self.tab;
         let rows = self.rows_for(&key, move |s| {
@@ -167,11 +172,21 @@ impl App {
                 }
                 out
             } else {
+                let base = match tab {
+                    Tab::Queue => s.queue.clone(),
+                    Tab::Liked => s.liked_tracks(),
+                    Tab::Playlist(id) => s.playlist_tracks(id),
+                    Tab::Songs | Tab::Lyrics => Vec::new(),
+                };
                 base.iter().filter(|i| pass(i)).map(|&i| Row::Track(i)).collect()
             }
         });
         // A narrowed list no longer lines up with the queue or the playlist's order.
-        let source = if self.deck_filter.trim().is_empty() { source } else { Source::Library };
+        let source = match source {
+            s if self.deck_filter.trim().is_empty() => s,
+            Source::Queue => Source::QueuePart,
+            _ => Source::Library,
+        };
         (rows, source, key)
     }
 
@@ -283,23 +298,27 @@ impl App {
         let first = if self.book.is_some() { "Now reading" } else { "Now playing" };
         let mut tabs: Vec<(Tab, String)> = vec![(Tab::Queue, first.into()), (Tab::Lyrics, "Lyrics".into()), (Tab::Songs, "All songs".into()), (Tab::Liked, "Liked songs".into())];
         tabs.extend(self.playlists.iter().map(|p| (Tab::Playlist(p.id), p.name.clone())));
-        let mut y = r.top();
+        let step = 36.0 + SPACE_2;
+        let list = Rect::from_min_size(r.min, vec2(r.width(), (tabs.len() as f32 * step).min(r.height() - 44.0)));
         let mut pick = None;
-        for (tab, name) in &tabs {
-            let br = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 36.0));
-            if br.bottom() > r.bottom() - 44.0 {
-                break;
-            }
-            let resp = ui.interact(br, ui.scope_id().with(("deck-tab", format!("{tab:?}"))), Sense::click());
-            w::hover_cursor(ui, &resp);
-            tab_button(ui.painter(), src, br, &t, name, self.tab == *tab, resp.hovered());
-            if resp.clicked() {
-                pick = Some(*tab);
-            }
-            y += 36.0 + SPACE_2;
-        }
+        ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
+            egui::ScrollArea::vertical().id_salt("deck-tabs").auto_shrink(false).show(ui, |ui| {
+                let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), tabs.len() as f32 * step), Sense::hover());
+                let mut y = area.top();
+                for (tab, name) in &tabs {
+                    let br = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), 36.0));
+                    let resp = ui.interact(br, ui.scope_id().with(("deck-tab", format!("{tab:?}"))), Sense::click());
+                    w::hover_cursor(ui, &resp);
+                    tab_button(ui.painter(), src, br, &t, name, self.tab == *tab, resp.hovered());
+                    if resp.clicked() {
+                        pick = Some(*tab);
+                    }
+                    y += step;
+                }
+            });
+        });
         // New playlist, under the tabs.
-        let nr = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 36.0));
+        let nr = Rect::from_min_size(pos2(r.left(), list.bottom()), vec2(r.width(), 36.0));
         let resp = ui.interact(nr, ui.scope_id().with("deck-new"), Sense::click());
         w::hover_cursor(ui, &resp);
         let p = ui.painter();
@@ -369,6 +388,7 @@ impl App {
             }
         });
         if let Some(i) = pick {
+            self.settings.match_windows = false;
             self.set_theme(ui.ctx(), i);
         }
         if modern {
@@ -395,11 +415,15 @@ fn tab_button(p: &egui::Painter, src: GlassSource, r: Rect, t: &Theme, label: &s
         if hovered {
             w::fill(p, r, t, t.c.corner_sm, t.p.surface_raised);
         }
-        let pts = w::outline(r.shrink(0.5), t.c.corner_sm, if t.c.chamfer > 0.0 { 6.0 } else { 0.0 });
-        let mut closed = pts.clone();
-        closed.push(pts[0]);
-        p.add(egui::Shape::line(closed, egui::Stroke::new(1.0, t.p.line_strong)));
+        w::edge(p, r, t, t.c.corner_sm, egui::Stroke::new(1.0, t.p.line_strong));
     }
-    let c = if current { t.p.bg } else { t.p.ink };
+    let on = |c: &egui::Color32| crate::theme::contrast(*c, t.p.viz_mid);
+    let c = if !current {
+        t.p.ink
+    } else if on(&t.p.bg) >= 4.5 {
+        t.p.bg
+    } else {
+        [t.p.bg, t.p.ink, egui::Color32::WHITE, egui::Color32::BLACK].into_iter().max_by(|a, b| on(a).total_cmp(&on(b))).unwrap_or(t.p.bg)
+    };
     w::put(p, w::line(p, label, w::font_sb(14.0), c, r.width() - 24.0), r.left() + SPACE_3, r.center().y);
 }

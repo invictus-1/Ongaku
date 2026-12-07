@@ -6,7 +6,7 @@
 
 **A fast, good-looking music and audiobook player for Windows 11.**
 
-Gapless · Bit-perfect · Synced lyrics · Audiobooks · 12 themes · Free and open (MIT)
+Gapless · Bit-perfect · Synced lyrics · Audiobooks · 12 themes · Free and open source (GPLv3)
 
 [**⬇ Download Ongaku**](../../releases/latest)
 
@@ -136,7 +136,7 @@ controls:
 - Full screen with **F11**
 - It reopens at the size and place you left it, and can resume your queue paused at the
   same second
-- Built-in updates: when a new version is out, a card offers it (Update now, Later, or Skip this version) and installs it for you
+- Built-in updates: when a new version is out, a card offers it (Update now, Later, or Skip this version) and installs it for you, after checking that it's signed by Ongaku's maker
 
 ## Keyboard shortcuts
 
@@ -160,9 +160,9 @@ while another app has focus.
 
 ![Ongaku Setup: the welcome screen and the finish](docs/images/setup.png)
 
-1. Download **`Ongaku-Setup.exe`** from [Releases](../../releases/latest) and run it.
+1. Download **`Ongaku-Setup-….exe`** from [Releases](../../releases/latest) and run it.
    It installs just for you, so it never asks for admin, and adds Ongaku to the Start menu.
-   - Rather not install? Download **`Ongaku.exe`** instead and run it from anywhere.
+   - Rather not install? Download **`Ongaku-….exe`** instead and run it from anywhere.
 2. Choose **Add folder**, or drop your music folder on the window.
 
 The exes aren't code-signed, so Windows SmartScreen may warn you the first time. Choose
@@ -187,7 +187,7 @@ Settings live in `%APPDATA%\Ongaku`, and the library and listening history in
 
 ## Building from source
 
-You need Rust 1.88 or newer and Windows (MSVC toolchain).
+You need Rust 1.88 or newer, CMake and Windows (MSVC toolchain).
 
 ```powershell
 cargo run --release -p ongaku-app -- <music folder>
@@ -196,8 +196,7 @@ cargo run --release -p ongaku-app -- <music folder>
 To build the installer with Ongaku packed inside it:
 
 ```powershell
-cargo build --release -p ongaku-app
-$env:ONGAKU_PAYLOAD = "$PWD\target\release\ongaku.exe"; cargo build --release -p ongaku-setup
+tools\build-installer.ps1
 ```
 
 | Path | What |
@@ -215,8 +214,14 @@ Both exes have a self-test that drives every screen and saves screenshots:
 
 ## Licences
 
-Ongaku is released under the MIT licence (see [`LICENSE`](LICENSE)). The fonts built into it
-are under the SIL Open Font License 1.1, and their licences are beside them in
-[`crates/ongaku-app/assets/fonts`](crates/ongaku-app/assets/fonts).
+Ongaku is free software under the [GNU GPL v3](LICENSE) with [additional terms](ADDITIONAL-TERMS.md):
+use it, change it and share it, but share the source too, keep the credits, and don't pass it
+off as your own. Versions up to 0.3.2 stay under the MIT licence.
+
+Ongaku is free. The official copy is here. If you paid someone for it, the money didn't go to
+the people who made it.
+
+The fonts, libopus, SQLite and the Rust libraries inside it keep their own licences:
+see [THIRD_PARTY.md](THIRD_PARTY.md).
 
 <sub>The screenshots use made-up demo songs, artists and books.</sub>

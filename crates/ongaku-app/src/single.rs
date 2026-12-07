@@ -1,0 +1,127 @@
+//! One Ongaku at a time. Two would overwrite each other's settings, queue and places, so a second
+//! one hands over what it was asked to open (a song, a folder, Settings) and leaves.
+//!
+//! The first Ongaku holds a named mutex and keeps a hidden "inbox" window.
+
+use std::ffi::{OsStr, OsString};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::time::Duration;
+
+use crossbeam_channel::Sender;
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW, GetMessageW, GetWindowThreadProcessId, HWND_MESSAGE, IsIconic, MSG, RegisterClassW, SMTO_ABORTIFHUNG, SW_RESTORE,
+    SendMessageTimeoutW, SetForegroundWindow, ShowWindowAsync, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COPYDATA, WNDCLASSW,
+};
+use windows::core::{HSTRING, PCWSTR};
+
+/// Opens the Settings page, in place of a file (the Seikatsu hub uses it).
+pub const SETTINGS: &str = "--settings";
+/// Nothing to open: just come forward.
+pub const SHOW: &str = "--show";
+const TAG: usize = 0x4f6e_6761;
+/// Far more than any list of files Windows can start a program with.
+const MOST: u32 = 256 * 1024;
+
+static INBOX: OnceLock<(Sender<PathBuf>, egui::Context)> = OnceLock::new();
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
+static CLOSED: AtomicBool = AtomicBool::new(false);
+
+/// Test runs with their own data folder don't meet the real Ongaku.
+fn name() -> HSTRING {
+    let own = std::env::var_os("ONGAKU_DATA").unwrap_or_default();
+    let own: String = own.to_string_lossy().chars().filter(|c| c.is_alphanumeric()).collect();
+    HSTRING::from(format!("Ongaku-inbox-{}", &own.chars().rev().take(100).collect::<String>()))
+}
+
+/// True if a running Ongaku took `wanted`, so this one has nothing left to do. One that is just
+/// closing is given ten seconds to finish saving.
+pub fn handed_over(wanted: &[OsString]) -> bool {
+    let name = name();
+    let show = [OsString::from(SHOW)];
+    let text: Vec<u16> = if wanted.is_empty() { &show[..] } else { wanted }.join(OsStr::new("\0")).encode_wide().collect();
+    let data = COPYDATASTRUCT { dwData: TAG, cbData: (text.len() * 2) as u32, lpData: text.as_ptr() as _ };
+    for _ in 0..100 {
+        // Kept until the process ends, if this is the first.
+        let Ok(mutex) = (unsafe { CreateMutexW(None, false, &name) }) else { return false };
+        if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+            return false;
+        }
+        let _ = unsafe { CloseHandle(mutex) };
+        if let Ok(inbox) = unsafe { FindWindowExW(Some(HWND_MESSAGE), None, &name, PCWSTR::null()) } {
+            let mut took = 0usize;
+            unsafe {
+                let mut process = 0;
+                GetWindowThreadProcessId(inbox, Some(&mut process));
+                let _ = AllowSetForegroundWindow(process);
+                SendMessageTimeoutW(inbox, WM_COPYDATA, WPARAM(0), LPARAM(&raw const data as isize), SMTO_ABORTIFHUNG, 3000, Some(&mut took));
+            }
+            if took == 1 {
+                return true;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
+/// Opens the inbox. What arrives goes to `to`.
+pub fn listen(to: Sender<PathBuf>, ctx: egui::Context) {
+    if INBOX.set((to, ctx)).is_err() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("ongaku-inbox".into()).spawn(|| unsafe {
+        let name = name();
+        let Ok(module) = GetModuleHandleW(None) else { return };
+        let class = WNDCLASSW { lpfnWndProc: Some(receive), hInstance: module.into(), lpszClassName: PCWSTR(name.as_ptr()), ..Default::default() };
+        RegisterClassW(&class);
+        if CreateWindowExW(WINDOW_EX_STYLE(0), &name, &name, WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(module.into()), None).is_err() {
+            return;
+        }
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            DispatchMessageW(&msg);
+        }
+    });
+}
+
+/// The window to bring to the front when something arrives.
+pub fn set_window(hwnd: isize) {
+    WINDOW.store(hwnd, Ordering::Relaxed);
+}
+
+/// This Ongaku is going: the next one opens its files itself.
+pub fn close() {
+    CLOSED.store(true, Ordering::Relaxed);
+}
+
+unsafe extern "system" fn receive(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg != WM_COPYDATA {
+        return unsafe { DefWindowProcW(hwnd, msg, w, l) };
+    }
+    // Windows has copied the sender's data into this process, as long as it says.
+    let Some(data) = (unsafe { (l.0 as *const COPYDATASTRUCT).as_ref() }) else { return LRESULT(0) };
+    let fits = data.dwData == TAG && !data.lpData.is_null() && data.cbData % 2 == 0 && data.cbData <= MOST;
+    let Some((to, ctx)) = INBOX.get().filter(|_| fits && !CLOSED.load(Ordering::Relaxed)) else { return LRESULT(0) };
+    let text = unsafe { std::slice::from_raw_parts(data.lpData as *const u16, data.cbData as usize / 2) };
+    for part in text.split(|&c| c == 0).filter(|p| !p.is_empty()) {
+        let _ = to.send(OsString::from_wide(part).into());
+    }
+    let window = HWND(WINDOW.load(Ordering::Relaxed) as _);
+    if !window.is_invalid() {
+        unsafe {
+            if IsIconic(window).as_bool() {
+                let _ = ShowWindowAsync(window, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(window);
+        }
+    }
+    ctx.request_repaint();
+    LRESULT(1)
+}

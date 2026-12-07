@@ -83,13 +83,18 @@ fn path<'a>(data: &'a [u8], types: &[&[u8]]) -> Option<&'a [u8]> {
     types.iter().try_fold(data, |d, t| child(d, t))
 }
 
+/// No book has more than a few hundred chapters; a table claiming millions is broken.
+const MAX: usize = 10_000;
+
 fn mp4(path_: &Path) -> Option<Vec<Chapter>> {
     let mut f = File::open(path_).ok()?;
     let len = f.metadata().ok()?.len();
     // Find moov at the top level without reading the audio.
     let mut off = 0u64;
+    let mut tops = 0;
     let moov = loop {
-        if off.saturating_add(8) > len {
+        tops += 1;
+        if off.saturating_add(8) > len || tops > MAX {
             return None;
         }
         f.seek(SeekFrom::Start(off)).ok()?;
@@ -163,8 +168,6 @@ fn quicktime(moov: &[u8], f: &mut File) -> Option<Vec<Chapter>> {
     let stts = child(stbl, b"stts")?;
     let mut starts = Vec::new();
     let mut t = 0u64;
-    // No book has more than a few hundred chapters; a table claiming millions is broken.
-    const MAX: usize = 10_000;
     'table: for e in 0..be32(stts, 4)? as usize {
         let (n, d) = (be32(stts, 8 + e * 8)?, be32(stts, 12 + e * 8)?);
         for _ in 0..n {
@@ -179,13 +182,13 @@ fn quicktime(moov: &[u8], f: &mut File) -> Option<Vec<Chapter>> {
     let (fixed, count) = (be32(stsz, 4)?, be32(stsz, 8)? as usize);
     let sizes: Vec<u32> = (0..count.min(starts.len())).map(|i| if fixed != 0 { Some(fixed) } else { be32(stsz, 12 + i * 4) }).collect::<Option<_>>()?;
     let chunks: Vec<u64> = if let Some(co) = child(stbl, b"stco") {
-        (0..be32(co, 4)? as usize).map(|i| be32(co, 8 + i * 4).map(u64::from)).collect::<Option<_>>()?
+        (0..(be32(co, 4)? as usize).min(MAX)).map(|i| be32(co, 8 + i * 4).map(u64::from)).collect::<Option<_>>()?
     } else {
         let co = child(stbl, b"co64")?;
-        (0..be32(co, 4)? as usize).map(|i| be64(co, 8 + i * 8)).collect::<Option<_>>()?
+        (0..(be32(co, 4)? as usize).min(MAX)).map(|i| be64(co, 8 + i * 8)).collect::<Option<_>>()?
     };
     let stsc = child(stbl, b"stsc")?;
-    let runs: Vec<(u32, u32)> = (0..be32(stsc, 4)? as usize).map(|i| Some((be32(stsc, 8 + i * 12)?, be32(stsc, 12 + i * 12)?))).collect::<Option<_>>()?;
+    let runs: Vec<(u32, u32)> = (0..(be32(stsc, 4)? as usize).min(MAX)).map(|i| Some((be32(stsc, 8 + i * 12)?, be32(stsc, 12 + i * 12)?))).collect::<Option<_>>()?;
 
     // Each sample's file offset: chunks hold runs of samples back to back.
     let mut offsets = Vec::with_capacity(sizes.len());

@@ -123,7 +123,8 @@ impl ArtCache {
                 .spawn(move || {
                     while let Ok(job) = jobs.recv() {
                         let done = match job {
-                            Job::Cover { key, size, file, stamp } => Done { key: Key::Cover(key, size), image: load_cover(key, size, &file, stamp) },
+                            // A picture or tag that makes its reader panic is a missing cover.
+                            Job::Cover { key, size, file, stamp } => Done { key: Key::Cover(key, size), image: std::panic::catch_unwind(|| load_cover(key, size, &file, stamp)).unwrap_or(None) },
                             Job::Placeholder { hash, theme, small } => Done { key: Key::Placeholder(hash, look_key(&theme), small), image: Some((placeholder(hash, &theme, small), None)) },
                         };
                         if dtx.send(done).is_err() {
@@ -259,6 +260,18 @@ impl ArtCache {
     }
 }
 
+/// Lets go of cached covers that haven't been made or used for `days` (a retagged album leaves its
+/// old ones behind). What is still in use is simply made again.
+pub fn prune(days: u64) {
+    for e in std::fs::read_dir(cache_dir()).into_iter().flatten().flatten() {
+        let ours = e.path().extension().is_some_and(|x| x == "jpg" || x == "none");
+        let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > days * 86_400));
+        if ours && old {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// The design's string hash (FNV-1a over UTF-16 units), so placeholders match the mockups.
 pub fn hash(s: &str) -> u32 {
     let mut x: u32 = 2166136261;
@@ -285,11 +298,18 @@ fn load_cover(key: u64, size: Size, file: &Path, stamp: i64) -> Option<(ColorIma
         }
         img
     } else {
-        if none.exists() {
+        // Still none, unless the folder changed since (a cover.jpg put there).
+        let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        if let Some(noted) = modified(&none)
+            && file.parent().and_then(modified).is_none_or(|t| t <= noted)
+        {
             return None;
         }
         let Some(bytes) = crate::library::cover_bytes(file) else {
-            let _ = std::fs::write(&none, b"");
+            // A drive that is away says nothing about the cover.
+            if std::fs::File::open(file).is_ok() {
+                let _ = std::fs::write(&none, b"");
+            }
             return None;
         };
         // A cover claiming to be enormous isn't decoded (two art threads, each at full size).

@@ -96,6 +96,16 @@ pub fn fill_shape(r: Rect, t: &Theme, radius: f32, color: Color32) -> Shape {
     }
 }
 
+/// A line along the shape `fill` paints.
+pub fn edge(painter: &Painter, r: Rect, t: &Theme, radius: f32, stroke: Stroke) {
+    if t.c.chamfer > 0.0 {
+        let inner = r.shrink(stroke.width / 2.0);
+        painter.add(Shape::closed_line(outline(inner, radius, t.c.chamfer.min(r.height() * 0.3)), stroke));
+    } else {
+        painter.rect_stroke(r, radius, stroke, StrokeKind::Inside);
+    }
+}
+
 /// A rect scaled about its centre (presses).
 pub fn scaled(r: Rect, s: f32) -> Rect {
     Rect::from_center_size(r.center(), r.size() * s)
@@ -115,6 +125,7 @@ pub fn mono(size: f32) -> FontId {
 
 /// One line, cut with an ellipsis at `max_w`.
 pub fn line(painter: &Painter, text: &str, font: FontId, color: Color32, max_w: f32) -> Arc<Galley> {
+    let font = FontId::new(font.size, crate::theme::family_for(font.family, text));
     let mut job = LayoutJob::single_section(text.to_owned(), TextFormat::simple(font, color));
     job.wrap = TextWrapping::truncate_at_width(max_w.max(1.0));
     painter.layout_job(job)
@@ -151,8 +162,8 @@ const DISPLAY_ASCENT: f32 = 0.93;
 const DISPLAY_HEIGHT: f32 = 1.2;
 
 pub fn display(painter: &Painter, t: &Theme, text: &str, size: f32, x: f32, top: f32, max_w: f32, color: Color32) -> Rect {
-    let font = FontId::new(size, t.display_family());
     let s = t.display_text(text);
+    let font = FontId::new(size, t.display_family_for(painter.ctx(), &s));
     let g = spaced(painter, &s, font.clone(), color, t.c.track * size, max_w);
     // Faces disagree on their ascent (DotGothic16 reports a tall one, Newsreader a short one), so
     // every theme's baseline goes where Bricolage puts it and the box is Bricolage's height:
@@ -168,6 +179,16 @@ pub fn display(painter: &Painter, t: &Theme, text: &str, size: f32, x: f32, top:
     }
     painter.galley(r.min, g, Color32::PLACEHOLDER);
     boxed
+}
+
+/// `display`, set smaller (down to `least`) when the text doesn't fit.
+#[allow(clippy::too_many_arguments)]
+pub fn display_fit(painter: &Painter, t: &Theme, text: &str, size: f32, least: f32, x: f32, top: f32, max_w: f32, color: Color32) -> Rect {
+    let s = t.display_text(text);
+    let g = spaced(painter, &s, FontId::new(size, t.display_family_for(painter.ctx(), &s)), color, t.c.track * size, f32::INFINITY);
+    let fit = (size * (max_w / g.size().x.max(1.0))).floor().clamp(least, size);
+    // On the same baseline.
+    display(painter, t, text, fit, x, top + DISPLAY_ASCENT * (size - fit), max_w, color)
 }
 
 // ---------- controls ----------
@@ -205,7 +226,9 @@ pub fn icon_button(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, rect: Re
         motion::burst(p, rect.center(), k, t.p.accent_ink);
     }
     icons.paint_scaled(&ctx, p, icon, rect, icon_size, s * pop, color);
-    if on {
+    // The dot marks a switched-on toggle. A filled heart says it already, and with a dot under it
+    // looks like an exclamation mark.
+    if on && !icon.starts_with("heart") {
         p.circle_filled(pos2(rect.center().x, rect.bottom() - 5.0), 2.0 * pop, color);
     }
     resp
@@ -234,12 +257,21 @@ pub fn play_button_tone(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, rec
     let c = rect.center();
     let r = rect.width() / 2.0 * s;
     if let Some(k) = swap.filter(|_| motion::full()) {
-        motion::ring(p, c, rect.width() / 2.0, k, tone);
+        if t.c.chamfer > 0.0 {
+            let e = motion::ease_out(k);
+            edge(p, scaled(rect, 1.0 + 0.55 * e), t, 0.0, Stroke::new(2.5 * (1.0 - k) + 0.5, alpha(tone, 0.7 * (1.0 - k))));
+        } else {
+            motion::ring(p, c, rect.width() / 2.0, k, tone);
+        }
     }
     if let Some(g) = t.c.glow {
         let lift = 1.0 + 0.25 * h;
         for (k, a) in [(1.45, 0.12), (1.25, 0.2), (1.1, 0.3)] {
-            p.circle_filled(c, r * k, alpha(g, a * lift));
+            if t.c.chamfer > 0.0 {
+                fill(p, scaled(rect, s * (1.0 + (k - 1.0) * 0.7)), t, 0.0, alpha(g, a * lift));
+            } else {
+                p.circle_filled(c, r * k, alpha(g, a * lift));
+            }
         }
     }
     let fillc = crate::theme::lerp_color(tone, Color32::WHITE, 0.08 * h);
@@ -284,10 +316,7 @@ pub fn button(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, pos: Pos2, la
         if h > 0.0 {
             fill(p, rect, t, t.c.corner_sm, alpha(t.p.surface_raised, h));
         }
-        let pts = outline(rect.shrink(0.5), t.c.corner_sm, if t.c.chamfer > 0.0 { 8.0 } else { 0.0 });
-        let mut closed = pts.clone();
-        closed.push(pts[0]);
-        p.add(Shape::line(closed, Stroke::new(1.0, t.p.line_strong)));
+        edge(p, rect, t, t.c.corner_sm, Stroke::new(1.0, t.p.line_strong));
     }
     let mut x = rect.left() + 16.0;
     if let Some(i) = icon {
@@ -373,7 +402,7 @@ pub fn image_zoom(painter: &Painter, tex: egui::TextureId, r: Rect, radius: f32,
 pub fn segmented(ui: &mut Ui, t: &Theme, id: &str, r: Rect, options: &[&str], value: usize) -> Option<usize> {
     let p = ui.painter().clone();
     fill(&p, r, t, t.c.corner_sm, t.p.surface_sunken);
-    p.rect_stroke(r.shrink(0.5), t.c.corner_sm, Stroke::new(1.0, t.p.line), StrokeKind::Middle);
+    edge(&p, r, t, t.c.corner_sm, Stroke::new(1.0, t.p.line));
     let w = r.width() / options.len().max(1) as f32;
     let mut out = None;
     if value < options.len() {

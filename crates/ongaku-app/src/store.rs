@@ -56,13 +56,15 @@ pub struct Seen {
     pub size: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Playlist {
     pub id: i64,
     pub name: String,
     pub items: Vec<PathBuf>,
     /// A smart playlist's rules; it keeps no items of its own.
     pub rules: Option<crate::smart::Smart>,
+    /// Rules this version can't read (a newer Ongaku wrote them), kept as they are.
+    pub unread_rules: String,
 }
 
 /// One year of listening, for Wrapped (see `Store::recap`). Times are local.
@@ -221,6 +223,50 @@ impl Store {
         Self::open_at(&dir.join("library.db"))
     }
 
+    /// Opens the library at launch. A file that is no longer a library (a power cut, a bad disk)
+    /// is moved aside and the last daily backup takes its place; the text says what happened.
+    pub fn open_or_repair(dir: &Path) -> (Option<Self>, Option<String>) {
+        let file = dir.join("library.db");
+        let opened = std::fs::create_dir_all(dir).map_err(anyhow::Error::from).and_then(|_| Self::open_at(&file));
+        let e = match opened {
+            Ok(s) => return (Some(s), None),
+            Err(e) => e,
+        };
+        use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+        let damaged = e.downcast_ref::<rusqlite::Error>().and_then(|e| e.sqlite_error_code()).is_some_and(|c| matches!(c, DatabaseCorrupt | NotADatabase));
+        if !damaged {
+            return (None, Some(format!("Ongaku couldn't open its library ({e}). Likes, playlists and book places from this session won't be kept.")));
+        }
+        for end in ["", "-wal", "-shm"] {
+            let _ = std::fs::rename(dir.join(format!("library.db{end}")), dir.join(format!("library.damaged.db{end}")));
+        }
+        let back = dir.join("library.bak").is_file() && std::fs::copy(dir.join("library.bak"), &file).is_ok();
+        let store = Self::open_at(&file).or_else(|_| {
+            let _ = std::fs::remove_file(&file);
+            Self::open_at(&file)
+        });
+        let what = if back { "the last daily backup is back in place" } else { "Ongaku started a new one" };
+        (store.ok(), Some(format!("The library file was damaged, so {what}. The damaged one is kept as library.damaged.db.")))
+    }
+
+    /// Copies the whole library to `to`.
+    pub fn backup(&self, to: &Path) -> Result<()> {
+        let tmp = to.with_extension("bak.tmp");
+        let _ = std::fs::remove_file(&tmp);
+        self.db.execute("VACUUM INTO ?1", [path_str(&tmp)])?;
+        std::fs::rename(&tmp, to)?;
+        Ok(())
+    }
+
+    /// Once a day, a backup beside the library.
+    pub fn daily_backup(&self) {
+        let to = data_dir().join("library.bak");
+        let fresh = std::fs::metadata(&to).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() < 86_400));
+        if !fresh && let Err(e) = self.backup(&to) {
+            log::warn!("library backup: {e}");
+        }
+    }
+
     pub fn open_at(file: &Path) -> Result<Self> {
         let db = Connection::open(file)?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -271,9 +317,22 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Writes new and changed tracks and drops removed ones, in one transaction. A changed file
-    /// loses its stored peaks, so they are measured again.
+    /// Writes new and changed tracks and drops removed ones, a few hundred at a time so nothing
+    /// else has to wait long to write. A changed file loses its stored peaks, so they are
+    /// measured again.
     pub fn apply(&mut self, upsert: &[Track], removed: &[i64]) -> Result<()> {
+        for part in upsert.chunks(500) {
+            // Asking a slow drive happens before the lock is taken.
+            let added: Vec<i64> = part.iter().map(|t| if t.added > 0 { t.added.min(now()) } else { added_at(&t.path, t.mtime) }).collect();
+            self.write(part, &added, &[])?;
+        }
+        for part in removed.chunks(500) {
+            self.write(&[], &[], part)?;
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, upsert: &[Track], added: &[i64], removed: &[i64]) -> Result<()> {
         let tx = self.db.transaction()?;
         {
             let mut up = tx.prepare_cached(
@@ -282,7 +341,7 @@ impl Store {
                  ON CONFLICT(path) DO UPDATE SET mtime = ?2, size = ?3, title = ?4, artist = ?5, album = ?6, album_artist = ?7,
                    number = ?8, disc = ?9, year = ?10, duration = ?11, codec = ?12, bits = ?13, rate = ?14, composer = ?15, chapters = ?16, peaks = NULL",
             )?;
-            for t in upsert {
+            for (t, added) in upsert.iter().zip(added) {
                 up.execute(params![
                     path_str(&t.path),
                     t.mtime,
@@ -300,7 +359,7 @@ impl Store {
                     t.rate,
                     &*t.composer,
                     crate::chapters::encode(&t.chapters),
-                    added_at(&t.path, t.mtime)
+                    added
                 ])?;
             }
             let mut del = tx.prepare_cached("DELETE FROM tracks WHERE id = ?1")?;
@@ -606,12 +665,14 @@ impl Store {
         let mut st = self.db.prepare("SELECT id, name, items, rules FROM playlists ORDER BY position, id")?;
         let rows = st.query_map([], |r| {
             let items: String = r.get(2)?;
-            let rules: String = r.get(3)?;
+            let text: String = r.get(3)?;
+            let rules = serde_json::from_str(&text).ok();
             Ok(Playlist {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 items: items.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect(),
-                rules: if rules.is_empty() { None } else { serde_json::from_str(&rules).ok() },
+                unread_rules: if rules.is_none() { text } else { String::new() },
+                rules,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -620,7 +681,7 @@ impl Store {
     /// Creates or replaces a playlist; a new one (id 0) gets an id, which is returned.
     pub fn save_playlist(&self, p: &Playlist, position: usize) -> Result<i64> {
         let items: String = p.items.iter().map(|i| path_str(i) + "\n").collect();
-        let rules = p.rules.as_ref().and_then(|r| serde_json::to_string(r).ok()).unwrap_or_default();
+        let rules = p.rules.as_ref().and_then(|r| serde_json::to_string(r).ok()).unwrap_or_else(|| p.unread_rules.clone());
         if p.id == 0 {
             self.db.execute("INSERT INTO playlists (name, position, items, rules) VALUES (?1, ?2, ?3, ?4)", params![p.name, position as i64, items, rules])?;
             Ok(self.db.last_insert_rowid())
@@ -712,18 +773,45 @@ mod tests {
         assert_eq!(s.peaks(&t.path), None);
         s.set_liked(&t.path, true).unwrap();
         assert_eq!(s.liked().unwrap(), vec![t.path.to_path_buf()]);
-        let pid = s.save_playlist(&Playlist { id: 0, name: "Late drive".into(), items: vec![t.path.to_path_buf()], rules: None }, 0).unwrap();
+        let pid = s.save_playlist(&Playlist { id: 0, name: "Late drive".into(), items: vec![t.path.to_path_buf()], ..Default::default() }, 0).unwrap();
         assert_eq!(s.playlists().unwrap()[0].id, pid);
         // A smart playlist keeps its rules.
         let smart = crate::smart::presets().remove(0).1;
-        let sid = s.save_playlist(&Playlist { id: 0, name: "Heavy rotation".into(), items: Vec::new(), rules: Some(smart.clone()) }, 1).unwrap();
+        let sid = s.save_playlist(&Playlist { id: 0, name: "Heavy rotation".into(), rules: Some(smart.clone()), ..Default::default() }, 1).unwrap();
         assert_eq!(s.playlists().unwrap()[1].rules.as_ref(), Some(&smart));
+        // Rules from a newer version stay as they were through a rename.
+        s.db.execute("UPDATE playlists SET rules = '{\"new\":1}' WHERE id = ?1", [sid]).unwrap();
+        let mut p = s.playlists().unwrap().remove(1);
+        assert!(p.rules.is_none());
+        p.name = "Renamed".into();
+        s.save_playlist(&p, 1).unwrap();
+        assert_eq!(s.playlists().unwrap()[1].unread_rules, "{\"new\":1}");
+        // A backup opens as a library of its own.
+        s.backup(&dir.join("t.bak")).unwrap();
+        assert_eq!(Store::open_at(&dir.join("t.bak")).unwrap().playlists().unwrap().len(), 2);
         s.delete_playlist(sid).unwrap();
         s.delete_playlist(pid).unwrap();
         assert!(s.playlists().unwrap().is_empty());
         s.apply(&[], &[id]).unwrap();
         assert!(s.tracks().unwrap().is_empty());
         drop(s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_damaged_library_gives_way_to_its_backup() {
+        let dir = std::env::temp_dir().join(format!("ongaku-repair-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (s, said) = Store::open_or_repair(&dir);
+        let s = s.unwrap();
+        assert!(said.is_none());
+        s.set_liked(Path::new("a"), true).unwrap();
+        s.backup(&dir.join("library.bak")).unwrap();
+        drop(s);
+        std::fs::write(dir.join("library.db"), vec![7u8; 9000]).unwrap();
+        let (s, said) = Store::open_or_repair(&dir);
+        assert_eq!(s.unwrap().liked().unwrap().len(), 1);
+        assert!(said.unwrap().contains("backup") && dir.join("library.damaged.db").is_file());
         let _ = std::fs::remove_dir_all(dir);
     }
 

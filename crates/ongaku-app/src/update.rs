@@ -2,15 +2,20 @@
 //! they were published to a releases-only repository, invictus-1/Ongaku-releases; 0.3.0 was
 //! published to both, so those versions find their way here.)
 //!
-//! A release is tagged `vX.Y.Z` and has an `.exe` attached: either Ongaku itself (it replaces
-//! the running exe: the old one is renamed `Ongaku.exe.old` and removed at the next start), or
-//! a setup program (its name has "setup" in it), which is run instead. GitHub's SHA-256 for the
-//! file is checked when it gives one.
+//! A release is tagged `vX.Y.Z` and has `Ongaku-X.Y.Z.exe` attached, Ongaku itself, which takes
+//! the running exe's place (the old one is renamed `Ongaku.exe.old` and removed at the next
+//! start). It is only used if it matches GitHub's SHA-256 and `Ongaku-X.Y.Z.exe.sig`, made with
+//! the suite's key for exactly that version.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 
 pub const REPO: &str = "invictus-1/Ongaku";
+/// The suite's signing key, the public half. Seikatsu checks with the same one.
+const KEY: &str = "RWTvWn+I0H+4jU0AK8kQllyIqMUQRXg/QL2jwxh4LCdH7JDIxERoRXyL";
+
+/// Far more than Ongaku ever needs.
+const MOST: u64 = 300 << 20;
 
 /// This build's version.
 pub fn current() -> (u32, u32, u32) {
@@ -22,9 +27,7 @@ pub struct Asset {
     pub name: String,
     pub url: String,
     pub size: u64,
-    pub sha256: Option<String>,
-    /// A setup program to run, rather than Ongaku itself.
-    pub installer: bool,
+    pub sha256: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,14 +54,13 @@ impl Release {
     }
 }
 
-/// "v1.2.3" (or "1.2", "1.2.3-beta") as numbers.
+/// "v1.2.3" as numbers, and nothing else.
 pub fn version(tag: &str) -> Option<(u32, u32, u32)> {
-    let core = tag.trim().trim_start_matches(['v', 'V']);
-    let core = core.split(['-', '+']).next()?;
-    let mut parts = core.split('.').map(|p| p.parse::<u32>());
-    let a = parts.next()?.ok()?;
-    let b = parts.next().unwrap_or(Ok(0)).ok()?;
-    let c = parts.next().unwrap_or(Ok(0)).ok()?;
+    let mut parts = tag.strip_prefix('v').unwrap_or(tag).split('.').map(|p| p.parse::<u32>().ok());
+    let (a, b, c) = (parts.next()??, parts.next()??, parts.next()??);
+    if parts.next().is_some() {
+        return None;
+    }
     Some((a, b, c))
 }
 
@@ -68,41 +70,28 @@ pub fn parse(json: &[u8]) -> Option<Release> {
     let tag = v["tag_name"].as_str()?.to_string();
     let version = version(&tag)?;
     let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
-    let assets = v["assets"].as_array().cloned().unwrap_or_default();
-    let exes: Vec<Asset> = assets
-        .iter()
-        .filter_map(|a| {
-            let name = a["name"].as_str()?.to_string();
-            if !name.to_lowercase().ends_with(".exe") {
-                return None;
-            }
-            Some(Asset {
-                installer: name.to_lowercase().contains("setup"),
-                url: a["browser_download_url"].as_str()?.to_string(),
-                size: a["size"].as_u64().unwrap_or(0),
-                sha256: a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).map(|d| d.to_lowercase()),
-                name,
-            })
-        })
-        .collect();
-    // Ongaku itself first: it updates in place.
-    let asset = exes.iter().find(|a| !a.installer).or(exes.first()).cloned();
+    let label = format!("{}.{}.{}", version.0, version.1, version.2);
+    let name = format!("Ongaku-{label}.exe");
+    let asset = v["assets"].as_array().into_iter().flatten().find(|a| a["name"].as_str() == Some(&name)).and_then(|a| {
+        let sha256 = a["digest"].as_str()?.strip_prefix("sha256:")?.to_lowercase();
+        let size = a["size"].as_u64().filter(|s| (1..=MOST).contains(s))?;
+        // The address is ours, not the answer's.
+        (sha256.len() == 64).then(|| Asset { url: format!("https://github.com/{REPO}/releases/download/v{label}/{name}"), name: name.clone(), size, sha256 })
+    });
     Some(Release {
         name: if s("name").is_empty() { tag.clone() } else { s("name") },
         tag,
         version,
         notes: s("body"),
         date: s("published_at").get(..10).unwrap_or_default().to_string(),
-        page: s("html_url"),
+        page: format!("https://github.com/{REPO}/releases/tag/v{label}"),
         asset,
     })
 }
 
 /// Asks GitHub for the newest release. None when there is no release to see.
 pub fn latest() -> Result<Option<Release>, String> {
-    // Another repository only for the tests: in a real build nothing outside can redirect updates.
-    let repo = if cfg!(test) { std::env::var("ONGAKU_UPDATE_REPO").unwrap_or_else(|_| REPO.into()) } else { REPO.into() };
-    let (status, body) = crate::net::get(&format!("https://api.github.com/repos/{repo}/releases/latest"), 4 << 20, None)?;
+    let (status, body) = crate::net::get(&format!("https://api.github.com/repos/{REPO}/releases/latest"), 4 << 20, None)?;
     match status {
         200 => parse(&body).map(Some).ok_or_else(|| "GitHub's answer didn't make sense".into()),
         404 => Ok(None),
@@ -111,14 +100,8 @@ pub fn latest() -> Result<Option<Release>, String> {
     }
 }
 
-/// Where a download goes: beside Ongaku (so it can take the exe's place), or the temp folder
-/// for a setup program.
-pub fn destination(a: &Asset) -> Result<PathBuf, String> {
-    if a.installer {
-        // Only the name's last part: never a path out of the temp folder.
-        let name = Path::new(&a.name).file_name().ok_or("the release's file has no name")?;
-        return Ok(std::env::temp_dir().join(name));
-    }
+/// Where a download goes: beside Ongaku, so it can take the exe's place.
+pub fn destination() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let new = exe.with_extension("exe.new");
     // A folder Ongaku can't write to (Program Files) can't take a new exe.
@@ -126,25 +109,60 @@ pub fn destination(a: &Asset) -> Result<PathBuf, String> {
     Ok(new)
 }
 
-/// Downloads a release file to `dest`, checking its size and SHA-256.
-pub fn download(a: &Asset, dest: &Path, progress: &AtomicU64) -> Result<(), String> {
-    // A release says how big its file is and what its SHA-256 is; one that doesn't isn't trusted.
-    let Some(want) = &a.sha256 else { return Err("GitHub gave no checksum for the file, so it wasn't downloaded".into()) };
-    if a.size == 0 || a.size > 1 << 30 {
-        return Err("the release's file size doesn't make sense".into());
-    }
-    let limit = a.size as usize + 1;
-    let (status, body) = crate::net::get(&a.url, limit, Some(progress))?;
+/// Downloads a release's exe to `dest`, if it is what the release says and signed for `version`.
+pub fn download(a: &Asset, version: &str, dest: &Path, progress: &AtomicU64) -> Result<(), String> {
+    let (status, body) = crate::net::get(&a.url, a.size as usize, Some(progress))?;
     if status != 200 {
         return Err(format!("GitHub answered {status}"));
     }
     if body.len() as u64 != a.size {
         return Err("the download was cut short".into());
     }
-    if crate::net::sha256(&body).as_deref() != Some(want.as_str()) {
+    if crate::net::sha256(&body).as_ref() != Some(&a.sha256) {
         return Err("the download doesn't match GitHub's checksum".into());
     }
-    std::fs::write(dest, &body).map_err(|e| format!("couldn't save it: {e}"))
+    let (status, sig) = crate::net::get(&format!("{}.sig", a.url), 4000, None)?;
+    if status != 200 || !genuine(&body, &sig, version) {
+        return Err("the download isn't signed by Ongaku's maker, so it was thrown away".into());
+    }
+    let save = || -> std::io::Result<()> {
+        let mut f = std::fs::File::create(dest)?;
+        std::io::Write::write_all(&mut f, &body)?;
+        // On the disk before it takes the old one's place.
+        f.sync_all()
+    };
+    save().map_err(|e| format!("couldn't save it: {e}"))
+}
+
+/// Signed with the suite's key, and for this version: an old Ongaku can't pose as a new one.
+fn genuine(exe: &[u8], sig: &[u8], version: &str) -> bool {
+    let check = || {
+        let sig = String::from_utf8(base64(sig)?).ok()?;
+        let sig = minisign_verify::Signature::decode(&sig).ok()?;
+        minisign_verify::PublicKey::from_base64(KEY).ok()?.verify(exe, &sig, false).ok()?;
+        let name = format!("Ongaku-{version}.exe");
+        sig.trusted_comment().split('\t').any(|p| p.trim().strip_prefix("file:") == Some(&name)).then_some(())
+    };
+    check().is_some()
+}
+
+fn base64(text: &[u8]) -> Option<Vec<u8>> {
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let (mut out, mut bits, mut have) = (Vec::new(), 0u32, 0);
+    for c in text.trim_ascii().iter().filter(|&&c| c != b'=') {
+        bits = bits << 6 | LETTERS.iter().position(|l| l == c)? as u32;
+        have += 6;
+        if have >= 8 {
+            have -= 8;
+            out.push((bits >> have) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// The file is still the one that was checked when it was downloaded.
+pub fn unchanged(file: &Path, a: &Asset) -> bool {
+    std::fs::read(file).ok().and_then(|b| crate::net::sha256(&b)).as_ref() == Some(&a.sha256)
 }
 
 /// Puts a downloaded exe in `exe`'s place, keeping the running one as `.exe.old` (Windows lets a
@@ -184,7 +202,15 @@ pub fn note_installed() {
     };
     let mine = read("InstallLocation").is_some_and(|l| l.trim_end_matches('\\').eq_ignore_ascii_case(&dir.display().to_string()));
     let now = env!("CARGO_PKG_VERSION");
-    if !mine || read("DisplayVersion").as_deref() == Some(now) {
+    if !mine {
+        return;
+    }
+    // An update from the MIT days, or an update since: the licences beside the exe follow.
+    let lic = dir.join("licenses");
+    if crate::licences::LICENCES.iter().any(|(name, text)| std::fs::metadata(lic.join(name)).map_or(true, |m| m.len() != text.len() as u64)) {
+        let _ = crate::licences::write(&lic);
+    }
+    if read("DisplayVersion").as_deref() == Some(now) {
         return;
     }
     unsafe {
@@ -229,20 +255,41 @@ mod tests {
     #[test]
     fn reads_releases_and_versions() {
         assert_eq!(version("v1.2.3"), Some((1, 2, 3)));
-        assert_eq!(version("0.10"), Some((0, 10, 0)));
-        assert_eq!(version("v2.0.0-beta.1"), Some((2, 0, 0)));
+        assert!(version("0.10").is_none() && version("v2.0.0-beta.1").is_none() && version("v1.2.3.4").is_none() && version("v1.2.3/..").is_none());
         assert_eq!(version("ocr-models-1"), None);
         let json = br###"{"tag_name":"v9.1.0","name":"Ongaku 9.1","body":"## New\r\n- **Lyrics** in the Deck\r\n  - from .lrc files\r\n\r\n\r\nThanks","published_at":"2026-12-05T10:00:00Z","html_url":"https://github.com/o/r/releases/tag/v9.1.0",
-            "assets":[{"name":"Ongaku-Setup-9.1.0.exe","browser_download_url":"https://x/s.exe","size":10},{"name":"Ongaku.exe","browser_download_url":"https://x/o.exe","size":20,"digest":"sha256:ABCD"},{"name":"licenses.zip","browser_download_url":"https://x/l.zip","size":3}]}"###;
-        let r = parse(json).unwrap();
+            "assets":[{"name":"Ongaku-Setup-9.1.0.exe","browser_download_url":"https://x/s.exe","size":10,"digest":"sha256:SUM"},{"name":"Ongaku-9.1.0.exe","browser_download_url":"https://x/o.exe","size":20,"digest":"sha256:SUM"},{"name":"licenses.zip","browser_download_url":"https://x/l.zip","size":3}]}"###;
+        let json = String::from_utf8_lossy(json).replace("SUM", &"AB".repeat(32));
+        let r = parse(json.as_bytes()).unwrap();
         assert_eq!((r.version, r.date.as_str(), r.label()), ((9, 1, 0), "2026-12-05", "9.1.0".to_string()));
         assert!(r.newer());
         let a = r.asset.as_ref().unwrap();
-        assert_eq!((a.name.as_str(), a.installer, a.size, a.sha256.as_deref()), ("Ongaku.exe", false, 20, Some("abcd")));
+        assert_eq!((a.name.as_str(), a.size, a.sha256.as_str()), ("Ongaku-9.1.0.exe", 20, "ab".repeat(32).as_str()));
+        assert_eq!(a.url, "https://github.com/invictus-1/Ongaku/releases/download/v9.1.0/Ongaku-9.1.0.exe");
+        // Without a checksum there is nothing to install.
+        assert!(parse(json.replace("sha256:", "").as_bytes()).unwrap().asset.is_none());
         assert_eq!(plain_notes(&r.notes), ["New", "• Lyrics in the Deck", "    • from .lrc files", "", "Thanks"]);
         // An old release isn't newer.
         let old = parse(br#"{"tag_name":"v0.0.1","assets":[]}"#).unwrap();
         assert!(!old.newer() && old.asset.is_none());
+    }
+
+    #[test]
+    fn unsigned_updates_are_refused() {
+        assert!(!genuine(b"exe", b"", "1.0.0") && !genuine(b"exe", b"bm90IGEgc2lnbmF0dXJl", "1.0.0"));
+        assert!(minisign_verify::PublicKey::from_base64(KEY).is_ok());
+    }
+
+    /// The exe tools/build-installer.ps1 just made is one Ongaku would accept. The build runs this.
+    #[test]
+    #[ignore]
+    fn own_build() {
+        let v = env!("CARGO_PKG_VERSION");
+        let file = format!("../../dist/v{v}/Ongaku-{v}.exe");
+        let (exe, sig) = (std::fs::read(&file).unwrap(), std::fs::read(format!("{file}.sig")).unwrap());
+        assert!(genuine(&exe, &sig, v));
+        assert!(!genuine(&exe, &sig, "99.0.0"), "another version");
+        assert!(!genuine(&exe[1..], &sig, v), "another file");
     }
 
     #[test]
@@ -259,24 +306,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Reads a real public repository's latest release (needs the internet):
-    /// `cargo test -- --ignored github`.
-    #[test]
-    #[ignore]
-    fn github_live() {
-        unsafe { std::env::set_var("ONGAKU_UPDATE_REPO", "invictus-1/Shorui") };
-        let r = latest().unwrap().expect("a release");
-        assert!(r.version >= (0, 5, 0), "{r:?}");
-        assert!(r.asset.is_some_and(|a| a.url.starts_with("https://") && a.size > 0));
-    }
-
     /// Ongaku's own releases: the newest has an exe with a checksum, and it's no older than this build.
     #[test]
     #[ignore]
     fn own_releases_live() {
         let r = latest().unwrap().expect("a release");
         assert!(r.version >= current(), "{r:?}");
-        let a = r.asset.expect("an exe");
-        assert!(a.name.ends_with(".exe") && a.size > 1_000_000 && a.sha256.is_some(), "{a:?}");
+        assert!(r.version < (0, 4, 0) || r.asset.is_some_and(|a| a.size > 1_000_000));
     }
 }

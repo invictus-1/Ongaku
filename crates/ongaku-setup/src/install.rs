@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::licences::{self, LICENCES};
+
 /// The uninstall entry, under HKEY_CURRENT_USER.
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Ongaku";
 pub const EXE: &str = "Ongaku.exe";
@@ -65,6 +67,14 @@ pub struct Options {
     pub desktop: bool,
 }
 
+impl Options {
+    /// Both shortcuts for a first install; an update keeps the ones that are there.
+    pub fn usual(places: &Places) -> Options {
+        let keep = |folder: &Path| installed(&places.key).is_none() || folder.join(LINK).exists();
+        Options { start_menu: keep(&places.start_menu), desktop: keep(&places.desktop) }
+    }
+}
+
 /// An install Windows knows about.
 #[derive(Clone, Debug)]
 pub struct Installed {
@@ -109,18 +119,6 @@ pub fn payload() -> Result<Vec<u8>, String> {
     }
 }
 
-/// The licences that go beside the exe.
-const LICENCES: [(&str, &str); 8] = [
-    ("Ongaku (MIT).txt", include_str!("../../../LICENSE")),
-    ("Geist (OFL).txt", include_str!("../../ongaku-app/assets/fonts/Geist-OFL.txt")),
-    ("Geist Mono (OFL).txt", include_str!("../../ongaku-app/assets/fonts/GeistMono-OFL.txt")),
-    ("Bricolage Grotesque (OFL).txt", include_str!("../../ongaku-app/assets/fonts/BricolageGrotesque-OFL.txt")),
-    ("Newsreader (OFL).txt", include_str!("../../ongaku-app/assets/fonts/Newsreader-OFL.txt")),
-    ("DotGothic16 (OFL).txt", include_str!("../../ongaku-app/assets/fonts/DotGothic16-OFL.txt")),
-    ("Rajdhani (OFL).txt", include_str!("../../ongaku-app/assets/fonts/Rajdhani-OFL.txt")),
-    ("Audiowide (OFL).txt", include_str!("../../ongaku-app/assets/fonts/Audiowide-OFL.txt")),
-];
-
 /// Installs (or updates) Ongaku. `exe` is Ongaku's exe as bytes, or None to unpack it here.
 pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Shared) -> Result<(), String> {
     report(job, 0.02, "Unpacking Ongaku");
@@ -133,16 +131,24 @@ pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Share
     std::fs::create_dir_all(dir).map_err(|e| cant_write(dir, &e))?;
     let target = places.exe();
     let new = dir.join("Ongaku.exe.new");
-    std::fs::write(&new, &bytes).map_err(|e| cant_write(dir, &e))?;
-    if target.exists() {
-        // A running Ongaku can be renamed but not replaced: the old one is set aside, and Ongaku
-        // removes it the next time it starts.
-        let old = dir.join("Ongaku.exe.old");
-        let _ = std::fs::remove_file(&old);
-        std::fs::rename(&target, &old).map_err(|e| format!("The Ongaku that's there couldn't be replaced ({e})."))?;
-        let _ = std::fs::remove_file(&old);
+    let mut f = std::fs::File::create(&new).map_err(|e| cant_write(dir, &e))?;
+    // On the disk before it takes the old one's place.
+    std::io::Write::write_all(&mut f, &bytes).and_then(|_| f.sync_all()).map_err(|e| cant_write(dir, &e))?;
+    drop(f);
+    // A running Ongaku can be renamed but not replaced: the old one is set aside, and Ongaku
+    // removes it the next time it starts. If the new one can't go in, the old one comes back.
+    let old = dir.join("Ongaku.exe.old");
+    let had = target.exists();
+    if had {
+        patient(|| std::fs::rename(&target, &old)).map_err(|e| format!("The Ongaku that's there couldn't be replaced ({e}). Close it, then try again."))?;
     }
-    std::fs::rename(&new, &target).map_err(|e| cant_write(dir, &e))?;
+    if let Err(e) = patient(|| std::fs::rename(&new, &target)) {
+        if had {
+            let _ = patient(|| std::fs::rename(&old, &target));
+        }
+        return Err(cant_write(dir, &e));
+    }
+    let _ = std::fs::remove_file(&old);
     // Installed somewhere new: the copy in the old folder goes (its uninstaller would now
     // remove this one).
     if let Some(old) = installed(&places.key).map(|i| i.dir).filter(|o| !same_file(o, dir)) {
@@ -150,29 +156,14 @@ pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Share
     }
 
     report(job, 0.6, "Adding the licences and the uninstaller");
-    let lic = dir.join("licenses");
-    std::fs::create_dir_all(&lic).map_err(|e| cant_write(dir, &e))?;
-    for (name, text) in LICENCES {
-        std::fs::write(lic.join(name), text).map_err(|e| cant_write(dir, &e))?;
-    }
+    licences::write(&dir.join("licenses")).map_err(|e| cant_write(dir, &e))?;
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let uninstaller = dir.join(UNINSTALLER);
     if !same_file(&me, &uninstaller) {
         std::fs::copy(&me, &uninstaller).map_err(|e| cant_write(dir, &e))?;
     }
 
-    report(job, 0.72, "Adding Ongaku to the Start menu");
-    for (on, folder) in [(opts.start_menu, &places.start_menu), (opts.desktop, &places.desktop)] {
-        let lnk = folder.join(LINK);
-        if on {
-            let _ = std::fs::create_dir_all(folder);
-            shortcut(&lnk, &target, "Music and audiobooks")?;
-        } else {
-            let _ = std::fs::remove_file(&lnk);
-        }
-    }
-
-    report(job, 0.86, "Registering with Windows");
+    report(job, 0.72, "Registering with Windows");
     let size_kb = (dir_size(dir) / 1024) as u32;
     let d = dir.display().to_string();
     reg::set(
@@ -180,7 +171,7 @@ pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Share
         &[
             ("DisplayName", reg::Val::S("Ongaku".into())),
             ("DisplayVersion", reg::Val::S(env!("CARGO_PKG_VERSION").into())),
-            ("Publisher", reg::Val::S("Ongaku".into())),
+            ("Publisher", reg::Val::S("invictus-1".into())),
             ("DisplayIcon", reg::Val::S(format!("{},0", target.display()))),
             ("InstallLocation", reg::Val::S(d.clone())),
             ("UninstallString", reg::Val::S(format!("\"{}\"", uninstaller.display()))),
@@ -192,6 +183,20 @@ pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Share
             ("NoRepair", reg::Val::D(1)),
         ],
     )?;
+
+    report(job, 0.86, "Adding Ongaku to the Start menu");
+    for (on, folder) in [(opts.start_menu, &places.start_menu), (opts.desktop, &places.desktop)] {
+        let lnk = folder.join(LINK);
+        if on {
+            let _ = std::fs::create_dir_all(folder);
+            // Windows may refuse one (Controlled folder access): Ongaku is installed all the same.
+            if let Err(e) = shortcut(&lnk, &target, "Music and audiobooks") {
+                report(job, 0.9, &e);
+            }
+        } else if shortcut_target(&lnk).is_some_and(|t| same_path(&t, &target)) {
+            let _ = std::fs::remove_file(&lnk);
+        }
+    }
     job.lock().unwrap().frac = 1.0;
     Ok(())
 }
@@ -207,7 +212,7 @@ pub fn uninstall(places: &Places, data: bool, job: &Shared) -> Result<(), String
     // Only ones that open this Ongaku: a shortcut of the listener's own stays.
     for folder in [&places.start_menu, &places.desktop] {
         let lnk = folder.join(LINK);
-        if shortcut_target(&lnk).is_some_and(|t| t.to_string_lossy().eq_ignore_ascii_case(&exe.to_string_lossy())) {
+        if shortcut_target(&lnk).is_some_and(|t| same_path(&t, &exe)) {
             let _ = std::fs::remove_file(&lnk);
         }
     }
@@ -238,12 +243,27 @@ fn remove_files(dir: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(dir.join(f));
     }
     let lic = dir.join("licenses");
-    for (name, _) in LICENCES {
+    for name in LICENCES.iter().map(|l| l.0).chain([licences::OLD]) {
         let _ = std::fs::remove_file(lic.join(name));
     }
     let _ = std::fs::remove_dir(&lic);
     let _ = std::fs::remove_dir(dir);
     Ok(())
+}
+
+/// Tries for two seconds: an antivirus often holds a new file for a moment.
+fn patient(mut f: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    for _ in 0..20 {
+        if f().is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    f()
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
 fn cant_write(dir: &Path, e: &std::io::Error) -> String {

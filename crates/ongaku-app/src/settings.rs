@@ -347,10 +347,44 @@ pub struct Sorting {
 }
 
 static NOTE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// settings.json is there but couldn't be read: nothing may be written over it.
+static FROZEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn note(msg: String) {
+/// Writes `file` whole: through a temporary file that has reached the disk before it takes the
+/// place, so neither a crash nor a power cut leaves half a file or an empty one.
+pub fn write_whole(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut tmp = file.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, file)
+}
+
+/// Reads a file another program (a backup, a virus scanner) may be holding for a moment.
+fn read_patiently(file: &Path) -> std::io::Result<Vec<u8>> {
+    let mut tries = 0;
+    loop {
+        match std::fs::read(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound && tries < 20 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            r => return r,
+        }
+    }
+}
+
+/// Keeps `msg` to tell the listener once the window is up.
+pub fn note(msg: String) {
     log::warn!("{msg}");
-    *NOTE.lock().unwrap() = Some(msg);
+    let mut n = NOTE.lock().unwrap();
+    *n = Some(match n.take() {
+        Some(before) => format!("{before}\n{msg}"),
+        None => msg,
+    });
 }
 
 /// What went wrong reading the settings, once (to tell the listener).
@@ -425,18 +459,24 @@ impl Settings {
 
     pub fn load_from(dir: &Path) -> Self {
         let json = dir.join("settings.json");
-        let bytes = match std::fs::read(&json) {
+        let bytes = match read_patiently(&json) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return std::fs::read_to_string(dir.join("settings.txt")).map_or_else(|_| Self::default(), |t| Self::from_txt(&t));
             }
             Err(e) => {
-                note(format!("settings.json couldn't be read ({e}), so Ongaku started with its defaults."));
+                FROZEN.store(true, std::sync::atomic::Ordering::Relaxed);
+                note(format!("settings.json couldn't be read ({e}), so Ongaku started with its defaults. Nothing you change is saved until it restarts."));
                 return Self::default();
             }
         };
         let text = String::from_utf8_lossy(&bytes);
+        // The last file that read well, for when this one is damaged.
+        let prev = dir.join("settings.json.prev");
         if let Ok(s) = serde_json::from_str::<Settings>(&text) {
+            if std::fs::read(&prev).ok().as_ref() != Some(&bytes) {
+                let _ = write_whole(&prev, &bytes);
+            }
             return s.clean();
         }
         // A hand edit went wrong: a copy of the file is kept to fix, and everything that still
@@ -445,6 +485,10 @@ impl Settings {
         match salvage(&text) {
             Some((s, dropped)) => {
                 note(format!("Part of settings.json couldn't be read ({}), so that part is back to its defaults. The file as it was is in settings.json.bad.", dropped.join(", ")));
+                s.clean()
+            }
+            None if let Some(s) = std::fs::read(&prev).ok().and_then(|b| serde_json::from_slice::<Settings>(&b).ok()) => {
+                note("settings.json was damaged, so Ongaku uses the settings from its start before. The damaged file is in settings.json.bad.".into());
                 s.clean()
             }
             None => {
@@ -503,10 +547,13 @@ impl Settings {
     /// Writes settings.json whole, through a temporary file, so a crash never leaves half a file.
     pub fn save_to(&self, dir: &Path) {
         let Ok(text) = serde_json::to_string_pretty(self) else { return };
+        let file = dir.join("settings.json");
+        if FROZEN.load(std::sync::atomic::Ordering::Relaxed) || std::fs::read(&file).is_ok_and(|old| old == text.as_bytes()) {
+            return;
+        }
         let _ = std::fs::create_dir_all(dir);
-        let tmp = dir.join("settings.json.tmp");
-        if std::fs::write(&tmp, text).is_ok() {
-            let _ = std::fs::rename(&tmp, dir.join("settings.json"));
+        if let Err(e) = write_whole(&file, text.as_bytes()) {
+            log::warn!("settings: {e}");
         }
     }
 
@@ -543,7 +590,12 @@ mod tests {
         assert_eq!(s.roots, good.roots);
         assert!(dir.join("settings.json.bad").is_file() && dir.join("settings.json").is_file());
         assert!(load_note().is_some_and(|n| n.contains("volume") && n.contains("look.glass")), "the note names what was left out");
-        // Not JSON at all: defaults, the file kept.
+        // Not JSON at all: the last good settings, or defaults; the file kept.
+        good.save_to(&dir);
+        assert_eq!(Settings::load_from(&dir).roots, good.roots);
+        std::fs::write(dir.join("settings.json"), [0u8; 300]).unwrap();
+        assert_eq!(Settings::load_from(&dir).roots, good.roots, "the copy of the last good file");
+        std::fs::remove_file(dir.join("settings.json.prev")).unwrap();
         std::fs::write(dir.join("settings.json"), "{ roots: oops").unwrap();
         assert_eq!(Settings::load_from(&dir).roots, Vec::<PathBuf>::new());
         assert!(dir.join("settings.json").is_file());
@@ -586,6 +638,7 @@ mod tests {
         assert_eq!(s.playback.bands[9], -3.0);
         assert_eq!(s.books.skip_back, 30);
         std::fs::write(d.join("settings.json"), "{ not json").unwrap();
+        std::fs::remove_file(d.join("settings.json.prev")).unwrap();
         assert_eq!(Settings::load_from(&d), Settings::default());
         assert!(d.join("settings.json.bad").exists(), "a broken file is kept aside, not overwritten");
         let _ = std::fs::remove_dir_all(&d);

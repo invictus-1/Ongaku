@@ -124,15 +124,15 @@ impl App {
         {
             d.done = Some(r);
         }
-        // Update now: in place (or the installer started) and restarted once it's in.
+        // Update now: in place and restarted once it's in.
         if self.updates.auto
             && let Some(d) = &self.updates.download
             && let Some(done) = &d.done
         {
             self.updates.auto = false;
             if let Ok(file) = done {
-                let (file, installer) = (file.clone(), d.asset.installer);
-                self.finish_update(ctx, file, installer);
+                let file = file.clone();
+                self.finish_update(ctx, file);
             }
         }
         if self.updates.download.as_ref().is_some_and(|d| d.done.is_none()) {
@@ -207,7 +207,7 @@ impl App {
         let _ = ui.interact(card, ui.scope_id().with("update-card"), Sense::click_and_drag());
         p.add(egui::Shape::rect_filled(card.translate(vec2(0.0, 6.0)).expand(2.0), t.c.corner, crate::theme::alpha(egui::Color32::BLACK, 0.18)));
         w::fill(&p, card, &t, t.c.corner, t.p.surface_raised);
-        p.rect_stroke(card, t.c.corner, Stroke::new(1.0, t.p.line_strong), egui::StrokeKind::Inside);
+        w::edge(&p, card, &t, t.c.corner, Stroke::new(1.0, t.p.line_strong));
         let x = card.left() + pad;
         let mut y = card.top() + pad;
         w::overline(&p, &t, "Update available", x, y + 7.0);
@@ -237,7 +237,7 @@ impl App {
         match state {
             None => {
                 let (go, gr) = w::button(ui, &mut self.icons, &t, "update-card-go", pos2(x, y), "Update now", Some("check"), true);
-                if go.on_hover_text(if asset.installer { "Downloads it, then runs its installer" } else { "Downloads it, then restarts Ongaku" }).clicked() {
+                if go.on_hover_text("Downloads it, then restarts Ongaku").clicked() {
                     self.updates.auto = true;
                     self.start_download(&ctx, &rel);
                 }
@@ -259,17 +259,16 @@ impl App {
                 w::fill(&p, Rect::from_min_size(bar.min, vec2(bar.width() * k, bar.height())), &t, 4.0, t.p.accent);
                 let mb = |b: u64| b as f64 / 1_048_576.0;
                 w::put(&p, w::line(&p, &format!("{:.1} of {:.1} MB", mb(got), mb(size.max(asset.size))), w::mono(12.0), t.p.ink_muted, 120.0), bar.right() + 12.0, bar.center().y);
-                let what = if self.updates.auto { if asset.installer { "Downloading, then the installer opens" } else { "Downloading, then Ongaku restarts" } } else { "Downloading" };
+                let what = if self.updates.auto { "Downloading, then Ongaku restarts" } else { "Downloading" };
                 w::put(&p, w::line(&p, what, w::font(12.0), t.p.ink_faint, inner_w), x, y + 36.0 + 12.0);
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
             Some((Some(Ok(file)), _, _)) => {
                 // In, but not on its way (downloaded from Settings): finish here too.
-                let label = if asset.installer { "Run the installer" } else { "Restart to finish" };
+                let label = "Restart to finish";
                 let (go, gr) = w::button(ui, &mut self.icons, &t, "update-card-restart", pos2(x, y), label, Some("check"), true);
                 if go.clicked() {
-                    let installer = self.updates.download.as_ref().map_or(asset.installer, |d| d.asset.installer);
-                    self.finish_update(&ctx, file, installer);
+                    self.finish_update(&ctx, file);
                 }
                 let (l, _) = w::button(ui, &mut self.icons, &t, "update-card-later", pos2(gr.right() + SPACE_2, y), "Later", None, false);
                 later |= l.clicked();
@@ -303,12 +302,12 @@ impl App {
 
     fn start_download(&mut self, ctx: &egui::Context, rel: &Release) {
         let Some(a) = rel.asset.clone() else { return };
-        let keep = a.clone();
+        let (keep, version) = (a.clone(), rel.label());
         let got = Arc::new(AtomicU64::new(0));
         let (tx, rx) = crossbeam_channel::bounded(1);
         let (g, ctx) = (got.clone(), ctx.clone());
         let _ = std::thread::Builder::new().name("ongaku-download".into()).spawn(move || {
-            let r = update::destination(&a).and_then(|dest| update::download(&a, &dest, &g).map(|_| dest));
+            let r = update::destination().and_then(|dest| update::download(&a, &version, &dest, &g).map(|_| dest));
             let _ = tx.send(r);
             ctx.request_repaint();
         });
@@ -316,24 +315,19 @@ impl App {
         self.updates.download = Some(Download { size: asset.size, asset, got, rx, done: None });
     }
 
-    /// Puts the new version in place (or runs its setup) and starts it; this one closes.
-    fn finish_update(&mut self, ctx: &egui::Context, file: PathBuf, installer: bool) {
-        self.listen_write();
-        self.save_book();
-        self.save_session();
+    /// Puts the new version in place and starts it; this one closes.
+    fn finish_update(&mut self, ctx: &egui::Context, file: PathBuf) {
         self.save_settings();
-        let start = if installer {
-            file
-        } else {
-            let Ok(exe) = std::env::current_exe() else { return };
-            if let Err(e) = update::swap(&file, &exe) {
-                if let Some(d) = &mut self.updates.download {
-                    d.done = Some(Err(e));
-                }
-                return;
-            }
-            exe
-        };
+        self.save_all();
+        let (Ok(start), Some(d)) = (std::env::current_exe(), &mut self.updates.download) else { return };
+        // It may have waited a while for the click: still the file that was checked?
+        let placed = if update::unchanged(&file, &d.asset) { update::swap(&file, &start) } else { Err("the download changed after it was checked, so it wasn't used".into()) };
+        if let Err(e) = placed {
+            d.done = Some(Err(e));
+            return;
+        }
+        // The new one opens its own window instead of handing over to this one.
+        crate::single::close();
         match std::process::Command::new(&start).spawn() {
             Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(e) => {
@@ -372,6 +366,16 @@ impl App {
         ) {
             self.settings.startup.check_updates = !self.settings.startup.check_updates;
         }
+        let about = "Free under the GPLv3 with extra terms, from github.com/invictus-1/Ongaku. If you paid someone for it, the money didn't go to the people who made it.";
+        let r = self.pref_row(ui, "Licences", about, 170.0);
+        let (resp, _) = w::button(ui, &mut self.icons, &t, "licences", pos2(r.right() - 156.0, r.top()), "Open licences", Some("folder"), false);
+        if resp.clicked() {
+            let dir = crate::store::data_dir().join("licenses");
+            match crate::licences::write(&dir) {
+                Ok(()) => drop(std::process::Command::new(crate::dlls::windows_exe("explorer.exe")).arg(dir).spawn()),
+                Err(e) => self.toast(&format!("Couldn't write the licences: {e}"), None),
+            }
+        }
         let rel = match &self.updates.result {
             Some((Ok(Some(r)), _)) if r.newer() => r.clone(),
             _ => return,
@@ -386,7 +390,7 @@ impl App {
         let notes_h: f32 = galleys.iter().map(|g| g.size().y.max(8.0) + 4.0).sum::<f32>() + if notes.len() > shown.len() { 22.0 } else { 0.0 };
         let (card, _) = ui.allocate_exact_size(vec2(wdt, 20.0 + 36.0 + 22.0 + SPACE_3 + notes_h + SPACE_3 + 44.0 + 20.0), Sense::hover());
         w::fill(&p, card, &t, t.c.corner, t.p.surface);
-        p.rect_stroke(card, t.c.corner, Stroke::new(1.0, t.p.line_strong), egui::StrokeKind::Inside);
+        w::edge(&p, card, &t, t.c.corner, Stroke::new(1.0, t.p.line_strong));
         let x = card.left() + 20.0;
         let mut y = card.top() + 20.0;
         let title = w::display(&p, &t, &format!("Ongaku {}", rel.label()), 26.0, x, y, wdt - 40.0, t.p.accent_ink);
@@ -411,8 +415,8 @@ impl App {
                 w::put(&p, w::line(&p, "This release has nothing for Ongaku to install.", w::font(13.0), t.p.ink_muted, 360.0), x, y + 18.0);
                 x + 370.0
             }
-            (Some(a), None) => {
-                let label = if a.installer { "Download and install" } else { "Download and update" };
+            (Some(_), None) => {
+                let label = "Download and update";
                 let (go, gr) = w::button(ui, &mut self.icons, &t, "update-go", at, label, Some("chevron-down"), true);
                 if go.clicked() {
                     self.start_download(&ctx, &rel);
@@ -429,12 +433,11 @@ impl App {
                 w::put(&p, w::line(&p, &format!("{:.1} of {:.1} MB", mb(got), mb(size.max(a.size))), w::mono(12.0), t.p.ink_muted, 200.0), bar.right() + 12.0, bar.center().y);
                 bar.right() + 160.0
             }
-            (Some(a), Some((Some(Ok(file)), _, _))) => {
-                let label = if a.installer { "Run the installer" } else { "Restart to finish" };
+            (Some(_), Some((Some(Ok(file)), _, _))) => {
+                let label = "Restart to finish";
                 let (go, gr) = w::button(ui, &mut self.icons, &t, "update-restart", at, label, Some("check"), true);
                 if go.clicked() {
-                    let installer = self.updates.download.as_ref().map_or(a.installer, |d| d.asset.installer);
-                    self.finish_update(&ctx, file, installer);
+                    self.finish_update(&ctx, file);
                 }
                 gr.right() + SPACE_2
             }
@@ -450,7 +453,7 @@ impl App {
         if !page.is_empty() {
             let (gh, _) = w::button(ui, &mut self.icons, &t, "update-page", pos2(gh_x, y), "See on GitHub", None, false);
             if gh.clicked() && page.starts_with("https://github.com/") {
-                let _ = std::process::Command::new("explorer").arg(&page).spawn();
+                let _ = std::process::Command::new(crate::dlls::windows_exe("explorer.exe")).arg(&page).spawn();
             }
         }
     }
@@ -465,7 +468,7 @@ impl App {
             notes: "## New\n- Lyrics in the Deck, from .lrc files and tags\n- Smart playlists that fill themselves\n- Wrapped: your year in music\n\n## Fixed\n- The volume pill no longer flickers on hover".into(),
             date: "2026-12-05".into(),
             page: String::new(),
-            asset: Some(update::Asset { name: "Ongaku.exe".into(), url: String::new(), size: 24 << 20, sha256: None, installer: false }),
+            asset: Some(update::Asset { name: "Ongaku.exe".into(), url: String::new(), size: 24 << 20, sha256: String::new() }),
         };
         self.updates.result = Some((Ok(Some(rel)), Instant::now()));
     }

@@ -121,7 +121,10 @@ enum Repeat {
 enum Undo {
     Playlist(Playlist, usize),
     Items(i64, Vec<PathBuf>),
-    Queue(Vec<usize>, Option<usize>),
+    /// A song taken out of the queue, and where it was.
+    Queue(PathBuf, usize),
+    /// Playlists an import changed, as they were.
+    Lists(Vec<(i64, Vec<PathBuf>)>),
     Liked(PathBuf),
     Bookmark(Bookmark),
     /// "Back to …" after a long jump in a book.
@@ -163,6 +166,33 @@ use crate::perf::{Perf, mb};
 type SmartCache = std::collections::HashMap<i64, (u64, std::sync::Arc<Vec<usize>>)>;
 
 pub struct App {
+    ctx: egui::Context,
+    /// What later Ongakus were asked to open, and what waits for the library to load.
+    inbox: Receiver<PathBuf>,
+    to_open: Vec<PathBuf>,
+    /// Opened songs that are being read into the library, to play once they are in it.
+    play_when_loaded: Vec<PathBuf>,
+    /// Settings changed and not yet written, since when.
+    unsaved: std::cell::Cell<Option<Instant>>,
+    /// The queue as last saved, and when the place in the song was.
+    saved_queue: Option<Vec<usize>>,
+    place_saved: Instant,
+    /// The order before shuffling, to go back to.
+    unshuffled: Vec<PathBuf>,
+    /// Something has been heard since the queue was last started over.
+    heard: bool,
+    /// The volume to unmute to.
+    unmute: f32,
+    /// The cover Windows' media overlay is waiting for, and the last one read for it.
+    cover_job: Option<(PathBuf, Receiver<Option<Vec<u8>>>)>,
+    cover_got: Option<(PathBuf, Option<Vec<u8>>)>,
+    /// Rescans in a row that found nothing new, and when the last one ended.
+    idle_scans: u32,
+    last_scan: Option<Instant>,
+    /// A text field or a menu was open at the end of the last frame (Esc only closes that).
+    was_busy: bool,
+    /// The pointer or a key moved since the sleep timer last looked.
+    stirred: bool,
     /// The theme as drawn: `base` with the listener's look (visualizer, glow, glass, accent).
     t: Theme,
     /// The theme chosen, built in or custom.
@@ -226,6 +256,7 @@ pub struct App {
     /// once they arrive (the self-test), a picture being saved and where its card was drawn.
     wrapped: Option<wrapped::WrappedView>,
     wrapped_job: Option<wrapped::WrappedJob>,
+    wrapped_failed: bool,
     wrapped_slide: usize,
     wrapped_goto: Option<&'static str>,
     wrapped_saved: Option<Receiver<Result<String, String>>>,
@@ -263,7 +294,7 @@ pub struct App {
     seek_drag: Option<f32>,
     output: Option<OutputInfo>,
     toast: Option<Toast>,
-    last_timeline: Instant,
+    last_timeline: Option<Instant>,
     restored: bool,
     /// A self-test run: nothing it does is saved (`selftest` is taken out while a step runs, so it
     /// can't be the check).
@@ -321,7 +352,7 @@ fn logo_svg(t: &Theme) -> String {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, folders: Vec<PathBuf>, selftest: Option<PathBuf>, t0: Instant) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, open: Vec<PathBuf>, selftest: Option<PathBuf>, t0: Instant) -> Self {
         let ctx = cc.egui_ctx.clone();
         crate::perf::mark("App::new begins (window and GL ready)");
         theme::install_fonts(&ctx);
@@ -345,6 +376,8 @@ impl App {
         let base = themes.iter().find(|t| t.id == settings.theme).copied().unwrap_or_else(|| Theme::get(0));
         let t = base.with_look(&settings.look);
         theme::apply_visuals(&ctx, &t);
+        // Ctrl+0 is a theme, and the size has its own setting.
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
         ctx.set_zoom_factor(settings.look.size as f32 / 100.0);
         lists::set_compact(settings.look.compact);
 
@@ -374,15 +407,21 @@ impl App {
         let media = None;
 
         crate::perf::mark("hotkeys set up");
-        let store = Store::open().map_err(|e| log::error!("library store: {e:#}")).ok();
+        // Before any other thread opens it: a damaged library is repaired here.
+        let (store, trouble) = Store::open_or_repair(&crate::store::data_dir());
+        if let Some(msg) = trouble {
+            crate::settings::note(msg);
+        }
         crate::perf::mark("library store opened");
         let (liked_order, playlists) = match &store {
             Some(s) => (s.liked().unwrap_or_default(), s.playlists().unwrap_or_default()),
             None => (Vec::new(), Vec::new()),
         };
-        let roots = if folders.is_empty() { settings.roots.clone() } else { folders };
-        if selftest.is_none() && !roots.is_empty() {
-            settings.roots = roots.clone();
+        // The self-test reads the folders it is given; otherwise they are opened once the library is in.
+        let (roots, to_open) = if selftest.is_some() { (open, Vec::new()) } else { (settings.roots.clone(), open) };
+        let (inbox_tx, inbox) = crossbeam_channel::unbounded();
+        if selftest.is_none() {
+            crate::single::listen(inbox_tx, ctx.clone());
         }
         let spec = crate::library::BookSpec { roots: settings.book_roots.clone(), albums: store.as_ref().and_then(|s| s.book_albums().ok()).unwrap_or_default() };
         let loader = Some(crate::library::load(roots, spec, ctx.clone()));
@@ -402,7 +441,24 @@ impl App {
             None => Tab::Queue,
         };
 
+        let modes = store.as_ref().filter(|_| selftest.is_none()).and_then(|s| s.get("modes")).unwrap_or_default();
         let mut app = Self {
+            ctx: ctx.clone(),
+            inbox,
+            to_open,
+            play_when_loaded: Vec::new(),
+            unsaved: Default::default(),
+            saved_queue: None,
+            place_saved: Instant::now(),
+            unshuffled: Vec::new(),
+            heard: false,
+            unmute: 0.8,
+            cover_job: None,
+            cover_got: None,
+            idle_scans: 0,
+            last_scan: None,
+            was_busy: false,
+            stirred: false,
             t,
             base,
             themes,
@@ -445,6 +501,7 @@ impl App {
             updates: Default::default(),
             wrapped: None,
             wrapped_job: None,
+            wrapped_failed: false,
             wrapped_slide: 0,
             wrapped_goto: None,
             wrapped_saved: None,
@@ -471,12 +528,12 @@ impl App {
             tab,
             deck_filter: String::new(),
             deck_menu: false,
-            shuffle: false,
-            repeat: Repeat::Off,
+            shuffle: modes.contains("shuffle"),
+            repeat: if modes.contains("all") { Repeat::All } else if modes.contains("one") { Repeat::One } else { Repeat::Off },
             seek_drag: None,
             output: None,
             toast: None,
-            last_timeline: Instant::now(),
+            last_timeline: None,
             restored: false,
             testing: {
                 if selftest.is_some() {
@@ -620,9 +677,9 @@ impl App {
         match id {
             "toggle" => self.toggle(),
             "next" if book.is_some() => self.book_chapter_step(1),
-            "next" => self.player.next(),
+            "next" => self.next_song(),
             "previous" if book.is_some() => self.book_chapter_step(-1),
-            "previous" => self.player.prev(),
+            "previous" => self.previous_song(),
             "forward" if book.is_some() => self.book_skip(5.0),
             "forward" => self.player.seek(self.status.position + 5.0),
             "back" if book.is_some() => self.book_skip(-5.0),
@@ -667,10 +724,34 @@ impl App {
         }
     }
 
+    /// Notes that the settings changed; they are written a moment later, so dragging a slider
+    /// doesn't write the file on every frame.
     pub(crate) fn save_settings(&self) {
-        if !self.testing {
-            self.settings.save();
+        if !self.testing && self.unsaved.get().is_none() {
+            self.unsaved.set(Some(Instant::now()));
         }
+    }
+
+    /// Writes changed settings, once they have rested or at once with `now`.
+    fn write_settings(&self, now: bool) {
+        const REST: Duration = Duration::from_millis(700);
+        let Some(at) = self.unsaved.get() else { return };
+        if now || at.elapsed() >= REST {
+            self.unsaved.set(None);
+            self.settings.save();
+        } else {
+            self.ctx.request_repaint_after(REST - at.elapsed().min(REST));
+        }
+    }
+
+    /// Everything to keep, before closing or restarting.
+    pub(crate) fn save_all(&mut self) {
+        // Fresh: minimized, the last look at the player may be a second old.
+        self.status = self.player.status();
+        self.listen_write();
+        self.save_book();
+        self.save_session();
+        self.write_settings(true);
     }
 
     pub(crate) fn current(&self) -> Option<usize> {
@@ -684,14 +765,16 @@ impl App {
                 self.history.remove(0);
             }
             self.view = v;
-            // A smart playlist's rules close when its page is left.
+            // A smart playlist's rules close when its page is left, and so does recording keys.
             self.smart_edit = None;
+            self.prefs.capture = None;
         }
     }
 
     fn back(&mut self) {
         if let Some(v) = self.history.pop() {
             self.view = v;
+            self.prefs.capture = None;
         }
     }
 
@@ -743,7 +826,9 @@ impl App {
         self.leave_book();
         let mut list = list;
         let mut start = start.min(list.len() - 1);
+        self.unshuffled.clear();
         if self.shuffle {
+            self.unshuffled = list.iter().map(|&i| self.lib.tracks[i].path.clone()).collect();
             let first = list.remove(start);
             shuffle(&mut list);
             list.insert(0, first);
@@ -752,8 +837,76 @@ impl App {
         let paths = list.iter().map(|&i| self.lib.tracks[i].path.clone()).collect();
         self.queue = list;
         self.qpos = Some(start);
+        self.player.set_strict(false);
         self.player.set_queue(paths, start);
         self.player.play();
+    }
+
+    /// The queue changed after the song playing: tells the player, and saves it.
+    fn queue_edited(&mut self) {
+        self.rev += 1;
+        self.player.edit_queue(self.queue_paths());
+        self.save_session();
+    }
+
+    /// The next song; after the last, the first again when repeating all.
+    pub(crate) fn next_song(&mut self) {
+        if self.repeat == Repeat::All && self.qpos.is_some_and(|q| q + 1 >= self.queue.len()) {
+            self.player.jump(0);
+        } else {
+            self.player.next();
+        }
+        self.jumped();
+    }
+
+    pub(crate) fn previous_song(&mut self) {
+        self.player.prev();
+        self.jumped();
+    }
+
+    /// Shows the song jumped to now: while paused, the player only reports it once it is heard.
+    fn jumped(&mut self) {
+        self.status = self.player.status();
+        if self.book.is_none() && self.status.track.is_some() && self.status.track != self.qpos {
+            self.qpos = self.status.track;
+            self.media_now_playing(false);
+        }
+    }
+
+    /// Shuffle on mixes what is coming up; off puts it back in its order.
+    pub(crate) fn set_shuffle(&mut self, on: bool) {
+        self.shuffle = on;
+        self.save_modes();
+        let Some(at) = self.qpos.map(|q| q + 1).filter(|&a| a < self.queue.len()) else { return };
+        if on {
+            self.unshuffled = self.queue_paths();
+            shuffle(&mut self.queue[at..]);
+        } else {
+            let was: std::collections::HashMap<&std::path::Path, usize> = self.unshuffled.iter().enumerate().map(|(i, p)| (p.as_path(), i)).collect();
+            let tracks = &self.lib.tracks;
+            self.queue[at..].sort_by_key(|&i| was.get(tracks[i].path.as_path()).copied().unwrap_or(usize::MAX));
+        }
+        self.queue_edited();
+    }
+
+    pub(crate) fn save_modes(&self) {
+        if let Some(s) = self.store.as_ref().filter(|_| !self.testing) {
+            let repeat = match self.repeat {
+                Repeat::Off => "",
+                Repeat::All => "all",
+                Repeat::One => "one",
+            };
+            let _ = s.set("modes", &format!("{} {repeat}", if self.shuffle { "shuffle" } else { "" }));
+        }
+    }
+
+    /// Queueing songs while a book plays would end the book: says so instead. True if it did.
+    fn book_in_the_way(&mut self) -> bool {
+        let busy = self.book_index().is_some() && self.status.state != State::Stopped;
+        if busy {
+            self.toast("A book is playing. Double-click a song to switch to music.", None);
+        }
+        busy
     }
 
     fn queue_paths(&self) -> Vec<PathBuf> {
@@ -762,25 +915,30 @@ impl App {
 
     /// Puts `tracks` right after the one playing.
     pub(crate) fn play_next(&mut self, tracks: Vec<usize>) {
+        if self.book_in_the_way() {
+            return;
+        }
         if self.queue.is_empty() || self.qpos.is_none() {
             return self.play_list(tracks, 0);
         }
         let at = self.qpos.unwrap_or(0) + 1;
         let n = tracks.len();
+        let at = at.min(self.queue.len());
         self.queue.splice(at..at, tracks);
-        self.rev += 1;
-        self.player.edit_queue(self.queue_paths());
+        self.queue_edited();
         self.toast(&format!("{} will play next", crate::library::count(n, "song", "songs")), None);
     }
 
     pub(crate) fn add_to_queue(&mut self, tracks: Vec<usize>) {
+        if self.book_in_the_way() {
+            return;
+        }
         if self.queue.is_empty() || self.qpos.is_none() {
             return self.play_list(tracks, 0);
         }
         let n = tracks.len();
         self.queue.extend(tracks);
-        self.rev += 1;
-        self.player.edit_queue(self.queue_paths());
+        self.queue_edited();
         self.toast(&format!("Added {} to the queue", crate::library::count(n, "song", "songs")), None);
     }
 
@@ -790,15 +948,16 @@ impl App {
             // What has played and what is playing stay; only upcoming songs can go.
             return;
         }
-        let before = self.queue.clone();
-        self.queue.remove(pos);
-        self.rev += 1;
-        self.player.edit_queue(self.queue_paths());
-        self.toast("Removed from queue", Some(Undo::Queue(before, self.qpos)));
+        let gone = self.queue.remove(pos);
+        self.queue_edited();
+        self.toast("Removed from queue", Some(Undo::Queue(self.lib.tracks[gone].path.clone(), pos)));
     }
 
     fn on_track(&mut self, i: usize) {
         self.play_serial += 1;
+        self.heard = true;
+        // A jump made since the player said so counts for more.
+        let i = self.player.status().track.unwrap_or(i);
         if let Some(now) = &mut self.book {
             now.file = i;
             self.book_media();
@@ -809,8 +968,29 @@ impl App {
             return;
         }
         self.media_now_playing(true);
-        self.last_timeline = Instant::now() - Duration::from_secs(60);
+        self.last_timeline = None;
         self.save_session();
+    }
+
+    /// A cover for the media overlay read from the song itself. Big files on slow drives take a
+    /// while, so it is read on a worker, and the overlay is filled in when it arrives.
+    pub(crate) fn overlay_cover(&mut self, path: &std::path::Path) -> Option<Vec<u8>> {
+        if let Some((p, art)) = &self.cover_got
+            && p == path
+        {
+            return art.clone();
+        }
+        if self.cover_job.as_ref().is_none_or(|j| j.0 != path) {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let (file, ctx) = (path.to_path_buf(), self.ctx.clone());
+            let _ = std::thread::Builder::new().name("ongaku-cover".into()).spawn(move || {
+                let art = std::panic::catch_unwind(|| crate::library::cover_bytes(&file)).unwrap_or_default();
+                let _ = tx.send(art);
+                ctx.request_repaint();
+            });
+            self.cover_job = Some((path.to_path_buf(), rx));
+        }
+        None
     }
 
     /// Tells Windows' media overlay what is playing (`starting`: a track has just begun).
@@ -819,9 +999,11 @@ impl App {
             self.book_media();
             return;
         }
-        let (Some(m), Some(cur)) = (&self.media, self.current()) else { return };
+        let (true, Some(cur)) = (self.media.is_some(), self.current()) else { return };
+        let (album, path) = (self.lib.tracks[cur].album_index, self.lib.tracks[cur].path.clone());
+        let art = self.cover(album).and_then(crate::art::cached_large).or_else(|| self.overlay_cover(&path));
+        let Some(m) = &self.media else { return };
         let tr = &self.lib.tracks[cur];
-        let art = self.cover(tr.album_index).and_then(crate::art::cached_large).or_else(|| crate::library::cover_bytes(&tr.path));
         let _ = m.set_track(&MediaTrack { title: &tr.title, artist: &tr.artist, album: &tr.album, art: art.as_deref() });
         let _ = m.set_playback(match self.status.state {
             _ if starting => Playback::Playing,
@@ -899,7 +1081,7 @@ impl App {
 
     pub(crate) fn new_playlist(&mut self, tracks: &[usize]) -> i64 {
         let n = (1..).find(|n| !self.playlists.iter().any(|p| p.name == format!("Playlist {n}"))).unwrap_or(1);
-        let p = Playlist { id: 0, name: format!("Playlist {n}"), items: tracks.iter().map(|&i| self.lib.tracks[i].path.clone()).collect(), rules: None };
+        let p = Playlist { name: format!("Playlist {n}"), items: tracks.iter().map(|&i| self.lib.tracks[i].path.clone()).collect(), ..Default::default() };
         self.push_playlist(p)
     }
 
@@ -925,6 +1107,13 @@ impl App {
         let name = p.name.clone();
         self.save_playlist(id);
         self.toast(&format!("Added to {name}"), None);
+    }
+
+    /// The place in the playlist's items of its `row`th song on screen: songs the library can't
+    /// find are kept in the list but not shown.
+    pub(crate) fn playlist_item(&self, id: i64, row: usize) -> Option<usize> {
+        let p = self.playlists.iter().find(|p| p.id == id)?;
+        p.items.iter().enumerate().filter(|(_, f)| self.lib.find(f).is_some()).nth(row).map(|(i, _)| i)
     }
 
     pub(crate) fn remove_from_playlist(&mut self, id: i64, row: usize) {
@@ -1021,10 +1210,24 @@ impl App {
     fn undo(&mut self, u: Undo) {
         self.rev += 1;
         match u {
-            Undo::Playlist(p, pos) => {
-                let id = p.id;
-                self.playlists.insert(pos.min(self.playlists.len()), p);
-                self.save_playlist(id);
+            Undo::Playlist(mut p, pos) => {
+                // Its number may have gone to a playlist made since.
+                if self.playlists.iter().any(|o| o.id == p.id) {
+                    p.id = 0;
+                }
+                let pos = pos.min(self.playlists.len());
+                if let Some(id) = self.store.as_ref().and_then(|s| s.save_playlist(&p, pos).ok()) {
+                    p.id = id;
+                }
+                self.playlists.insert(pos, p);
+            }
+            Undo::Lists(lists) => {
+                for (id, items) in lists {
+                    if let Some(p) = self.playlists.iter_mut().find(|p| p.id == id) {
+                        p.items = items;
+                    }
+                    self.save_playlist(id);
+                }
             }
             Undo::Items(id, items) => {
                 if let Some(p) = self.playlists.iter_mut().find(|p| p.id == id) {
@@ -1032,10 +1235,12 @@ impl App {
                 }
                 self.save_playlist(id);
             }
-            Undo::Queue(q, pos) => {
-                self.queue = q;
-                self.qpos = pos;
-                self.player.edit_queue(self.queue_paths());
+            Undo::Queue(path, pos) => {
+                if let (Some(i), Some(q), None) = (self.lib.find(&path), self.qpos, &self.book) {
+                    let at = pos.max(q + 1).min(self.queue.len());
+                    self.queue.insert(at, i);
+                    self.queue_edited();
+                }
             }
             Undo::Liked(path) => self.toggle_like(&path),
             Undo::Bookmark(m) => self.restore_bookmark(m),
@@ -1054,6 +1259,8 @@ impl App {
     // ---------- the library arriving ----------
 
     fn poll(&mut self, ctx: &egui::Context) {
+        // Before a new library arrives: these speak of the queue as it was.
+        self.player_events();
         let mut msgs = Vec::new();
         if let Some(l) = &self.loader {
             while let Ok(m) = l.rx.try_recv() {
@@ -1070,20 +1277,73 @@ impl App {
                     if let Some(st) = &mut self.selftest {
                         st.log += &format!("rescan: {changed} changed ({added} new, {removed} gone) in {ms} ms\n");
                     }
+                    self.last_scan = Some(Instant::now());
                     if std::mem::take(&mut self.watch_scan) && changed > 0 {
                         self.toast(&watch_note(added, removed, changed - added - removed), None);
+                        self.idle_scans = 0;
+                    } else {
+                        self.idle_scans += 1;
                     }
+                    self.play_opened(true);
                 }
             }
         }
         self.watch(ctx);
+        self.media_events();
+        let prev_state = self.status.state;
+        self.status = self.player.status();
+        // Crossfade, but never between a book's parts.
+        let fade = if self.book.is_some() { 0.0 } else { self.settings.playback.crossfade };
+        self.player.set_crossfade(fade, self.settings.playback.crossfade_albums);
+        self.player.set_repeat_one(self.repeat == Repeat::One && self.book.is_none());
+        // The place in the song, now and then: Windows shutting down gives no last chance.
+        if self.status.state == State::Playing && self.book.is_none() && self.place_saved.elapsed() > Duration::from_secs(15) {
+            self.save_session();
+        }
+        // A book's place: every few seconds while playing, and at once on pause.
+        if self.book.is_some() {
+            let playing = self.status.state == State::Playing;
+            if (prev_state == State::Playing && !playing) || (playing && self.book_saved.elapsed() > books::SAVE_EVERY) {
+                self.save_book();
+            }
+            self.sleep_tick();
+        }
+        if let Some(m) = &self.media {
+            if prev_state != self.status.state {
+                let _ = m.set_playback(match self.status.state {
+                    State::Playing => Playback::Playing,
+                    State::Paused => Playback::Paused,
+                    State::Stopped => Playback::Stopped,
+                });
+            }
+            if self.last_timeline.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+                if let Some(b) = self.book_index() {
+                    self.last_timeline = Some(Instant::now());
+                    let _ = m.set_timeline(self.book_pos(), self.lib.books[b].duration);
+                } else if self.current().is_some() {
+                    self.last_timeline = Some(Instant::now());
+                    let _ = m.set_timeline(self.status.position, self.status.duration.unwrap_or(0.0));
+                }
+            }
+        }
+        self.to_open.extend(self.inbox.try_iter());
+        if self.loaded && !self.to_open.is_empty() {
+            let open = std::mem::take(&mut self.to_open);
+            self.open_paths(ctx, open);
+        }
+    }
+
+    fn player_events(&mut self) {
         while let Ok(e) = self.player.events().try_recv() {
             match e {
                 Event::TrackChanged(i) => self.on_track(i),
-                Event::QueueEnded if self.book.is_some() => self.book_finished(),
-                Event::QueueEnded => {
+                Event::QueueEnded { failed } if self.book.is_some() => self.book_ended(failed),
+                Event::QueueEnded { .. } => {
                     let next = self.qpos.map(|q| q + 1).filter(|&n| n < self.queue.len());
+                    // Starting over when nothing could be played would go round forever.
+                    let heard = std::mem::take(&mut self.heard);
                     match (next, self.repeat) {
+                        _ if !heard => {}
                         // Songs were added after the queue had finished reading ahead.
                         (Some(n), _) => {
                             let paths = self.queue_paths();
@@ -1092,10 +1352,6 @@ impl App {
                         (None, Repeat::All) if !self.queue.is_empty() => {
                             let paths = self.queue_paths();
                             self.player.set_queue(paths, 0);
-                        }
-                        (None, Repeat::One) if self.current().is_some() => {
-                            let paths = self.queue_paths();
-                            self.player.set_queue(paths, self.qpos.unwrap_or(0));
                         }
                         _ => {
                             if let Some(m) = &self.media {
@@ -1118,6 +1374,17 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The media overlay: covers read for it, and the keys pressed in it.
+    fn media_events(&mut self) {
+        if let Some((path, rx)) = &self.cover_job
+            && let Ok(art) = rx.try_recv()
+        {
+            self.cover_got = Some((path.clone(), art));
+            self.cover_job = None;
+            self.media_now_playing(false);
+        }
         if self.media.is_none()
             && let Ok(m) = self.media_ready.try_recv()
         {
@@ -1127,6 +1394,7 @@ impl App {
         while let Ok(c) = self.media_rx.try_recv() {
             if let Some(b) = self.book_index() {
                 match c {
+                    Command::Play if self.status.state == State::Stopped => self.toggle(),
                     Command::Play => self.player.play(),
                     Command::Pause | Command::Stop => self.player.pause(),
                     Command::Toggle => self.toggle(),
@@ -1137,56 +1405,31 @@ impl App {
                 continue;
             }
             match c {
+                Command::Play if self.status.state == State::Stopped => self.toggle(),
                 Command::Play => self.player.play(),
                 Command::Pause | Command::Stop => self.player.pause(),
-                Command::Toggle => self.player.toggle(),
-                Command::Next => self.player.next(),
-                Command::Previous => self.player.prev(),
+                Command::Toggle => self.toggle(),
+                Command::Next => self.next_song(),
+                Command::Previous => self.previous_song(),
                 Command::Seek(s) => self.player.seek(s),
             }
         }
-        let prev_state = self.status.state;
-        self.status = self.player.status();
-        // Crossfade, but never between a book's parts.
-        let fade = if self.book.is_some() { 0.0 } else { self.settings.playback.crossfade };
-        self.player.set_crossfade(fade, self.settings.playback.crossfade_albums);
-        // A book's place: every few seconds while playing, and at once on pause.
-        if self.book.is_some() {
-            let playing = self.status.state == State::Playing;
-            if (prev_state == State::Playing && !playing) || (playing && self.book_saved.elapsed() > books::SAVE_EVERY) {
-                self.save_book();
-            }
-            self.sleep_tick(ctx);
-        }
-        if let Some(m) = &self.media {
-            if prev_state != self.status.state {
-                let _ = m.set_playback(match self.status.state {
-                    State::Playing => Playback::Playing,
-                    State::Paused => Playback::Paused,
-                    State::Stopped => Playback::Stopped,
-                });
-            }
-            if self.last_timeline.elapsed() > Duration::from_secs(5) {
-                if let Some(b) = self.book_index() {
-                    self.last_timeline = Instant::now();
-                    let _ = m.set_timeline(self.book_pos(), self.lib.books[b].duration);
-                } else if self.current().is_some() {
-                    self.last_timeline = Instant::now();
-                    let _ = m.set_timeline(self.status.position, self.status.duration.unwrap_or(0.0));
-                }
-            }
-        }
-        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        if !dropped.is_empty() {
-            self.add_folders(ctx, dropped);
-        }
     }
+
 
     /// Takes a newly built library, keeping the queue, the view and selections pointing at the
     /// same songs, albums and folders.
     fn apply_library(&mut self, new: Library) {
         self.rev += 1;
+        self.saved_queue = None;
+        self.lists.active = None;
+        // These hold places in the old library.
+        self.stats_view = None;
+        self.wrapped = None;
+        self.status = self.player.status();
+        let (reading, playing) = (self.book_index().map(|b| (b, self.place(b))), self.status.state);
         let old = std::mem::replace(&mut self.lib, new);
+        self.carry_books(&old, reading, playing);
         let map = |i: usize| old.tracks.get(i).and_then(|t| self.lib.find(&t.path));
         if !old.tracks.is_empty() {
             let mut q = Vec::with_capacity(self.queue.len());
@@ -1199,8 +1442,29 @@ impl App {
                     q.push(n);
                 }
             }
+            let lost = q.len() < self.queue.len();
+            let before = self.qpos.unwrap_or(0);
+            // Songs gone from before the one playing: the player's numbers would no longer be these.
+            let kept = (0..before.min(self.queue.len())).filter(|&k| map(self.queue[k]).is_some()).count();
+            let shifted = self.qpos.is_some() && (pos != self.qpos || kept != before);
             self.queue = q;
             self.qpos = pos;
+            if lost && shifted && self.book.is_none() {
+                // The song playing is gone too: on with the one after it.
+                let (at, secs) = if pos.is_some() { (kept, self.status.position) } else { (kept.min(self.queue.len().saturating_sub(1)), 0.0) };
+                self.qpos = (!self.queue.is_empty()).then_some(at);
+                let paths = self.queue.iter().map(|&i| self.lib.tracks[i].path.clone()).collect();
+                if self.status.state == State::Playing && !self.queue.is_empty() {
+                    self.player.set_queue(paths, at);
+                    if secs > 0.0 {
+                        self.player.seek_to(at, secs);
+                    }
+                } else {
+                    self.player.set_queue_paused(paths, at, secs);
+                }
+            } else if lost && self.book.is_none() {
+                self.player.edit_queue(self.queue.iter().map(|&i| self.lib.tracks[i].path.clone()).collect());
+            }
             let fix = |v: View| -> View {
                 match v {
                     View::Album(a) => old.albums.get(a).and_then(|al| self.lib.album_by_key(al.key)).map_or(View::Albums, View::Album),
@@ -1221,18 +1485,99 @@ impl App {
             self.save_settings();
         }
         if !self.restored {
-            self.restored = true;
             self.restore_session();
+            self.restored = true;
+        }
+        self.play_opened(false);
+    }
+
+    /// Opens what Explorer, a drop on the window or another Ongaku asked for: songs play, folders
+    /// join the library, playlist files become playlists.
+    fn open_paths(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
+        let (mut folders, mut songs, mut lists, mut unknown) = (Vec::new(), Vec::new(), Vec::new(), None);
+        for p in paths {
+            let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if p.as_os_str() == crate::single::SETTINGS {
+                if self.mini.is_some() {
+                    self.toggle_mini(ctx);
+                }
+                self.open_settings();
+            } else if p.to_string_lossy().starts_with("--") {
+                continue;
+            } else if p.is_dir() {
+                folders.push(p);
+            } else if matches!(ext.as_str(), "m3u" | "m3u8" | "aimppl4") {
+                lists.push(p);
+            } else if ongaku_engine::is_audio(&p) {
+                songs.push(p);
+            } else {
+                unknown = Some(p);
+            }
+        }
+        if let Some(p) = unknown {
+            self.toast(&format!("Ongaku doesn't play {}", p.file_name().unwrap_or(p.as_os_str()).to_string_lossy()), None);
+        }
+        if !lists.is_empty() {
+            let found: Vec<_> = lists.iter().filter_map(|f| crate::import::read_file(f)).filter(|f| !f.items.is_empty()).collect();
+            if found.is_empty() {
+                self.toast("No songs in that playlist", None);
+            } else {
+                let report = self.import_playlists(found, "imported");
+                self.prefs.import = Some(report);
+                self.open_settings();
+                self.prefs.section = prefs::LIBRARY;
+            }
+        }
+        // A song already here plays; a new one is added by itself first, or with its whole folder
+        // when every song in that folder was opened.
+        let new: Vec<&PathBuf> = songs.iter().filter(|p| self.lib.find(p).is_none() && !self.lib.books.iter().any(|b| b.files.iter().any(|f| &f.path == *p))).collect();
+        let mut dirs: Vec<PathBuf> = new.iter().filter_map(|p| p.parent().map(PathBuf::from)).collect();
+        dirs.sort();
+        dirs.dedup();
+        let mut add = folders;
+        for d in dirs {
+            let here: Vec<PathBuf> = new.iter().filter(|p| p.parent() == Some(&d)).map(|p| p.to_path_buf()).collect();
+            let all = std::fs::read_dir(&d).map_or(0, |rd| rd.flatten().filter(|e| ongaku_engine::is_audio(&e.path())).count());
+            if here.len() >= 2 && here.len() == all { add.push(d) } else { add.extend(here) }
+        }
+        if !songs.is_empty() {
+            self.play_when_loaded = songs;
+        }
+        if add.is_empty() {
+            self.play_opened(true);
+        } else {
+            self.add_folders(ctx, add);
         }
     }
 
-    fn add_folders(&mut self, ctx: &egui::Context, add: Vec<PathBuf>) {
-        let mut roots = self.lib.roots.clone();
-        if roots.is_empty() {
-            roots = self.settings.roots.clone();
+    /// Plays the songs opened once they are all in the library, or those that are with `now`.
+    fn play_opened(&mut self, now: bool) {
+        if self.play_when_loaded.is_empty() {
+            return;
         }
+        let first = &self.play_when_loaded[0];
+        if let Some(b) = self.lib.books.iter().position(|b| b.files.iter().any(|f| &f.path == first)) {
+            self.play_when_loaded.clear();
+            self.play_book(b, None, true);
+            return;
+        }
+        let list: Vec<usize> = self.play_when_loaded.iter().filter_map(|p| self.lib.find(p)).collect();
+        if list.len() < self.play_when_loaded.len() && !now {
+            return;
+        }
+        self.play_when_loaded.clear();
+        if list.is_empty() {
+            self.toast("Ongaku couldn't read that song", None);
+        } else {
+            self.play_list_keep(list, 0);
+        }
+    }
+
+    /// Adds folders (or single songs) to the library.
+    fn add_folders(&mut self, ctx: &egui::Context, add: Vec<PathBuf>) {
+        // The settings' list: the library's own is behind while folders just added are being read.
+        let mut roots = if self.settings.roots.is_empty() { self.lib.roots.clone() } else { self.settings.roots.clone() };
         for a in add {
-            let a = if a.is_dir() { a } else { a.parent().map(|p| p.to_path_buf()).unwrap_or(a) };
             if !roots.iter().any(|r| a.starts_with(r)) {
                 roots.retain(|r| !r.starts_with(&a));
                 roots.push(a);
@@ -1251,7 +1596,7 @@ impl App {
         if self.settings.watch_folders && self.loaded {
             let music = if self.lib.roots.is_empty() { &self.settings.roots } else { &self.lib.roots };
             for r in music.iter().chain(&self.settings.book_roots) {
-                if r.as_os_str() != crate::library::FAKE_ROOT && !want.iter().any(|w| r.starts_with(w)) {
+                if r.as_os_str() != crate::library::FAKE_ROOT && !ongaku_engine::is_audio(r) && !want.iter().any(|w| r.starts_with(w)) {
                     want.retain(|w| !w.starts_with(r));
                     want.push(r.clone());
                 }
@@ -1266,7 +1611,13 @@ impl App {
                 self.watch_due = true;
             }
         }
-        if self.watch_due && self.scanning.is_none() && self.loader.as_ref().is_none_or(|l| l.scanned()) {
+        // Something keeps touching the folders without changing the music (a sync program, say):
+        // look less and less often, down to every five minutes.
+        let rest = if self.idle_scans < 2 { Duration::ZERO } else { Duration::from_secs((20u64 << (self.idle_scans - 2).min(4)).min(300)) };
+        let rest = self.last_scan.map_or(Duration::ZERO, |t| rest.saturating_sub(t.elapsed()));
+        if self.watch_due && !rest.is_zero() {
+            ctx.request_repaint_after(rest);
+        } else if self.watch_due && self.scanning.is_none() && self.loader.as_ref().is_none_or(|l| l.scanned()) {
             self.watch_due = false;
             self.watch_scan = true;
             let roots = if self.lib.roots.is_empty() { self.settings.roots.clone() } else { self.lib.roots.clone() };
@@ -1275,8 +1626,8 @@ impl App {
         }
     }
 
-    /// The taskbar thumbnail's buttons, and keeping note of the window's size and state.
-    fn window_extras(&mut self, ctx: &egui::Context) {
+    /// The taskbar thumbnail's buttons, and hotkeys pressed outside Ongaku.
+    fn outside_keys(&mut self, ctx: &egui::Context) {
         if self.hwnd != 0 && !self.thumbs_tried {
             self.thumbs_tried = true;
             self.thumbs = crate::taskbar::Thumbs::new(self.hwnd, ctx.clone());
@@ -1287,9 +1638,18 @@ impl App {
             t.set_playing(self.status.state == State::Playing);
             clicks.extend(t.rx.try_iter());
         }
+        // While Settings › Keys is recording in front, the hotkeys are being chosen, not used.
+        let recording = self.prefs.capture.is_some() && ctx.input(|i| i.focused);
+        if let Some(g) = &self.global_keys {
+            clicks.extend(g.rx.try_iter().filter(|_| !recording));
+        }
         for a in clicks {
             self.action(ctx, a);
         }
+    }
+
+    /// Keeps note of the window's size and state.
+    fn window_state(&mut self, ctx: &egui::Context) {
         // The window's normal place and size, and whether it's maximized or full screen, for
         // the next start. The mini player's bar doesn't count.
         if self.mini.is_some() || self.testing {
@@ -1307,8 +1667,10 @@ impl App {
             && !full
             && let (Some(i), Some(o)) = (inner, outer)
         {
-            w.size = Some([i.width(), i.height()]);
-            w.pos = Some([o.min.x, o.min.y]);
+            // As Windows counts at the main screen's scale, whatever the interface size is set to.
+            let (zoom, px) = (ctx.zoom_factor(), ctx.pixels_per_point() / system_scale());
+            w.size = Some([i.width() * zoom, i.height() * zoom]);
+            w.pos = Some([o.min.x * px, o.min.y * px]);
         }
         if (maxed, full) != (w.maximized, w.fullscreen) {
             (w.maximized, w.fullscreen) = (maxed, full);
@@ -1320,13 +1682,18 @@ impl App {
 
     /// The queue, where it was, the view and the Deck tab: written on every track change and on
     /// quit, read back after the library first loads (paused, at the same second).
-    fn save_session(&self) {
+    fn save_session(&mut self) {
         let Some(s) = &self.store else { return };
-        if self.testing {
+        // Before the last session is back there is nothing to save but an empty queue.
+        if self.testing || !self.restored {
             return;
         }
-        let queue: String = self.queue.iter().map(|&i| self.lib.tracks[i].path.to_string_lossy().into_owned() + "\n").collect();
-        let _ = s.set("queue", &queue);
+        self.place_saved = Instant::now();
+        if self.saved_queue.as_ref() != Some(&self.queue) {
+            let queue: String = self.queue.iter().map(|&i| self.lib.tracks[i].path.to_string_lossy().into_owned() + "\n").collect();
+            let _ = s.set("queue", &queue);
+            self.saved_queue = Some(self.queue.clone());
+        }
         let _ = s.set("qpos", &self.qpos.map_or(String::new(), |q| q.to_string()));
         let _ = s.set("position", &format!("{:.2}", self.status.position));
         let _ = s.set("view", &self.view.name());
@@ -1351,6 +1718,7 @@ impl App {
         // A book that was playing comes back paused at its place.
         if let Some(id) = s.get("book").filter(|id| !id.is_empty())
             && let Some(b) = self.lib.books.iter().position(|bk| bk.id == id)
+            && !self.book_state(b).finished
         {
             let at = self.book_state(b).position;
             self.play_book(b, Some(at), false);
@@ -1363,13 +1731,14 @@ impl App {
         let mut pos = None;
         for (k, line) in queue.lines().enumerate() {
             if let Some(i) = self.lib.find(std::path::Path::new(line)) {
-                if k == qpos {
-                    pos = Some(q.len());
+                // The song it was at, or the first one after it that is still there.
+                if k >= qpos && pos.is_none() {
+                    pos = Some((q.len(), if k == qpos { position } else { 0.0 }));
                 }
                 q.push(i);
             }
         }
-        let Some(pos) = pos else { return };
+        let Some((pos, position)) = pos.or(q.len().checked_sub(1).map(|l| (l, 0.0))) else { return };
         self.queue = q;
         self.qpos = Some(pos);
         self.player.set_queue_paused(self.queue_paths(), pos, position);
@@ -1384,26 +1753,19 @@ impl App {
         if self.prefs.capture.is_some() {
             return;
         }
-        let typing = ctx.memory(|m| m.focused().is_some());
+        let typing = ctx.text_edit_focused();
+        // A button reached with Tab takes Space, Enter and the arrows itself.
+        let on_button = !typing && ctx.memory(|m| m.focused().is_some());
         let (ctrl, alt) = ctx.input(|i| (i.modifiers.command, i.modifiers.alt));
         let pressed = |k: Key| ctx.input(|i| i.key_pressed(k));
-        // Global hotkeys arrive from their thread, whatever has focus.
-        let mut global = Vec::new();
-        if let Some(g) = &self.global_keys {
-            while let Ok(id) = g.rx.try_recv() {
-                global.push(id);
-            }
-        }
-        for id in global {
-            self.action(ctx, id);
-        }
         let bound = crate::keys::bindings(&self.settings.keys.app, false);
         let hit = |id: &str| bound.iter().find(|b| b.0 == id).and_then(|b| b.1).is_some_and(|c| ctx.input(|i| c.pressed(i)));
         if hit("search") || (ctrl && pressed(Key::F)) {
             self.action(ctx, "search");
         }
         if pressed(Key::Escape) {
-            if typing {
+            // egui has already let go of the field or closed the menu: that is all Esc was for.
+            if typing || self.was_busy {
                 ctx.memory_mut(|m| m.surrender_focus(self.search_id));
                 if self.rename.is_some() {
                     self.rename = None;
@@ -1440,9 +1802,12 @@ impl App {
             }
             return;
         }
+        if on_button && [Key::Space, Key::Enter, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight].into_iter().any(pressed) && !ctrl {
+            return;
+        }
         // In a book, next and previous move by chapter and forward and back by 5 s.
         let slides = matches!(self.view, View::Wrapped(_)) && self.mini.is_none();
-        for id in ["toggle", "next", "previous", "forward", "back", "volume_up", "volume_down", "bookmark", "mini", "lyrics", "layout", "settings"] {
+        for id in ["toggle", "next", "previous", "forward", "back", "volume_up", "volume_down", "bookmark", "mini", "lyrics", "layout", "settings", "fullscreen"] {
             if slides && (id == "forward" || id == "back") {
                 if hit(id) {
                     self.wrapped_step(if id == "forward" { 1 } else { -1 });
@@ -1459,6 +1824,7 @@ impl App {
         if ctrl {
             for (k, i) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9, Key::Num0].into_iter().zip(0..) {
                 if pressed(k) {
+                    self.settings.match_windows = false;
                     self.set_theme(ctx, i);
                 }
             }
@@ -1491,14 +1857,15 @@ impl App {
         let life = match toast.undo {
             Some(Undo::Seek(_)) => 10,
             Some(_) => 8,
-            None => 5,
+            // Longer messages stay long enough to read.
+            None => 4 + toast.msg.chars().count() as u64 / 20,
         };
         if toast.at.elapsed() > Duration::from_secs(life) {
             self.toast = None;
             return;
         }
         let p = ui.painter().clone();
-        let g = w::line(&p, &toast.msg, w::font(13.0), t.p.ink, 520.0);
+        let g = p.layout(toast.msg.clone(), w::font(13.0), t.p.ink, 520.0);
         let label = match &toast.undo {
             Some(Undo::Seek(to)) => format!("Back to {}", crate::library::clock(*to)),
             Some(_) => "Undo".to_string(),
@@ -1508,7 +1875,7 @@ impl App {
         let undo_w = if toast.undo.is_some() { lg.size().x + 24.0 } else { 0.0 };
         let r = Rect::from_center_size(anchor, g.size() + vec2(24.0 + undo_w, 16.0));
         w::fill(&p, r, &t, t.c.corner_sm, t.p.surface_raised);
-        p.rect_stroke(r, t.c.corner_sm, egui::Stroke::new(1.0, t.p.line_strong), egui::StrokeKind::Inside);
+        w::edge(&p, r, &t, t.c.corner_sm, egui::Stroke::new(1.0, t.p.line_strong));
         w::put(&p, g, r.left() + 12.0, r.center().y);
         if toast.undo.is_some() {
             let ur = Rect::from_min_max(pos2(r.right() - undo_w, r.top()), r.max);
@@ -1548,6 +1915,19 @@ fn shuffle(v: &mut [usize]) {
 }
 
 impl eframe::App for App {
+    /// Runs before every frame, and by itself while the window is minimized: music, books, the
+    /// sleep timer, hotkeys and saving go on. Input read here may be an old frame's.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll(ctx);
+        self.outside_keys(ctx);
+        self.updates_poll(ctx);
+        self.listen_tick();
+        self.write_settings(false);
+        if self.status.state == State::Playing || self.scanning.is_some() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let started = Instant::now();
         let ctx = ui.ctx().clone();
@@ -1563,9 +1943,14 @@ impl eframe::App for App {
         }
         let dt = self.last_frame.elapsed().as_secs_f32().min(0.1);
         self.last_frame = Instant::now();
-        self.poll(&ctx);
-        self.updates_poll(&ctx);
+        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true)))) {
+            self.os_motion = os_animations();
+        }
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        self.to_open.extend(dropped);
+        self.stirred |= ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })));
         self.keys(&ctx);
+        self.lists.active = None;
         self.art.poll(&ctx);
         self.reload_themes(&ctx, false);
         self.match_windows(&ctx);
@@ -1577,9 +1962,8 @@ impl eframe::App for App {
         let live = mode == crate::settings::SceneMode::Full && self.mini.is_none() && scene::has_live(&t);
         // The scene keeps moving with the music paused, on every page, unless motion is turned
         // off (in Ongaku or in Windows). Minimized, nothing is drawn, so it rests.
-        let ambient = live && !playing && !minimized && crate::motion::on();
-        self.listen_tick();
-        let moving = playing || ambient;
+        let ambient = live && !playing && !minimized;
+        let moving = (playing || ambient) && crate::motion::on();
         if moving {
             self.time += dt as f64;
         }
@@ -1618,9 +2002,11 @@ impl eframe::App for App {
             GlassSource { tex: self.scene.glass_source(), window: win }
         };
 
-        self.spectrum.update(&self.player, playing, dt);
+        // With motion off the visualizer rests at its floor.
+        let lively = playing && crate::motion::on();
+        self.spectrum.update(&self.player, lively, dt);
         if deck && self.settings.look.strip {
-            self.strip.update(&self.player, playing, dt);
+            self.strip.update(&self.player, lively, dt);
         }
         self.wave.want(self.current().map(|c| self.lib.tracks[c].path.as_path()));
 
@@ -1639,17 +2025,18 @@ impl eframe::App for App {
 
         // Repaint only while something moves: music playing (visualizer, scene, time), bars
         // settling after a pause, the scene cross-fading, or the library loading. Minimized,
-        // nothing is drawn: one tick a second keeps the media overlay's track up to date.
+        // nothing is drawn, and `logic` ticks by itself.
+        let shown = t.c.viz != crate::theme::Viz::Off && self.mini.is_none() && (!deck || self.settings.look.strip);
         if minimized {
-            if playing || self.scanning.is_some() {
-                ctx.request_repaint_after(Duration::from_secs(1));
-            }
-        } else if moving {
+        } else if (moving && live) || (lively && shown) {
             ctx.request_repaint_after(LIVE_FRAME);
         } else if self.spectrum.settling() || (deck && self.settings.look.strip && self.strip.settling()) || self.scene.fading() || self.mini.as_ref().is_some_and(|m| m.moving()) {
             ctx.request_repaint_after(Duration::from_millis(16));
         } else if self.scanning.is_some() || !self.loaded {
             ctx.request_repaint_after(Duration::from_millis(100));
+        } else if playing && self.mini.is_none() {
+            // Only the clock, the seek bar and the playing row's bars.
+            ctx.request_repaint_after(Duration::from_millis(if moving { 66 } else { 250 }));
         }
         let ms = started.elapsed().as_secs_f64() * 1000.0;
         const END_MARKS: [&str; 4] = ["frame 1: App::ui ends", "frame 2: App::ui ends", "frame 3: App::ui ends", "frame 4: App::ui ends"];
@@ -1668,8 +2055,11 @@ impl eframe::App for App {
             && let raw_window_handle::RawWindowHandle::Win32(w) = h.as_raw()
         {
             self.hwnd = w.hwnd.get();
+            crate::single::set_window(self.hwnd);
         }
-        self.window_extras(&ctx);
+        self.window_state(&ctx);
+        self.was_busy = ctx.text_edit_focused() || egui::Popup::is_any_open(&ctx);
+        focus_ring(&ctx, &t);
         // The self-test keeps every frame's whole cost (it is the last frame's, as eframe reports it).
         #[cfg(windows)]
         if let Some(st) = &mut self.selftest
@@ -1730,20 +2120,34 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.listen_write();
-        self.save_book();
-        self.save_session();
+        // The window's last size and place are in the settings, changed or not.
         self.save_settings();
+        crate::single::close();
+        self.save_all();
     }
 }
 
-/// True when a window whose top left is at `p` (points) would have its title bar on a screen:
+/// A ring around the button reached with Tab.
+fn focus_ring(ctx: &egui::Context, t: &Theme) {
+    let Some(id) = ctx.memory(|m| m.focused()).filter(|_| !ctx.text_edit_focused()) else { return };
+    let Some(r) = ctx.read_response(id) else { return };
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("focus-ring"))).with_clip_rect(r.interact_rect.expand(4.0));
+    p.rect_stroke(r.rect, t.c.corner_sm, egui::Stroke::new(2.0, t.p.focus), egui::StrokeKind::Outside);
+}
+
+/// Pixels per point of the main screen, which is how winit reads a starting place.
+pub(crate) fn system_scale() -> f32 {
+    unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() as f32 / 96.0 }.max(0.5)
+}
+
+/// True when a window whose top left is at `p` (points at the main screen's scale) would have its title bar on a screen:
 /// a monitor unplugged since doesn't strand the window off-screen.
 #[cfg(windows)]
 pub fn on_screen(p: [f32; 2]) -> bool {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint};
-    let pt = POINT { x: p[0] as i32 + 80, y: p[1] as i32 + 12 };
+    let s = system_scale();
+    let pt = POINT { x: (p[0] * s) as i32 + 80, y: (p[1] * s) as i32 + 12 };
     !unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONULL) }.is_invalid()
 }
 
@@ -1960,7 +2364,8 @@ Name=Rainy evening
         }
         let _ = std::fs::write(pls.join("Rainy evening.aimppl4"), bytes);
         let found = crate::import::aimp_playlists(&pls);
-        let a = self.import_playlists(found.clone(), "AIMP");
+        let mut a = self.import_playlists(found.clone(), "AIMP");
+        a.look(true);
         let b = self.import_playlists(found, "AIMP");
         let n = self.playlists.iter().filter(|p| p.name == "Rainy evening").count();
         st.log += &format!(
@@ -2049,9 +2454,11 @@ Name=Rainy evening
             let (name, rules) = crate::smart::presets().remove(0);
             let mut rules = rules;
             rules.rules.push(crate::smart::Rule { field: crate::smart::Field::Added, op: crate::smart::Op::InLast, value: "365".into() });
-            self.push_playlist(Playlist { id: 0, name: name.into(), items: Vec::new(), rules: Some(rules) });
+            self.push_playlist(Playlist { name: name.into(), rules: Some(rules), ..Default::default() });
             // A real album (ONGAKU_FAKE adds invented ones that can't play).
-            let real = self.lib.albums.iter().position(|a| self.lib.tracks[a.tracks[0]].path.exists()).unwrap_or(0);
+            // ONGAKU_TEST_ALBUM picks it by its title.
+            let want = std::env::var("ONGAKU_TEST_ALBUM").unwrap_or_default();
+            let real = self.lib.albums.iter().position(|a| a.title.starts_with(&want) && self.lib.tracks[a.tracks[0]].path.exists()).unwrap_or(0);
             self.view = View::Album(real);
             let list = self.lib.albums[real].tracks.clone();
             self.play_list(list, 0);
@@ -2083,13 +2490,13 @@ Name=Rainy evening
         let views: [(&str, View, bool, Option<usize>); 40] = [
             ("songs", View::Songs, false, None),
             ("albums", View::Albums, false, None),
-            ("artists", View::Artists, false, None),
+            ("artists", View::Artists, false, Some(11)),
             ("artist", View::Artist(0), false, None),
             ("folders", View::Folders(None), false, None),
-            ("playlists", View::Playlists, false, None),
+            ("playlists", View::Playlists, false, Some(3)),
             ("playlist", View::Playlist(self.playlists.first().map_or(0, |p| p.id)), false, None),
             ("search", View::Search, false, None),
-            ("themes", View::Themes, false, None),
+            ("themes", View::Themes, false, Some(0)),
             ("deck-synthwave", View::Songs, true, Some(7)),
             ("deck-netrunner", View::Songs, true, Some(6)),
             ("deck-studio", View::Songs, true, Some(0)),
@@ -2137,7 +2544,7 @@ Name=Rainy evening
         let shots_done = st.shots.load(std::sync::atomic::Ordering::Relaxed);
         // Mid-motion shots are taken a few frames after the change instead of once it settles.
         let mid = if st.step >= n && st.step < total { views[st.step - n].0 } else { "" };
-        let wait = if mid.starts_with("mid-") { if since > 0.15 { 2 } else { usize::MAX } } else { 45 };
+        let wait = if mid.starts_with("mid-") { if since > 0.15 { 2 } else { usize::MAX } } else if since > 0.9 { 45 } else { usize::MAX };
         // The theme reveal is shot while the new scene is still coming in.
         let ready = ready || (mid == "mid-switch" && self.loaded);
         if st.started && st.step < total && ready && self.stats_job.is_none() && self.wrapped_job.is_none() && self.wrapped_goto.is_none() && self.wrapped_shown.is_none_or(|s| s.elapsed().as_secs_f32() > 1.4) && st.frames > wait && shots_done == st.asked {

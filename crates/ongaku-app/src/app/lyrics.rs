@@ -56,14 +56,14 @@ fn find(path: PathBuf, ask: lyrics::Ask, online: bool) -> Found {
             let (kind, text) = match &found {
                 Found::Lyrics(l) => ("found", to_lrc(l)),
                 Found::Instrumental => ("instrumental", String::new()),
-                Found::None => ("none", String::new()),
+                Found::None | Found::Unreached => ("none", String::new()),
             };
             let _ = store.set_lyrics(&path, kind, &text);
             found
         }
         Err(e) => {
             log::warn!("lyrics: {e}");
-            Found::None
+            Found::Unreached
         }
     }
 }
@@ -104,7 +104,7 @@ impl App {
         // Turning online on asks again only for a song that had none.
         let same_song = self.lyrics.for_song.as_ref().is_some_and(|f| f.0 == want.0);
         self.lyrics.for_song = Some(want);
-        if same_song && !matches!(self.lyrics.found, Some(Found::None)) {
+        if same_song && !matches!(self.lyrics.found, Some(Found::None | Found::Unreached)) {
             return;
         }
         if !same_song {
@@ -115,7 +115,7 @@ impl App {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new().name("ongaku-lyrics".into()).spawn(move || {
-            let _ = tx.send(find(path, ask, online));
+            let _ = tx.send(std::panic::catch_unwind(|| find(path, ask, online)).unwrap_or(Found::None));
             ctx.request_repaint();
         });
         if spawned.is_ok() {
@@ -236,6 +236,10 @@ impl App {
                 say("Looking for lyrics…", "");
                 return;
             }
+            Some(Found::Unreached) => {
+                say("No lyrics for this song yet.", "LRCLIB couldn't be reached. Ongaku asks again the next time the song plays.");
+                return;
+            }
             Some(Found::None) => {
                 let online = self.settings.playback.lyrics_online;
                 let more = if online {
@@ -290,7 +294,9 @@ impl App {
         let mut y = 0.0;
         for (i, line) in l.lines.iter().enumerate() {
             let text = if line.text.is_empty() && l.synced { "♪".to_string() } else { line.text.clone() };
-            let g = p.layout(text, font(i), t.p.ink, wrap);
+            let f = font(i);
+            let f = egui::FontId::new(f.size, crate::theme::family_for(f.family, &text));
+            let g = p.layout(text, f, t.p.ink, wrap);
             tops.push(y);
             y += g.size().y.max(if l.synced { other * 1.4 } else { plain * 1.1 }) + gap;
             galleys.push(g);
@@ -338,8 +344,8 @@ impl App {
                 if lr.clicked() {
                     seek = Some(l.lines[i].at);
                 }
-                let k = if cur.is_some_and(|c| i < c) { 0.45 } else { 0.75 };
-                if lr.hovered() { t.p.ink } else { alpha(t.p.ink_muted, k) }
+                let rest = if cur.is_some_and(|c| i < c) { t.p.ink_faint } else { t.p.ink_muted };
+                if lr.hovered() { t.p.ink } else { rest }
             };
             p.galley_with_override_text_color(r.min, g, alpha(color, edge));
         }

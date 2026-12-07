@@ -23,6 +23,8 @@ fn px(v: &serde_json::Value) -> f32 {
 }
 
 fn main() {
+    // DLLs linked to come from System32, never from beside the exe.
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../design/project/tokens.json");
     println!("cargo:rerun-if-changed={}", path.display());
     let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();

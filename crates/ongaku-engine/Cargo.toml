@@ -12,6 +12,7 @@ wasapi = "0.28"
 crossbeam-channel = "0.5"
 anyhow = "1"
 log = "0.4"
+symphonia-adapter-libopus = "0.3.0"
 
 [dev-dependencies]
 ongaku-media = { path = "../ongaku-media" }

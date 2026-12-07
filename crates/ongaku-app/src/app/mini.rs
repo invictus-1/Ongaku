@@ -13,8 +13,6 @@ use crate::ui::{self as w, GlassSource};
 pub(crate) const SIZE: Vec2 = Vec2::new(540.0, 96.0);
 /// Docks when it ends this close to a screen edge.
 const SNAP: f32 = 28.0;
-/// Room left for the taskbar when docking to the bottom.
-const TASKBAR: f32 = 48.0;
 
 pub(crate) struct Mini {
     /// The full window's place and size, to go back to.
@@ -33,6 +31,23 @@ impl Mini {
     pub(crate) fn moving(&self) -> bool {
         self.settle > 0
     }
+}
+
+/// The part of the screen under the window that the taskbar leaves free, in points.
+#[cfg(windows)]
+fn free_area(hwnd: isize, ctx: &egui::Context) -> Option<Rect> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let ok = unsafe { GetMonitorInfoW(MonitorFromWindow(HWND(hwnd as *mut _), MONITOR_DEFAULTTONEAREST), &mut info) };
+    let (r, ppp) = (info.rcWork, ctx.pixels_per_point());
+    let p = |x: i32, y: i32| pos2(x as f32 / ppp, y as f32 / ppp);
+    (hwnd != 0 && ok.as_bool()).then(|| Rect::from_min_max(p(r.left, r.top), p(r.right, r.bottom)))
+}
+
+#[cfg(not(windows))]
+fn free_area(_hwnd: isize, _ctx: &egui::Context) -> Option<Rect> {
+    None
 }
 
 impl App {
@@ -54,13 +69,20 @@ impl App {
             }
             return;
         }
-        let (outer, inner, monitor, maxed, full) = ctx.input(|i| {
+        let (outer, inner, maxed, full, minimized) = ctx.input(|i| {
             let v = i.viewport();
-            (v.outer_rect, v.inner_rect, v.monitor_size, v.maximized.unwrap_or(false), v.fullscreen.unwrap_or(false))
+            (v.outer_rect, v.inner_rect, v.maximized.unwrap_or(false), v.fullscreen.unwrap_or(false), v.minimized.unwrap_or(false))
         });
+        if minimized {
+            // Asked for with a hotkey from another program.
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        }
         // Maximized or full screen: come back to the normal window, then maximize it again.
         let restore = match (outer, inner, &self.settings.window) {
-            (_, _, w) if maxed || full => w.pos.zip(w.size).map(|(p, s)| (pos2(p[0], p[1]), vec2(s[0], s[1]))),
+            (_, _, w) if maxed || full || minimized => {
+                let (zoom, px) = (ctx.zoom_factor(), ctx.pixels_per_point() / super::system_scale());
+                w.pos.zip(w.size).map(|(p, s)| (pos2(p[0] / px, p[1] / px), vec2(s[0] / zoom, s[1] / zoom)))
+            }
             (Some(o), Some(i), _) => Some((o.min, i.size())),
             _ => None,
         };
@@ -71,7 +93,7 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
         }
         // Bottom right, above the taskbar.
-        let at = monitor.map(|m| pos2(m.x - SIZE.x - 24.0, m.y - SIZE.y - TASKBAR - 24.0));
+        let at = free_area(self.hwnd, ctx).map(|a| a.max - SIZE - vec2(24.0, 24.0));
         ctx.send_viewport_cmd(ViewportCommand::Decorations(false));
         ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(vec2(360.0, SIZE.y)));
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(SIZE));
@@ -110,29 +132,30 @@ impl App {
 
     /// Docks the bar to the nearest screen edge after it has been dragged near one.
     fn dock(&mut self, ctx: &egui::Context) {
+        let hwnd = self.hwnd;
         let Some(m) = self.mini.as_mut() else { return };
         if m.settle > 0 {
             m.settle -= 1;
             return;
         }
-        let (outer, monitor, down) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().monitor_size, i.pointer.any_down()));
-        let (Some(o), Some(mon)) = (outer, monitor) else { return };
+        let (outer, down) = ctx.input(|i| (i.viewport().outer_rect, i.pointer.any_down()));
+        let Some(o) = outer else { return };
         if down || m.placed.is_some_and(|p| (p - o.min).length() < 1.0) {
             return;
         }
+        let Some(free) = free_area(hwnd, ctx) else { return };
         let mut at = o.min;
-        let bottom = mon.y - TASKBAR;
-        if at.x.abs() < SNAP {
-            at.x = 0.0;
+        if (o.left() - free.left()).abs() < SNAP {
+            at.x = free.left();
         }
-        if (mon.x - o.max.x).abs() < SNAP {
-            at.x = mon.x - o.width();
+        if (free.right() - o.right()).abs() < SNAP {
+            at.x = free.right() - o.width();
         }
-        if at.y.abs() < SNAP {
-            at.y = 0.0;
+        if (o.top() - free.top()).abs() < SNAP {
+            at.y = free.top();
         }
-        if (bottom - o.max.y).abs() < SNAP {
-            at.y = bottom - o.height();
+        if (free.bottom() - o.bottom()).abs() < SNAP {
+            at.y = free.bottom() - o.height();
         }
         m.placed = Some(at);
         if (at - o.min).length() >= 1.0 {

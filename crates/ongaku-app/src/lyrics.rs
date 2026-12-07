@@ -48,16 +48,23 @@ pub enum Found {
     Lyrics(Lyrics),
     None,
     Instrumental,
+    /// LRCLIB didn't answer, so nobody knows.
+    Unreached,
 }
+
+const MAX_TEXT: usize = 1 << 20;
+const MAX_LINES: usize = 20_000;
 
 /// Reads LRC text (`[01:02.34]words`, several stamps a line, `[offset:+120]`, word stamps
 /// `<01:02.50>` dropped). Text without a single stamp comes back as plain lines.
 pub fn parse(text: &str, from: From) -> Option<Lyrics> {
     let text = text.trim_start_matches('\u{feff}');
+    // No song has this many words: past it, the text is something else, or made to choke on.
+    let text = &text[..text.floor_char_boundary(MAX_TEXT)];
     let mut timed: Vec<Line> = Vec::new();
     let mut plain: Vec<String> = Vec::new();
     let mut offset = 0.0;
-    for raw in text.lines() {
+    for raw in text.lines().take(MAX_LINES) {
         let mut rest = raw.trim();
         let mut stamps: Vec<f64> = Vec::new();
         let mut meta = false;
@@ -65,7 +72,9 @@ pub fn parse(text: &str, from: From) -> Option<Lyrics> {
             let Some(end) = inner.find(']') else { break };
             let tag = &inner[..end];
             if let Some(t) = stamp(tag) {
-                stamps.push(t);
+                if stamps.len() < 100 {
+                    stamps.push(t);
+                }
             } else if let Some(v) = tag.strip_prefix("offset:") {
                 // A positive offset shows the lines sooner.
                 offset = v.trim().parse::<f64>().unwrap_or(0.0) / 1000.0;
@@ -78,13 +87,14 @@ pub fn parse(text: &str, from: From) -> Option<Lyrics> {
             }
             rest = &inner[end + 1..];
         }
+        let rest = &rest[..rest.floor_char_boundary(2000)];
         let words = strip_word_stamps(rest).trim().to_string();
         if stamps.is_empty() {
             if !meta && !raw.trim_start().starts_with("[offset:") {
                 plain.push(words);
             }
         } else {
-            for t in stamps {
+            for t in stamps.into_iter().take(MAX_LINES.saturating_sub(timed.len())) {
                 timed.push(Line { at: t, text: words.clone() });
             }
         }
@@ -141,19 +151,6 @@ fn strip_word_stamps(s: &str) -> String {
     out + rest
 }
 
-/// Text from a file that may be UTF-8, UTF-16 (with a mark) or an older Windows code page.
-fn decode(bytes: &[u8]) -> String {
-    match bytes {
-        [0xFF, 0xFE, rest @ ..] => String::from_utf16_lossy(&rest.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()),
-        [0xFE, 0xFF, rest @ ..] => String::from_utf16_lossy(&rest.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect::<Vec<_>>()),
-        _ => match std::str::from_utf8(bytes) {
-            Ok(s) => s.to_string(),
-            // Latin-1 keeps accented letters readable when the file isn't UTF-8.
-            Err(_) => bytes.iter().map(|&b| b as char).collect(),
-        },
-    }
-}
-
 /// The `.lrc` file that goes with a song, if there is one.
 pub fn sidecar(song: &Path) -> Option<PathBuf> {
     let lrc = song.with_extension("lrc");
@@ -163,8 +160,8 @@ pub fn sidecar(song: &Path) -> Option<PathBuf> {
 /// Lyrics from beside the song or inside it.
 pub fn local(song: &Path) -> Option<Lyrics> {
     if let Some(f) = sidecar(song)
-        && let Ok(bytes) = std::fs::read(&f)
-        && let Some(l) = parse(&decode(&bytes), From::File)
+        && let Some(bytes) = crate::import::read_small(&f, 4 << 20)
+        && let Some(l) = parse(&crate::import::decode(&bytes), From::File)
     {
         return Some(l);
     }
@@ -195,7 +192,7 @@ fn sylt(song: &Path) -> Option<Lyrics> {
     if s.timestamp_format != TimestampFormat::MS || !matches!(s.content_type, SyncTextContentType::Lyrics | SyncTextContentType::Other) || s.content.is_empty() {
         return None;
     }
-    let mut lines: Vec<Line> = s.content.into_iter().map(|(ms, text)| Line { at: ms as f64 / 1000.0, text: text.trim_matches(['\r', '\n']).trim().to_string() }).collect();
+    let mut lines: Vec<Line> = s.content.into_iter().take(MAX_LINES).map(|(ms, text)| Line { at: ms as f64 / 1000.0, text: text.trim_matches(['\r', '\n']).trim().to_string() }).collect();
     lines.sort_by(|a, b| a.at.total_cmp(&b.at));
     Some(Lyrics { lines, synced: true, from: From::Tag })
 }
@@ -255,6 +252,18 @@ mod tests {
         assert_eq!(l.at(0.0), None);
         assert_eq!(l.at(16.0), Some(1));
         assert_eq!(l.at(999.0), Some(4));
+    }
+
+    #[test]
+    fn lyrics_made_to_choke_on_stay_small() {
+        let t = std::time::Instant::now();
+        let many = "[0:1]".repeat(150_000) + &"x".repeat(1 << 20);
+        let l = parse(&many, From::Tag);
+        assert!(l.is_none_or(|l| l.lines.iter().map(|l| l.text.len()).sum::<usize>() < 1 << 20));
+        assert!(parse(&format!("[0:1]{}", "<".repeat(1 << 20)), From::Tag).unwrap().lines.len() == 1);
+        let long = format!("{}{}\n", "[0:1]".repeat(400), "夜".repeat(5000)).repeat(60);
+        assert!(parse(&long, From::Tag).unwrap().lines.len() <= MAX_LINES);
+        assert!(t.elapsed().as_secs() < 5);
     }
 
     #[test]

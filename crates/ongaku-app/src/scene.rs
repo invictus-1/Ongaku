@@ -95,6 +95,7 @@ impl Scene {
             let blurred = ctx.load_texture("scene-blur", r.blurred, opts);
             if let Some((old_spec, old_sharp, _)) = self.cur.take()
                 && (old_spec.theme != r.spec.theme || old_spec.tint != r.spec.tint)
+                && crate::motion::on()
             {
                 self.old = Some((old_sharp, Instant::now()));
             }
@@ -210,6 +211,15 @@ impl Svg {
     }
 }
 
+/// How wide the open space under the Deck's playlist tabs is.
+const DECK_COLUMN: f32 = 196.0;
+
+/// The lower right of the space the panels leave open: big objects stand here, so the gaps between
+/// full panels never show slivers of them.
+fn open_corner(w: f32, hz: f32, deck: bool) -> (f32, f32) {
+    if deck { (w - 18.0, hz - 28.0) } else { (w - 40.0, hz - 36.0) }
+}
+
 /// Where the floor meets the sky: just above the player bar, or above the Deck's strip and transport.
 pub fn horizon(h: f32, deck: bool) -> f32 {
     h - if deck { DECK_HORIZON_INSET } else { HORIZON_INSET }
@@ -305,13 +315,15 @@ fn build_svg(spec: &Spec) -> String {
 
     // The big kanji in the corner.
     if t.c.mark_opacity > 0.0 {
-        let fs = (w.min(h) * 0.64).min(600.0);
+        // Whole, in the open space: above the player bar, or in the Deck's tab column.
+        let fs = if spec.deck { DECK_COLUMN - 8.0 } else { (w.min(h) * 0.36).min(360.0) };
+        let (right, bottom) = open_corner(w, hz, spec.deck);
         let family = if t.scene == "kissa" { "Yu Mincho" } else { "Yu Gothic" };
         let _ = write!(
             g.s,
             r#"<text x="{}" y="{}" font-family="{family}" font-weight="700" font-size="{fs}" text-anchor="end" fill="{}" fill-opacity="{}">{}</text>"#,
-            w * 1.01,
-            h * 1.14 - fs * 0.12,
+            right,
+            bottom - fs * 0.1,
             hex(p.ink),
             t.c.mark_opacity,
             t.c.kanji
@@ -749,7 +761,7 @@ pub fn paint_live(painter: &Painter, rect: Rect, t: &Theme, time: f64, playing: 
             let base2 = pos2(rect.left() + 0.42 * w, rect.top() - 0.06 * h);
             beam(painter, base2, 1.7 * h, -swing(8.0, 1.2) + 6.0, p.book, 0.8, 0.65);
         }
-        "cassette" => reels(painter, rect, t, time, playing),
+        "cassette" => reels(painter, rect, t, time, playing, deck),
         "hearth" => cozy::hearth_live(painter, rect, t, time, deck),
         "lofi" => cozy::lofi_live(painter, rect, t, time, deck),
         "yatai" => cozy::yatai_live(painter, rect, t, time, deck),
@@ -785,8 +797,12 @@ pub fn paint_through(painter: &Painter, r: Rect, window: Rect, t: &Theme) {
         return;
     }
     let mut p = painter.with_clip_rect(r.intersect(painter.clip_rect()));
-    // The train's lights rush past behind text: keep them fainter.
-    p.multiply_opacity(if t.scene == "train" { 0.22 } else { 0.35 });
+    // The train's lights rush past behind text, and the grid's lines strike through it: fainter.
+    p.multiply_opacity(match t.scene {
+        "synthwave" => 0.12,
+        "train" => 0.22,
+        _ => 0.35,
+    });
     paint_live(&p, window, t, time, moving, deck);
 }
 
@@ -935,12 +951,13 @@ fn beam(painter: &Painter, base: Pos2, len: f32, deg: f32, color: Color32, a: f3
 }
 
 /// Cassette: the two reels of a tape, turning while music plays.
-fn reels(painter: &Painter, rect: Rect, t: &Theme, time: f64, playing: bool) {
+fn reels(painter: &Painter, rect: Rect, t: &Theme, time: f64, playing: bool, deck: bool) {
     let vmin = rect.width().min(rect.height());
-    let w = (0.46 * vmin).min(440.0);
+    let w = if deck { DECK_COLUMN } else { (0.46 * vmin).min(440.0) };
     let k = w / 420.0;
     let h = 170.0 * k;
-    let origin = pos2(rect.right() - 0.04 * rect.width() - w, rect.bottom() - 0.06 * rect.height() - h);
+    let (right, bottom) = open_corner(rect.width(), horizon(rect.height(), deck), deck);
+    let origin = rect.min + vec2(right - w, bottom - h);
     let at = |x: f32, y: f32| origin + vec2(x * k, y * k);
     let col = alpha(t.p.line_strong, 0.45);
     let stroke = |px: f32| Stroke::new(px * k, col);

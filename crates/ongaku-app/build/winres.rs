@@ -69,11 +69,11 @@ fn version_info(description: &str, internal: &str, original: &str) -> Vec<u8> {
         fixed.extend_from_slice(&x.to_le_bytes());
     }
     let strings: Vec<Vec<u8>> = [
-        ("CompanyName", "Ongaku"),
+        ("CompanyName", "invictus-1"),
         ("FileDescription", description),
         ("FileVersion", version.as_str()),
         ("InternalName", internal),
-        ("LegalCopyright", "MIT licence"),
+        ("LegalCopyright", "© 2026 invictus-1. GPLv3 with additional terms"),
         ("OriginalFilename", original),
         ("ProductName", "Ongaku"),
         ("ProductVersion", version.as_str()),

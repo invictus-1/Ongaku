@@ -266,6 +266,7 @@ impl Stream {
 struct Segment {
     start: u64,
     track: usize,
+    play: u64,
     first_frame: u64,
     rate: u32,
     duration: Option<f64>,
@@ -273,8 +274,19 @@ struct Segment {
     speed: f64,
 }
 
+#[link(name = "avrt")]
+unsafe extern "system" {
+    fn AvSetMmThreadCharacteristicsW(task: *const u16, index: *mut u32) -> isize;
+}
+
+/// Exclusive mode keeps other apps silent, so a paused player lets go of the device after this.
+const LET_GO: Duration = Duration::from_secs(5);
+
 pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: SharedView, ev: Sender<Event>) -> Result<()> {
     let _ = wasapi::initialize_mta();
+    // Windows keeps audio threads running smoothly when a game or a build takes every core.
+    let task: Vec<u16> = "Pro Audio\0".encode_utf16().collect();
+    unsafe { AvSetMmThreadCharacteristicsW(task.as_ptr(), &mut 0) };
     let enumerator = DeviceEnumerator::new()?;
 
     // Reopen when the device in use or the chosen device comes or goes, and when the default
@@ -310,8 +322,10 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
     let mut real_end: u64 = 0; // where the last real audio ends, once the queue's last chunk is written
     let mut drain_to: Option<u64> = None; // before a format change: play out up to here, then reopen
     let mut segments: VecDeque<Segment> = VecDeque::new();
-    let mut heard: Option<usize> = None;
-    let mut draining_last = false;
+    let mut heard: Option<u64> = None;
+    // The queue's last audio is written; the value says whether files failed.
+    let mut draining_last: Option<bool> = None;
+    let mut paused_at: Option<std::time::Instant> = None;
     let mut gain = sh.gain();
     let mut bytes: Vec<u8> = Vec::new();
     let mut tapped: Vec<f32> = Vec::new(); // this pass's audio, for the analysis tap
@@ -386,14 +400,19 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
             real_end = 0;
             drain_to = None;
             segments.clear();
-            draining_last = false;
+            draining_last = None;
+            limiter = None;
+        }
+        // A queue edit replaced the song this chunk is from.
+        if let Some(c) = cur.take_if(|c| sh.cancelled(c)) {
+            let _ = recycle.try_send(c.data);
         }
 
         // Take the next chunk of the current generation.
         if cur.is_none() {
             loop {
                 match chunks.try_recv() {
-                    Ok(c) if c.generation != seen_gen => {
+                    Ok(c) if c.generation != seen_gen || sh.cancelled(&c) => {
                         let _ = recycle.try_send(c.data);
                     }
                     Ok(c) => {
@@ -405,6 +424,26 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
                     Err(TryRecvError::Disconnected) => return Ok(()),
                 }
             }
+        }
+
+        // Nothing left to hear and nothing to come (no file opened, for one): the queue is over.
+        if let Some(c) = cur.take_if(|c| c.last_only() && segments.is_empty()) {
+            if sh.ends(&c) {
+                heard = None;
+                sh.finish(seen_gen);
+                let _ = ev.send(Event::QueueEnded { failed: c.failed });
+            }
+            continue;
+        }
+
+        // Paused with no device open: leave it free for other apps if it would be exclusive.
+        let paused = sh.paused();
+        if !paused {
+            paused_at = None;
+        }
+        if paused && cur.is_some() && dev.is_none() && sh.config().exclusive {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
         }
 
         // Open, or reopen for a new format once the old audio has played out.
@@ -474,13 +513,22 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
             continue;
         };
 
-        if sh.paused() {
+        if paused {
             if d.running {
                 device_try!(d.client.stop_stream());
                 d.running = false;
                 d.primed = d.exclusive;
             }
-            std::thread::sleep(Duration::from_millis(8));
+            let since = paused_at.get_or_insert_with(std::time::Instant::now).elapsed();
+            if d.exclusive && since > LET_GO {
+                // A period (20 ms) of sound is lost with it.
+                dev = None;
+                written = 0;
+                real_end = 0;
+                drain_to = None;
+                segments.clear();
+            }
+            std::thread::sleep(Duration::from_millis(if since > Duration::from_secs(1) { 30 } else { 8 }));
             continue;
         }
         if !d.running && d.primed {
@@ -516,7 +564,7 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
         while frames_out < free {
             let Some(c) = cur.as_mut() else {
                 match chunks.try_recv() {
-                    Ok(c) if c.generation != seen_gen => {
+                    Ok(c) if c.generation != seen_gen || sh.cancelled(&c) => {
                         let _ = recycle.try_send(c.data);
                         continue;
                     }
@@ -531,10 +579,12 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
             if c.format != d.src {
                 break; // reopen after this audio plays out
             }
-            if offset == 0 {
-                let continues = segments.back().is_some_and(|s| s.track == c.track && s.speed == c.speed);
+            if offset == 0 && !c.data.is_empty() {
+                // The queue went on after all.
+                draining_last = None;
+                let continues = segments.back().is_some_and(|s| s.play == c.play && s.track == c.track && s.speed == c.speed);
                 if !continues {
-                    segments.push_back(Segment { start: written + frames_out as u64, track: c.track, first_frame: c.first_frame, rate: c.format.rate, duration: c.duration, speed: c.speed });
+                    segments.push_back(Segment { start: written + frames_out as u64, track: c.track, play: c.play, first_frame: c.first_frame, rate: c.format.rate, duration: c.duration, speed: c.speed });
                 }
             }
             let take = ((c.data.len() - offset) / ch).min(free - frames_out);
@@ -589,8 +639,8 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
             frames_out += take;
             if offset >= c.data.len() {
                 let done = cur.take().unwrap();
-                if done.last {
-                    draining_last = true;
+                if sh.ends(&done) {
+                    draining_last = Some(done.failed);
                     real_end = written + frames_out as u64;
                 }
                 let _ = recycle.try_send(done.data);
@@ -621,13 +671,17 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
         }
         if let Some(s) = segments.front() {
             let pos = (s.first_frame as f64 + audible.saturating_sub(s.start) as f64 * s.speed) / s.rate as f64;
-            if heard != Some(s.track) {
-                heard = Some(s.track);
+            // A jump may have come since the top of this pass: what it set must stay.
+            if heard != Some(s.play) && sh.generation() == seen_gen {
+                heard = Some(s.play);
                 let _ = ev.send(Event::TrackChanged(s.track));
             }
             let fmt = d.src;
             let (track, duration) = (s.track, s.duration);
             sh.update(|st| {
+                if sh.generation() != seen_gen {
+                    return;
+                }
                 st.track = Some(track);
                 st.position = pos;
                 st.duration = duration;
@@ -637,19 +691,36 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
                 }
             });
         }
-        if draining_last && cur.is_none() && audible >= real_end {
-            draining_last = false;
+        if let Some(failed) = draining_last
+            && cur.is_none()
+            && audible >= real_end
+        {
+            draining_last = None;
             d.stop_and_flush();
             written = 0;
             real_end = 0;
             segments.clear();
             heard = None;
-            sh.update(|st| st.state = State::Stopped);
-            let _ = ev.send(Event::QueueEnded);
+            sh.finish(seen_gen);
+            let _ = ev.send(Event::QueueEnded { failed });
+            if d.exclusive {
+                dev = None;
+                continue;
+            }
         }
 
         if d.running {
             let _ = d.event.wait_for_event(100);
+        } else if cur.is_none() {
+            // Stopped: sleep until there is something to play.
+            match chunks.recv_timeout(Duration::from_millis(200)) {
+                Ok(c) => {
+                    cur = Some(c);
+                    offset = 0;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            }
         } else {
             std::thread::sleep(Duration::from_millis(5));
         }

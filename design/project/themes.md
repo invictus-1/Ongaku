@@ -27,7 +27,9 @@ The four cozy themes (Hearth, Lo-fi, Yatai, Last train) were added in the app fi
 - **One scene, then glass.** The scene fills the whole window behind everything, so the window reads as one picture. Every region that holds text (sidebar, player bar, lists, panels, the hero) is glass: `surface` at 84–92% with a blur, so the scene glows through without ever sitting directly behind words. The contrast check tests every text colour on glass over the brightest colours each scene draws. Album art is never tinted or filtered.
 - **Scenes are layered and cheap**: a soft atmosphere, a faint texture masked away from content, then the theme's features. Layouts place the horizon (`--og-horizon`) and the sun (`--og-sun-x`) where the open space is: behind the playlist tabs in Deck, behind the lower right in Modern.
 - **Calm behind the controls**: the busiest part of a scene sits on the horizon, away from text, and anything right behind a list is dim and still. Lights are few and in rows (lit floors, signs), never scattered dots.
-- **The scene moves only with the music**: it drifts while playing and holds still when paused, hidden or under reduced motion.
+- **The scene keeps moving when the music is paused.** It holds still when the window is hidden or minimized, or under reduced motion.
+- **Greek** is set whole in Segoe UI, because the display faces hold only some of its letters.
+- **A custom accent** must reach 2:1 against the theme's panels.
 - **Glow is for the display face, the play button and the active playlist tab only.** Never glow body text, and keep the glow off by the listener's choice (Settings › Appearance › Glow).
 - **The display face is only for view titles, the now-playing title and the wordmark.** Lists, buttons and times always use Geist and Geist Mono, so they read the same in every theme.
 - Each theme gets a kanji and a one-line "room" description in the theme picker. A new theme needs a reason to exist: a room the others don't already cover.

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use egui::{Sense, Ui, pos2, vec2};
 
-use super::App;
+use super::{App, Undo};
 use crate::import::{self, Found};
 use crate::store::Playlist;
 use crate::ui as w;
@@ -22,9 +22,28 @@ pub(crate) struct Report {
     pub songs: usize,
     /// Songs no longer where the other player had them.
     pub gone: usize,
+    /// Songs on other computers: not looked at, as a playlist from a stranger could name theirs.
+    pub remote: usize,
     /// Songs that exist but sit outside the folders Ongaku reads, and the folders to add.
     pub outside: usize,
     pub folders: Vec<PathBuf>,
+    /// The songs outside the library are looked for on a worker (a sleeping drive takes a while):
+    /// those still there, and how many are gone.
+    looking: Option<crossbeam_channel::Receiver<(Vec<PathBuf>, usize)>>,
+}
+
+impl Report {
+    /// Takes what the worker found, if it has or with `wait`.
+    pub(crate) fn look(&mut self, wait: bool) {
+        let Some(rx) = &self.looking else { return };
+        let got = if wait { rx.recv().ok() } else { rx.try_recv().ok() };
+        if let Some((outside, gone)) = got {
+            self.gone = gone;
+            self.outside = outside.len();
+            self.folders = import::folders_for(&outside);
+            self.looking = None;
+        }
+    }
 }
 
 /// The store key listing the ids of playlists an import made, so importing again updates them.
@@ -33,11 +52,13 @@ const IMPORTED: &str = "imported-playlists";
 impl App {
     /// Makes or updates an Ongaku playlist for each one found. A playlist this import made
     /// before is brought up to date; one of the listener's own with the same name is left
-    /// alone, and the import gets " (AIMP)" added to its name instead.
+    /// alone, and the import gets " (AIMP)" added to its name instead. Songs the listener added to
+    /// an imported playlist stay in it.
     pub(crate) fn import_playlists(&mut self, found: Vec<Found>, from: &str) -> Report {
         let mut ours: Vec<i64> = self.store.as_ref().and_then(|s| s.get(IMPORTED)).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
         let mut r = Report { from: from.to_string(), ..Default::default() };
-        let mut outside = Vec::new();
+        let mut elsewhere: Vec<PathBuf> = Vec::new();
+        let mut changed = Vec::new();
         // Two lists with one name in a single import (two "playlist.m3u") both come over.
         let mut used: HashSet<String> = HashSet::new();
         for mut f in found {
@@ -54,27 +75,46 @@ impl App {
                 if self.lib.find(p).is_some() {
                     continue;
                 }
-                if p.is_file() {
-                    outside.push(p.clone());
+                let known = || self.settings.roots.iter().chain(&self.settings.book_roots).any(|f| p.starts_with(f));
+                if import::on_network(p) && !known() {
+                    r.remote += 1;
                 } else {
-                    r.gone += 1;
+                    elsewhere.push(p.clone());
                 }
             }
             let named = |s: &App, n: &str| s.playlists.iter().position(|p| p.rules.is_none() && p.name == n);
             let mut name = f.name.clone();
             let mut at = named(self, &name);
-            if let Some(i) = at
+            let mut n = 1;
+            while let Some(i) = at
                 && !ours.contains(&self.playlists[i].id)
                 && self.playlists[i].items != items
             {
-                name = format!("{} ({from})", f.name);
+                name = if n == 1 { format!("{} ({from})", f.name) } else { format!("{} ({from} {n})", f.name) };
+                n += 1;
                 at = named(self, &name);
+            }
+            // What the last import put there; anything else in the playlist is the listener's.
+            let record = |s: &App, id: i64, items: &[PathBuf]| {
+                if let Some(db) = &s.store {
+                    let _ = db.set(&format!("imported:{id}"), &items.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n"));
+                }
+            };
+            let fresh = items.clone();
+            let mut items = items;
+            if let Some(i) = at
+                && let Some(last) = self.store.as_ref().and_then(|s| s.get(&format!("imported:{}", self.playlists[i].id)))
+            {
+                let last: HashSet<&str> = last.lines().collect();
+                let own: Vec<PathBuf> = self.playlists[i].items.iter().filter(|p| !seen.contains(*p) && !last.contains(&*p.to_string_lossy())).cloned().collect();
+                items.extend(own);
             }
             match at {
                 Some(i) if self.playlists[i].items == items => r.same += 1,
                 Some(i) => {
-                    self.playlists[i].items = items;
                     let id = self.playlists[i].id;
+                    changed.push((id, std::mem::replace(&mut self.playlists[i].items, items)));
+                    record(self, id, &fresh);
                     self.save_playlist(id);
                     if !ours.contains(&id) {
                         ours.push(id);
@@ -82,7 +122,8 @@ impl App {
                     r.updated += 1;
                 }
                 None => {
-                    let id = self.push_playlist(Playlist { id: 0, name, items, rules: None });
+                    let id = self.push_playlist(Playlist { name, items, ..Default::default() });
+                    record(self, id, &fresh);
                     ours.push(id);
                     r.added += 1;
                 }
@@ -91,11 +132,24 @@ impl App {
         if let Some(s) = &self.store {
             let _ = s.set(IMPORTED, &serde_json::to_string(&ours).unwrap_or_default());
         }
-        outside.sort();
-        outside.dedup();
-        r.outside = outside.len();
-        r.folders = import::folders_for(&outside);
+        elsewhere.sort();
+        elsewhere.dedup();
+        if !elsewhere.is_empty() {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            let ctx = self.ctx.clone();
+            let _ = std::thread::Builder::new().name("ongaku-import".into()).spawn(move || {
+                let all = elsewhere.len();
+                let here: Vec<PathBuf> = elsewhere.into_iter().filter(|p| p.is_file()).collect();
+                let gone = all - here.len();
+                let _ = tx.send((here, gone));
+                ctx.request_repaint();
+            });
+            r.looking = Some(rx);
+        }
         self.smart_gen += 1;
+        if !changed.is_empty() {
+            self.toast(&format!("{} brought up to date", crate::library::count(changed.len(), "playlist", "playlists")), Some(Undo::Lists(changed)));
+        }
         r
     }
 
@@ -113,7 +167,7 @@ impl App {
     pub(super) fn prefs_import(&mut self, ui: &mut Ui) {
         let t = self.t;
         self.section_title(ui, "Import");
-        let stale = self.prefs.aimp.as_ref().is_none_or(|(at, _)| at.elapsed().as_secs() >= 5);
+        let stale = self.prefs.aimp.as_ref().is_none_or(|(at, _)| at.elapsed().as_secs() >= 60);
         if stale {
             let found = import::aimp_dir().as_deref().map(import::aimp_playlists).unwrap_or_default();
             self.prefs.aimp = Some((std::time::Instant::now(), found));
@@ -146,6 +200,9 @@ impl App {
             let rep = self.import_playlists(found, "imported");
             self.prefs.import = Some(rep);
         }
+        if let Some(r) = &mut self.prefs.import {
+            r.look(false);
+        }
         let Some(rep) = self.prefs.import.clone() else { return };
         // The report: what came over, and what's needed for the rest to show up.
         let mut lines = vec![match (rep.added, rep.updated, rep.same) {
@@ -164,6 +221,12 @@ impl App {
                 format!("{}: {}.", if rep.from == "AIMP" { "From AIMP" } else { "Imported" }, parts.join(", "))
             }
         }];
+        if rep.looking.is_some() {
+            lines.push("Looking for songs outside your folders…".to_string());
+        }
+        if rep.remote > 0 {
+            lines.push(format!("{} on other computers. Add their folder to hear them.", crate::library::count(rep.remote, "song is", "songs are")));
+        }
         if rep.gone > 0 {
             lines.push(format!("{} no longer where they were, and are left out until they're back.", crate::library::count(rep.gone, "song is", "songs are")));
         }

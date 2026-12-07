@@ -36,7 +36,7 @@ Views, rows, cards and panels enter with the theme's entrance, staggered by item
 - **Seek**: the thumb grows under the pointer, and the fill follows keyboard steps smoothly.
 - **Panels**: the queue, EQ and chapters slide in 18px from the right.
 - **Theme change**: the new theme is revealed in its own way, starting from the point you clicked (see below).
-- **The scene** drifts and breathes slowly while music plays: the Synthwave floor rolls, the Cassette reels turn, the Netrunner rain falls, the Club lasers sweep. It stops when playback pauses or the window is hidden.
+- **The scene** drifts and breathes slowly, also while the music is paused: the Synthwave floor rolls, the Cassette reels turn, the Netrunner rain falls, the Club lasers sweep. It stops when the window is hidden or minimized, and when Motion is Off.
 
 ## Each theme's details
 
@@ -63,6 +63,6 @@ The native app (`crates/ongaku-app/src/motion.rs`) follows the same curves and d
 
 - **Settings › Look › Motion**: *Full* (everything), *Calm* (hovers fade and selections glide; no entrances, pops, glitches or theme reveals) or *Off*. Windows' *Animation effects* off means Off.
 - **Built**: hover fades, presses, the sidebar and segmented selections that glide, the play / pause swap with its ring, heart pops with a burst, album tiles that lift, zoom and glow, the seek thumb growing in, page entrances with staggered rows and tiles, the track swap in the player bar and the Deck (with Netrunner's decrypt and Hi-Fi's typed title), and the theme reveal.
-- **The theme reveal** paints the old theme's background colour over the new frame and takes it away the new theme's way (circle, wipe, scan, flicker, slices or fade). It is not a still of the old frame, so it costs nothing to start.
+- **The theme reveal** paints the old theme's background colour over the new frame and takes it away the new theme's way (circle, wipe, scan, slices or fade). Hi-Fi fades once instead of flickering: a whole window that blinks is unpleasant, and unsafe for some people. It is not a still of the old frame, so it costs nothing to start.
 - **Not yet**: panels sliding in, per-theme hover details beyond the fades (RGB split, underline, sticker wobble), and the ambient extras listed above that the scenes don't already do.
 - The self-test shoots four frames mid-motion (`view-mid-*.png`).

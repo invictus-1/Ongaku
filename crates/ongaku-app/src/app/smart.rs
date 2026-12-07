@@ -22,7 +22,7 @@ fn chip(ui: &mut Ui, icons: &mut crate::icons::Icons, t: &Theme, id: egui::Id, a
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     let hot = resp.hovered() || open;
     w::fill(&p, r, t, t.c.corner_sm, if hot { t.p.surface_raised } else { t.p.surface_sunken });
-    p.rect_stroke(r, t.c.corner_sm, egui::Stroke::new(1.0, if hot { t.p.line_strong } else { t.p.line }), egui::StrokeKind::Inside);
+    w::edge(&p, r, t, t.c.corner_sm, egui::Stroke::new(1.0, if hot { t.p.line_strong } else { t.p.line }));
     p.galley(pos2(r.left() + 12.0, r.center().y - g.size().y / 2.0), g, t.p.ink);
     icons.paint(ui.ctx(), &p, "chevron-down", Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(14.0, 14.0)), 14.0, t.p.ink_muted);
     let mut pick = None;
@@ -79,7 +79,9 @@ impl App {
             }
             r.bottom()
         } else {
-            let h = 20.0 + 32.0 + 16.0 + rules.rules.len() as f32 * ROW + 36.0 + 20.0;
+            // The order and the limit take their own line when there's no room beside Done.
+            let low = if inner.width() < 780.0 { 40.0 } else { 0.0 };
+            let h = 20.0 + low + 32.0 + 16.0 + rules.rules.len() as f32 * ROW + 36.0 + 20.0;
             let r = Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), h));
             w::glass(ui.painter(), src, r, &t, t.c.corner, false);
             let p = ui.painter().clone();
@@ -100,7 +102,8 @@ impl App {
             let limits: Vec<String> = smart::LIMITS.iter().map(|&n| if n == 0 { "No limit".to_string() } else { format!("Up to {n} songs") }).collect();
             let lrefs: Vec<&str> = limits.iter().map(|s| s.as_str()).collect();
             let li = smart::LIMITS.iter().position(|&n| n == rules.limit).unwrap_or(0);
-            let lx = dr.left() - 16.0 - 150.0;
+            let lx = if low > 0.0 { r.right() - 20.0 } else { dr.left() - 16.0 } - 150.0;
+            y += low;
             let (pick, lr) = chip(ui, &mut self.icons, &t, sid.with("limit"), pos2(lx, y), 150.0, lrefs[li], &lrefs, li);
             if let Some(i) = pick {
                 edits.push(Edit::Limit(smart::LIMITS[i]));
@@ -153,7 +156,7 @@ impl App {
                         let vr = Rect::from_min_size(at(x), vec2(wide, 32.0));
                         let bad = kind != Kind::Text && !rule.ready();
                         w::fill(&p, vr, &t, t.c.corner_sm, t.p.surface_sunken);
-                        p.rect_stroke(vr, t.c.corner_sm, egui::Stroke::new(1.0, if bad { t.p.danger } else { t.p.line }), egui::StrokeKind::Inside);
+                        w::edge(&p, vr, &t, t.c.corner_sm, egui::Stroke::new(1.0, if bad { t.p.danger } else { t.p.line }));
                         let mut text = rule.value.clone();
                         let hint = if kind == Kind::Text { "Type to match" } else { "" };
                         let edit = egui::TextEdit::singleline(&mut text)
@@ -246,7 +249,7 @@ impl App {
                 (format!("Smart playlist {n}"), Smart::default())
             }
         };
-        let id = self.push_playlist(crate::store::Playlist { id: 0, name, items: Vec::new(), rules: Some(rules) });
+        let id = self.push_playlist(crate::store::Playlist { name, rules: Some(rules), ..Default::default() });
         self.go(super::View::Playlist(id));
         self.smart_edit = Some(id);
     }

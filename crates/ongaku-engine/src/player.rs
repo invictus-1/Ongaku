@@ -2,6 +2,7 @@
 //! the device. They share audio as chunks tagged with a generation number; a seek or a jump bumps
 //! the generation, so the output drops stale audio at once instead of draining it.
 
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -70,8 +71,9 @@ pub struct OutputInfo {
 pub enum Event {
     /// A new track became audible.
     TrackChanged(usize),
-    /// The last track in the queue finished.
-    QueueEnded,
+    /// The queue ended. `failed`: because files couldn't be read (in strict mode, the first one
+    /// that fails), not because the last one finished.
+    QueueEnded { failed: bool },
     /// A track could not be played; playback moved on.
     TrackFailed { index: usize, error: String },
     /// The output device can't be opened. Playback waits and retries until it can.
@@ -90,7 +92,8 @@ pub enum Backend {
 
 enum Cmd {
     Queue { paths: Vec<PathBuf>, start: usize, generation: u64 },
-    Edit { paths: Vec<PathBuf> },
+    /// `from`: the first entry after the one being heard. `ended`: the queue had finished playing.
+    Edit { paths: Vec<PathBuf>, from: usize, ended: bool },
     Jump { index: usize, generation: u64 },
     Seek { index: usize, seconds: f64, generation: u64 },
     Quit,
@@ -98,7 +101,11 @@ enum Cmd {
 
 pub(crate) struct Chunk {
     pub(crate) generation: u64,
+    /// The queue edits made before it was decoded (see [`Shared::cancels`]).
+    pub(crate) epoch: u64,
     pub(crate) track: usize,
+    /// The playthrough it belongs to: a track that repeats starts another.
+    pub(crate) play: u64,
     /// Frame index (within the track) of the first frame in `data`.
     pub(crate) first_frame: u64,
     pub(crate) format: Format,
@@ -106,6 +113,8 @@ pub(crate) struct Chunk {
     pub(crate) data: Vec<f32>,
     /// The queue ends after this chunk.
     pub(crate) last: bool,
+    /// With `last`: it ends because files couldn't be read.
+    pub(crate) failed: bool,
     /// Source frames per frame of `data`: 1 unless the audio was sped up or slowed down.
     pub(crate) speed: f64,
     /// The track's ReplayGain tags.
@@ -122,7 +131,14 @@ pub(crate) struct Fade {
 }
 
 struct Shared {
-    fade: Arc<Fade>,
+    fade: Fade,
+    /// Plays the same song again and again.
+    repeat_one: AtomicBool,
+    /// A file that can't be read ends the queue instead of being skipped.
+    strict: AtomicBool,
+    /// Queue edits that changed entries already decoded: (edit number, first entry changed). Audio
+    /// from before such an edit is dropped.
+    cancels: Mutex<Vec<(u64, usize)>>,
     generation: AtomicU64,
     quit: AtomicBool,
     /// Set when the output must reopen: a new config, or the default device changed.
@@ -131,12 +147,40 @@ struct Shared {
     paused: AtomicBool,
     volume: AtomicU32,
     /// Playback speed (f32 bits); pitch is kept.
-    speed: Arc<AtomicU32>,
+    speed: AtomicU32,
     status: Mutex<Status>,
     tap: Mutex<Tap>,
     /// The equalizer and ReplayGain, and a count bumped on every change.
     dsp: Mutex<crate::dsp::Dsp>,
     dsp_rev: AtomicU64,
+}
+
+impl Shared {
+    fn cancel(&self, epoch: u64, from: usize) {
+        let mut c = self.cancels.lock().unwrap();
+        // Far more edits than the two seconds of audio a chunk can wait.
+        if c.len() >= 256 {
+            c.remove(0);
+        }
+        c.push((epoch, from));
+    }
+
+    /// The chunk's song was replaced by a later queue edit.
+    fn cancelled(&self, c: &Chunk) -> bool {
+        !c.last_only() && self.cancels.lock().unwrap().iter().any(|&(e, from)| e > c.epoch && c.track >= from)
+    }
+
+    /// The queue ends after this chunk, and no later edit made it go on.
+    fn ends(&self, c: &Chunk) -> bool {
+        c.last && !self.cancels.lock().unwrap().iter().any(|&(e, _)| e > c.epoch)
+    }
+}
+
+impl Chunk {
+    /// No audio, only the end of the queue.
+    pub(crate) fn last_only(&self) -> bool {
+        self.last && self.data.is_empty()
+    }
 }
 
 /// Frames of mono audio kept for analysis: enough for a 4096-point FFT plus slack.
@@ -186,7 +230,7 @@ pub struct Player {
     shared: Arc<Shared>,
     events: Receiver<Event>,
     queue_len: Mutex<usize>,
-    threads: Vec<thread::JoinHandle<()>>,
+    output: Option<thread::JoinHandle<()>>,
 }
 
 impl Player {
@@ -196,14 +240,17 @@ impl Player {
 
     pub fn with_backend(backend: Backend) -> Result<Self> {
         let shared = Arc::new(Shared {
-            fade: Arc::new(Fade { secs: AtomicU32::new(0f32.to_bits()), keep_albums: AtomicBool::new(true) }),
+            fade: Fade { secs: AtomicU32::new(0f32.to_bits()), keep_albums: AtomicBool::new(true) },
+            repeat_one: AtomicBool::new(false),
+            strict: AtomicBool::new(false),
+            cancels: Mutex::default(),
             generation: AtomicU64::new(0),
             quit: AtomicBool::new(false),
             reopen: AtomicBool::new(false),
             config: Mutex::new(OutputConfig::default()),
             paused: AtomicBool::new(false),
             volume: AtomicU32::new(1.0f32.to_bits()),
-            speed: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            speed: AtomicU32::new(1.0f32.to_bits()),
             status: Mutex::new(Status::default()),
             tap: Mutex::new(Tap::new()),
             dsp: Mutex::new(crate::dsp::Dsp::default()),
@@ -214,14 +261,11 @@ impl Player {
         let (recycle_tx, recycle_rx) = bounded::<Vec<f32>>(AHEAD_CHUNKS + 4);
         let (ev_tx, ev_rx) = unbounded();
 
-        let dec = {
-            let ev = ev_tx.clone();
-            let speed = shared.speed.clone();
-            let fade = shared.fade.clone();
-            thread::Builder::new()
-                .name("ongaku-decode".into())
-                .spawn(move || decode_thread(cmd_rx, chunk_tx, recycle_rx, ev, speed, fade))?
-        };
+        {
+            // Never joined: at quit it may be waiting for a drive that is gone.
+            let (ev, shared) = (ev_tx.clone(), shared.clone());
+            thread::Builder::new().name("ongaku-decode".into()).spawn(move || decode_thread(cmd_rx, chunk_tx, recycle_rx, ev, shared))?;
+        }
         let out = {
             let shared = shared.clone();
             thread::Builder::new().name("ongaku-output".into()).spawn(move || match backend {
@@ -233,7 +277,7 @@ impl Player {
                 Backend::Capture(sink) => capture_thread(chunk_rx, recycle_tx, shared, ev_tx, sink),
             })?
         };
-        Ok(Self { cmd: cmd_tx, shared, events: ev_rx, queue_len: Mutex::new(0), threads: vec![dec, out] })
+        Ok(Self { cmd: cmd_tx, shared, events: ev_rx, queue_len: Mutex::new(0), output: Some(out) })
     }
 
     fn bump(&self) -> u64 {
@@ -275,7 +319,19 @@ impl Player {
     /// are, so indices already reported keep their meaning.
     pub fn edit_queue(&self, paths: Vec<PathBuf>) {
         *self.queue_len.lock().unwrap() = paths.len();
-        let _ = self.cmd.send(Cmd::Edit { paths });
+        let st = self.status();
+        let _ = self.cmd.send(Cmd::Edit { paths, from: st.track.map_or(0, |t| t + 1), ended: st.state == State::Stopped });
+    }
+
+    /// Plays the song being heard again each time it ends.
+    pub fn set_repeat_one(&self, on: bool) {
+        self.shared.repeat_one.store(on, Ordering::SeqCst);
+    }
+
+    /// For audiobooks: a file that can't be read ends the queue (with `failed`) instead of being
+    /// skipped, so a drive that goes away can't move the listener on.
+    pub fn set_strict(&self, on: bool) {
+        self.shared.strict.store(on, Ordering::SeqCst);
     }
 
     pub fn play(&self) {
@@ -301,9 +357,18 @@ impl Player {
     /// Seeks within the track being heard.
     pub fn seek(&self, seconds: f64) {
         let Some(index) = self.status().track else { return };
+        self.seek_to(index, seconds);
+    }
+
+    /// Goes to `seconds` in queue entry `index`.
+    pub fn seek_to(&self, index: usize, seconds: f64) {
+        if index >= *self.queue_len.lock().unwrap() {
+            return;
+        }
         let generation = self.bump();
         {
             let mut st = self.shared.status.lock().unwrap();
+            st.track = Some(index);
             st.position = seconds.max(0.0);
         }
         let _ = self.cmd.send(Cmd::Seek { index, seconds, generation });
@@ -439,7 +504,7 @@ impl Drop for Player {
         self.shared.quit.store(true, Ordering::SeqCst);
         let _ = self.cmd.send(Cmd::Quit);
         self.shared.generation.fetch_add(1, Ordering::SeqCst);
-        for t in self.threads.drain(..) {
+        if let Some(t) = self.output.take() {
             let _ = t.join();
         }
     }
@@ -447,91 +512,227 @@ impl Drop for Player {
 
 // ---------- decoder thread ----------
 
-fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f32>>, ev: Sender<Event>, speed: Arc<AtomicU32>, fade_cfg: Arc<Fade>) {
-    let mut queue: Vec<PathBuf> = Vec::new();
-    let mut generation = 0u64;
-    let mut current: Option<(usize, Source)> = None;
-    // Crossfade: the next song, opened early, and how far the fade has gone (frames in all,
-    // frames done, whether the outgoing song has more, its decoded frames not mixed yet). A song
-    // the fade was ruled out for isn't tried again.
-    let mut incoming: Option<(usize, Source)> = None;
-    let mut fading: Option<Crossfade> = None;
-    let mut no_fade: Option<usize> = None;
-    // Speed: a stretcher for the track being decoded, the source frame it started at, and the
-    // frames it has produced. Any jump in the source starts a new one.
-    let mut stretch: Option<(usize, Stretcher, u64, u64)> = None;
-    let mut stretched: Vec<f32> = Vec::with_capacity(CHUNK_FRAMES * 8);
+/// One playthrough of a track: its place in the queue, a number of its own (a track that repeats
+/// gets a new one, a seek keeps it) and the open file.
+type Playing = (usize, u64, Source);
 
-    // Opens `index`, skipping tracks that fail. Returns None at the end of the queue.
-    let open = |queue: &[PathBuf], mut index: usize, ev: &Sender<Event>| -> Option<(usize, Source)> {
+enum Opened {
+    Track(Playing),
+    /// The queue ends here. `failed`: because files couldn't be opened.
+    End { failed: bool },
+    /// A newer command is waiting; it decides what plays.
+    Superseded,
+}
+
+struct Decoder {
+    cmd: Receiver<Cmd>,
+    /// Commands taken while a chunk was waiting to be sent, oldest first.
+    held: VecDeque<Cmd>,
+    out: Sender<Chunk>,
+    ev: Sender<Event>,
+    shared: Arc<Shared>,
+    generation: u64,
+    /// How many queue edits were handled (see [`Shared::cancels`]).
+    epoch: u64,
+    plays: u64,
+    /// The last playthrough of each queue entry, so seeking back into it is not a new one.
+    recent: HashMap<usize, u64>,
+}
+
+/// What became of a chunk offered to the output.
+enum Sent {
+    Yes,
+    /// A command that makes it stale came first.
+    Stale,
+    /// The output is gone.
+    Gone,
+}
+
+impl Decoder {
+    /// Takes waiting commands in; true if one of them replaces what is being decoded.
+    fn superseded(&mut self) -> bool {
+        self.held.extend(self.cmd.try_iter());
+        self.held.iter().any(|c| !matches!(c, Cmd::Edit { .. }))
+    }
+
+    /// Opens `index`. Files that fail are skipped, or end the queue in strict mode (a book must
+    /// never move on by itself because a drive went away).
+    fn open(&mut self, queue: &[PathBuf], mut index: usize, seek: bool) -> Opened {
+        let mut failed = false;
         while index < queue.len() {
             match Source::open(&queue[index]) {
-                Ok(s) => return Some((index, s)),
+                Ok(s) => {
+                    let old = self.recent.get(&index).copied().filter(|_| seek);
+                    let play = old.unwrap_or_else(|| {
+                        self.plays += 1;
+                        self.plays
+                    });
+                    self.recent.insert(index, play);
+                    return Opened::Track((index, play, s));
+                }
                 Err(e) => {
-                    let _ = ev.send(Event::TrackFailed { index, error: format!("{e:#}") });
+                    let _ = self.ev.send(Event::TrackFailed { index, error: format!("{e:#}") });
+                    failed = true;
+                    if self.shared.strict.load(Ordering::SeqCst) {
+                        break;
+                    }
                     index += 1;
                 }
             }
+            if self.superseded() {
+                return Opened::Superseded;
+            }
         }
-        None
-    };
+        Opened::End { failed }
+    }
+
+    /// Hands a chunk to the output, waiting while its buffer is full. A queue edit waits its turn;
+    /// any other command makes the chunk stale.
+    fn send(&mut self, chunk: Chunk) -> Sent {
+        let mut chunk = Some(chunk);
+        loop {
+            crossbeam_channel::select! {
+                send(self.out, chunk.take().unwrap()) -> r => return if r.is_ok() { Sent::Yes } else { Sent::Gone },
+                recv(self.cmd) -> c => match c {
+                    Ok(c) => {
+                        let edit = matches!(c, Cmd::Edit { .. });
+                        self.held.push_back(c);
+                        if !edit {
+                            return Sent::Stale;
+                        }
+                    }
+                    Err(_) => return Sent::Gone,
+                },
+            }
+        }
+    }
+
+    /// Tells the output the queue ends after what it already has.
+    fn end(&mut self, track: usize, format: Format, failed: bool) -> Sent {
+        let chunk = Chunk { generation: self.generation, epoch: self.epoch, track, play: 0, first_frame: 0, format, duration: None, data: Vec::new(), last: true, failed, speed: 1.0, loudness: Default::default(), mixed: false };
+        self.send(chunk)
+    }
+}
+
+fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f32>>, ev: Sender<Event>, shared: Arc<Shared>) {
+    let mut d = Decoder { cmd, held: VecDeque::new(), out, ev, shared: shared.clone(), generation: 0, epoch: 0, plays: 0, recent: HashMap::new() };
+    let mut queue: Vec<PathBuf> = Vec::new();
+    let mut current: Option<Playing> = None;
+    // The entry the queue would go on with, once everything in it is decoded.
+    let mut tail: Option<usize> = None;
+    // The format last decoded.
+    let mut format = Format { rate: 44_100, channels: 2 };
+    // Crossfade: the next song, opened early, and how far the fade has gone (frames in all,
+    // frames done, whether the outgoing song has more, its decoded frames not mixed yet). A song
+    // the fade was ruled out for isn't tried again.
+    let mut incoming: Option<Playing> = None;
+    let mut fading: Option<Crossfade> = None;
+    let mut no_fade: Option<u64> = None;
+    // Speed: a stretcher for the playthrough being decoded, the source frame it started at, and
+    // the frames it has produced. Any jump in the source starts a new one.
+    let mut stretch: Option<(u64, Stretcher, u64, u64)> = None;
+    let mut stretched: Vec<f32> = Vec::with_capacity(CHUNK_FRAMES * 8);
 
     loop {
         // Block for a command when there is nothing to decode; otherwise just poll.
-        let next = if current.is_none() {
-            match cmd.recv() {
+        let next = if let Some(c) = d.held.pop_front() {
+            Some(c)
+        } else if current.is_none() {
+            match d.cmd.recv() {
                 Ok(c) => Some(c),
                 Err(_) => return,
             }
         } else {
-            match cmd.try_recv() {
+            match d.cmd.try_recv() {
                 Ok(c) => Some(c),
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => return,
             }
         };
         if let Some(c) = next {
-            if !matches!(c, Cmd::Edit { .. }) {
+            // Opened by this command: None leaves what is being decoded alone.
+            let mut opened: Option<(usize, Opened)> = None;
+            match c {
+                Cmd::Quit => return,
+                Cmd::Queue { paths, start, generation } => {
+                    queue = paths;
+                    d.generation = generation;
+                    d.recent.clear();
+                    opened = Some((start, d.open(&queue, start, false)));
+                }
+                Cmd::Edit { paths, from, ended } => {
+                    d.epoch += 1;
+                    let busy = current.as_ref().map(|c| c.0);
+                    // The first entry after the one being heard that is already decoded (in part)
+                    // and now is another song: what the output has of it is dropped.
+                    let changed = busy.or(tail.filter(|_| !ended).and_then(|t| t.checked_sub(1))).and_then(|b| (from..=b).find(|&i| queue.get(i) != paths.get(i)));
+                    let fade_changed = incoming.as_ref().is_some_and(|(i, _, _)| queue.get(*i) != paths.get(*i));
+                    queue = paths;
+                    let resume = match (busy, tail) {
+                        _ if changed.is_some() => changed,
+                        // All of it was decoded, but the end is not heard yet: go on with what was added.
+                        (None, Some(t)) if !ended && t < queue.len() => Some(t),
+                        _ => None,
+                    };
+                    if let Some(i) = resume {
+                        d.shared.cancel(d.epoch, i);
+                        opened = Some((i, d.open(&queue, i, false)));
+                    } else if fade_changed {
+                        // The song fading in is no longer next: let the current one play out.
+                        incoming = None;
+                        fading = None;
+                        no_fade = current.as_ref().map(|c| c.1);
+                    }
+                    if ended && busy.is_none() {
+                        tail = None;
+                    }
+                }
+                Cmd::Jump { index, generation } => {
+                    d.generation = generation;
+                    opened = Some((index, d.open(&queue, index, false)));
+                }
+                Cmd::Seek { mut index, mut seconds, generation } => {
+                    d.generation = generation;
+                    // Several seeks in a row (a dragged slider): only the newest counts.
+                    d.held.extend(d.cmd.try_iter());
+                    while let Some(&Cmd::Seek { index: i, seconds: s, generation: g }) = d.held.front() {
+                        (index, seconds, d.generation) = (i, s, g);
+                        d.held.pop_front();
+                    }
+                    let at = match current.take() {
+                        Some(c) if c.0 == index => Opened::Track(c),
+                        _ => d.open(&queue, index, true),
+                    };
+                    opened = Some((index, match at {
+                        Opened::Track((i, play, mut src)) => {
+                            // Only in the track that was asked for: the next one starts at its start.
+                            if i == index
+                                && let Err(e) = src.seek(seconds)
+                            {
+                                log::warn!("seek failed: {e:#}");
+                            }
+                            Opened::Track((i, play, src))
+                        }
+                        other => other,
+                    }));
+                }
+            }
+            if let Some((index, o)) = opened {
                 stretch = None;
                 incoming = None;
                 fading = None;
                 no_fade = None;
-            } else if let Cmd::Edit { paths } = &c
-                && incoming.as_ref().is_some_and(|(i, _)| queue.get(*i) != paths.get(*i))
-            {
-                // The song fading in is no longer next: let the current one play out.
-                incoming = None;
-                fading = None;
-                no_fade = current.as_ref().map(|c| c.0);
-            }
-            match c {
-                Cmd::Quit => return,
-                Cmd::Queue { paths, start, generation: g } => {
-                    queue = paths;
-                    generation = g;
-                    current = open(&queue, start, &ev);
-                }
-                Cmd::Edit { paths } => {
-                    // Read-ahead may already have opened the next track; reopen it if that entry changed.
-                    let reopen = current.as_ref().is_some_and(|(i, _)| queue.get(*i) != paths.get(*i));
-                    queue = paths;
-                    if reopen {
-                        let i = current.as_ref().map(|c| c.0).unwrap_or(0);
-                        current = open(&queue, i, &ev);
-                    }
-                }
-                Cmd::Jump { index, generation: g } => {
-                    generation = g;
-                    current = open(&queue, index, &ev);
-                }
-                Cmd::Seek { index, seconds, generation: g } => {
-                    generation = g;
-                    if current.as_ref().map(|c| c.0) != Some(index) {
-                        current = open(&queue, index, &ev);
-                    }
-                    if let Some((_, src)) = current.as_mut() {
-                        if let Err(e) = src.seek(seconds) {
-                            log::warn!("seek failed: {e:#}");
+                tail = None;
+                current = None;
+                match o {
+                    Opened::Track(t) => current = Some(t),
+                    Opened::Superseded => {}
+                    Opened::End { failed } => {
+                        if !failed {
+                            tail = Some(index.min(queue.len()));
+                        }
+                        if let Sent::Gone = d.end(index, format, failed) {
+                            return;
                         }
                     }
                 }
@@ -539,46 +740,53 @@ fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f
             continue;
         }
 
-        let rate = f32::from_bits(speed.load(Ordering::Relaxed)) as f64;
+        let rate = f32::from_bits(shared.speed.load(Ordering::Relaxed)) as f64;
+        let repeat = shared.repeat_one.load(Ordering::Relaxed);
         // Near the end of a song, open the next one and start fading.
-        let fade_secs = f32::from_bits(fade_cfg.secs.load(Ordering::Relaxed)) as f64;
+        let fade_secs = f32::from_bits(shared.fade.secs.load(Ordering::Relaxed)) as f64;
         if fade_secs > 0.0
             && rate == 1.0
+            && !repeat
             && incoming.is_none()
-            && let Some((index, src)) = current.as_ref()
-            && no_fade != Some(*index)
+            && let Some((index, play, src)) = current.as_ref()
+            && no_fade != Some(*play)
             && let Some(total) = src.frames
         {
             let fade_frames = (fade_secs * src.format.rate as f64) as u64;
             let left = total.saturating_sub(src.position);
             if left <= fade_frames {
                 let index = *index;
-                no_fade = Some(index);
+                no_fade = Some(*play);
                 let next = queue.get(index + 1);
                 let same_folder = next.is_some_and(|n| n.parent() == queue[index].parent());
                 if let Some(n) = next
                     && left > CHUNK_FRAMES as u64
-                    && !(same_folder && fade_cfg.keep_albums.load(Ordering::Relaxed))
+                    && !(same_folder && shared.fade.keep_albums.load(Ordering::Relaxed))
                     && let Ok(b) = Source::open(n)
                     && b.format == src.format
                     && b.frames.is_none_or(|t| t > left * 2)
                 {
-                    incoming = Some((index + 1, b));
+                    d.plays += 1;
+                    d.recent.insert(index + 1, d.plays);
+                    incoming = Some((index + 1, d.plays, b));
                     fading = Some(Crossfade { total: left, done: 0, more: true, pending: Vec::new() });
                 }
             }
         }
-        if let (Some((_, a)), Some((bi, b)), Some(f)) = (current.as_mut(), incoming.as_mut(), fading.as_mut()) {
+        if let (Some((_, _, a)), Some((bi, play, b)), Some(f)) = (current.as_mut(), incoming.as_mut(), fading.as_mut()) {
             // The fade: the incoming song sets the pace, the outgoing one is mixed under it.
             let ch = b.format.channels as usize;
             let mut data = recycle.try_recv().unwrap_or_else(|_| Vec::with_capacity(CHUNK_FRAMES * 8));
             data.clear();
             let first_frame = b.position;
-            let (format, duration, loudness, track) = (b.format, b.duration(), b.loudness, *bi);
+            format = b.format;
+            let (duration, loudness, track, play) = (b.duration(), b.loudness, *bi, *play);
+            let mut failed = false;
             let more_b = match b.read(&mut data, CHUNK_FRAMES) {
                 Ok(m) => m,
                 Err(e) => {
-                    let _ = ev.send(Event::TrackFailed { index: track, error: format!("{e:#}") });
+                    let _ = d.ev.send(Event::TrackFailed { index: track, error: format!("{e:#}") });
+                    failed = true;
                     false
                 }
             };
@@ -605,10 +813,16 @@ fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f
             let mut last = false;
             if !more_b {
                 // A song shorter than the fade: on to the one after it.
-                current = open(&queue, track + 1, &ev);
-                last = current.is_none();
-                incoming = None;
-                fading = None;
+                (current, incoming, fading) = (None, None, None);
+                match d.open(&queue, track + 1, false) {
+                    Opened::Track(t) => current = Some(t),
+                    Opened::Superseded => continue,
+                    Opened::End { failed: f } => {
+                        failed |= f;
+                        last = true;
+                        tail = Some(track + 1);
+                    }
+                }
             } else if a_done {
                 current = incoming.take();
                 fading = None;
@@ -616,39 +830,34 @@ fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f
             if data.is_empty() && !last {
                 continue;
             }
-            let mut chunk = Chunk { generation, track, first_frame, format, duration, data, last, speed: 1.0, loudness, mixed: true };
-            loop {
-                match out.send_timeout(chunk, Duration::from_millis(15)) {
-                    Ok(()) => break,
-                    Err(crossbeam_channel::SendTimeoutError::Timeout(c)) => {
-                        if !cmd.is_empty() {
-                            break;
-                        }
-                        chunk = c;
-                    }
-                    Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) => return,
-                }
+            let chunk = Chunk { generation: d.generation, epoch: d.epoch, track, play, first_frame, format, duration, data, last, failed, speed: 1.0, loudness, mixed: true };
+            if let Sent::Gone = d.send(chunk) {
+                return;
             }
             continue;
         }
 
-        let Some((index, src)) = current.as_mut() else { continue };
+        let Some((index, play, src)) = current.as_mut() else { continue };
         let mut data = recycle.try_recv().unwrap_or_else(|_| Vec::with_capacity(CHUNK_FRAMES * 8));
         data.clear();
         let mut first_frame = src.position;
-        let (format, duration, loudness) = (src.format, src.duration(), src.loudness);
+        format = src.format;
+        let (duration, loudness, track, play) = (src.duration(), src.loudness, *index, *play);
+        let mut failed = false;
         let more = match src.read(&mut data, CHUNK_FRAMES) {
             Ok(m) => m,
             Err(e) => {
-                let _ = ev.send(Event::TrackFailed { index: *index, error: format!("{e:#}") });
+                let _ = d.ev.send(Event::TrackFailed { index: track, error: format!("{e:#}") });
+                failed = true;
                 false
             }
         };
-        let track = *index;
+        // A repeated song that gives no sound would spin here.
+        let silent = data.is_empty() && first_frame == 0;
         let mut chunk_speed = 1.0;
         if rate != 1.0 {
-            if stretch.as_ref().is_none_or(|s| s.0 != track || s.1.speed() != rate) {
-                stretch = Some((track, Stretcher::new(format.channels as usize, format.rate, rate), first_frame, 0));
+            if stretch.as_ref().is_none_or(|s| s.0 != play || s.1.speed() != rate) {
+                stretch = Some((play, Stretcher::new(format.channels as usize, format.rate, rate), first_frame, 0));
             }
             let (_, st, from, made) = stretch.as_mut().unwrap();
             stretched.clear();
@@ -666,25 +875,25 @@ fn decode_thread(cmd: Receiver<Cmd>, out: Sender<Chunk>, recycle: Receiver<Vec<f
         let mut last = false;
         if !more {
             // Gapless: open the next track now so its first samples follow this chunk directly.
-            current = open(&queue, track + 1, &ev);
-            last = current.is_none();
+            current = None;
+            let stop = failed && shared.strict.load(Ordering::SeqCst);
+            let after = if repeat && !failed && !silent { track } else { track + 1 };
+            match if stop { Opened::End { failed: true } } else { d.open(&queue, after, false) } {
+                Opened::Track(t) => current = Some(t),
+                Opened::Superseded => continue,
+                Opened::End { failed: f } => {
+                    failed |= f;
+                    last = true;
+                    tail = (!stop).then_some(after);
+                }
+            }
         }
         if data.is_empty() && !last {
             continue;
         }
-        let mut chunk = Chunk { generation, track, first_frame, format, duration, data, last, speed: chunk_speed, loudness, mixed: false };
-        // Send, but keep answering commands while the output is full.
-        loop {
-            match out.send_timeout(chunk, Duration::from_millis(15)) {
-                Ok(()) => break,
-                Err(crossbeam_channel::SendTimeoutError::Timeout(c)) => {
-                    if !cmd.is_empty() {
-                        break; // a command supersedes this chunk
-                    }
-                    chunk = c;
-                }
-                Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) => return,
-            }
+        let chunk = Chunk { generation: d.generation, epoch: d.epoch, track, play, first_frame, format, duration, data, last, failed, speed: chunk_speed, loudness, mixed: false };
+        if let Sent::Gone = d.send(chunk) {
+            return;
         }
     }
 }
@@ -707,21 +916,22 @@ fn equal_power(k: f64) -> (f32, f32) {
 // ---------- capture backend (tests) ----------
 
 fn capture_thread(chunks: Receiver<Chunk>, recycle: Sender<Vec<f32>>, shared: Arc<Shared>, ev: Sender<Event>, sink: Sender<Vec<f32>>) {
-    let mut heard: Option<usize> = None;
+    let mut heard: Option<u64> = None;
     while let Ok(c) = chunks.recv() {
         // Like a device, hold still while paused.
         while shared.paused.load(Ordering::SeqCst) && !shared.quit.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(1));
         }
-        if c.generation != shared.generation.load(Ordering::SeqCst) {
+        if c.generation != shared.generation.load(Ordering::SeqCst) || shared.cancelled(&c) {
             let _ = recycle.try_send(c.data);
             continue;
         }
-        if heard != Some(c.track) {
-            heard = Some(c.track);
+        let (ends, failed) = (shared.ends(&c), c.failed);
+        if heard != Some(c.play) && !c.data.is_empty() {
+            heard = Some(c.play);
             let _ = ev.send(Event::TrackChanged(c.track));
         }
-        {
+        if !c.data.is_empty() {
             let mut st = shared.status.lock().unwrap();
             st.track = Some(c.track);
             st.format = Some(c.format);
@@ -735,9 +945,9 @@ fn capture_thread(chunks: Receiver<Chunk>, recycle: Sender<Vec<f32>>, shared: Ar
         }
         let _ = sink.send(c.data.clone());
         let _ = recycle.try_send(c.data);
-        if c.last {
+        if ends {
             shared.status.lock().unwrap().state = State::Stopped;
-            let _ = ev.send(Event::QueueEnded);
+            let _ = ev.send(Event::QueueEnded { failed });
         }
     }
 }
@@ -765,6 +975,12 @@ impl SharedView {
     pub fn config(&self) -> OutputConfig {
         self.inner.config.lock().unwrap().clone()
     }
+    pub fn cancelled(&self, c: &Chunk) -> bool {
+        self.inner.cancelled(c)
+    }
+    pub fn ends(&self, c: &Chunk) -> bool {
+        self.inner.ends(c)
+    }
     /// Takes the reopen request, if there is one.
     pub fn take_reopen(&self) -> bool {
         self.inner.reopen.swap(false, Ordering::SeqCst)
@@ -780,6 +996,14 @@ impl SharedView {
     }
     pub fn update(&self, f: impl FnOnce(&mut Status)) {
         f(&mut self.inner.status.lock().unwrap());
+    }
+    /// The queue of this generation is over.
+    pub fn finish(&self, generation: u64) {
+        self.update(|st| {
+            if self.generation() == generation {
+                st.state = State::Stopped;
+            }
+        });
     }
     pub fn tap(&self) -> std::sync::MutexGuard<'_, Tap> {
         self.inner.tap.lock().unwrap()

@@ -44,6 +44,8 @@ pub(crate) enum Source {
     Library,
     /// The queue itself: playing a row jumps to it.
     Queue,
+    /// The queue narrowed by a search.
+    QueuePart,
     Playlist(i64),
     Liked,
 }
@@ -136,18 +138,28 @@ pub(crate) enum Act {
 }
 
 impl App {
+    /// The panel for `n` rows under `head`: it ends with the last row, so the scene has the rest
+    /// of the window, or fills `r` when the list is longer.
+    pub(crate) fn hug(r: Rect, n: usize, head: f32) -> Rect {
+        let h = 2.0 * crate::theme::SPACE_3 + head + n as f32 * row_h();
+        Rect::from_min_size(r.min, vec2(r.width(), h.min(r.height())))
+    }
+
     /// The list in a glass panel with its column header.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn track_panel(&mut self, ui: &mut Ui, r: Rect, src: Option<GlassSource>, id: &str, rows: Arc<Vec<Row>>, source: Source, cols: Columns) {
         let t = self.t;
+        // Column headings only mean something over songs.
+        let headed = rows.iter().any(|r| matches!(r, Row::Track(_)));
+        let mut r = r;
         if let Some(src) = src {
+            r = Self::hug(r, rows.len(), if headed { 36.0 } else { 0.0 });
             w::glass(ui.painter(), src, r, &t, t.c.corner, false);
         }
         let inner = r.shrink(crate::theme::SPACE_3);
         let xs = column_xs(inner, cols);
         let p = ui.painter().clone();
-        // Column headings only mean something over songs.
-        if !rows.iter().any(|r| matches!(r, Row::Track(_))) {
+        if !headed {
             self.rows(ui, inner, id, rows, source, cols);
             return;
         }
@@ -220,7 +232,10 @@ impl App {
             area.show_rows(ui, row_h(), rows.len(), |ui, vis| {
                 range = (vis.start, vis.end);
                 let (first, opacity) = (vis.start, ui.opacity());
+                // Headings so far, for the numbers.
+                let mut heads = rows[..vis.start].iter().filter(|r| !matches!(r, Row::Track(_))).count();
                 for row in vis {
+                    heads += usize::from(!matches!(rows[row], Row::Track(_)));
                     let (rr, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h()), if reorder { Sense::click_and_drag() } else { Sense::click() });
                     // Rows arrive one after another with the page; hover highlights fade.
                     ui.set_opacity(opacity * crate::motion::stagger(ui.ctx(), row - first));
@@ -339,7 +354,7 @@ impl App {
                             } else if is_cur {
                                 w::live(ui.painter(), &t, num.center(), time, playing);
                             } else {
-                                let n = if matches!(source, Source::Library) && matches!(self.view, View::Album(_)) && tr.number > 0 { tr.number as usize } else { row + 1 - rows[..row].iter().filter(|r| !matches!(r, Row::Track(_))).count() };
+                                let n = if matches!(source, Source::Library) && matches!(self.view, View::Album(_)) && tr.number > 0 { tr.number as usize } else { row + 1 - heads };
                                 let g = w::line(ui.painter(), &n.to_string(), w::mono(12.0), t.p.ink_faint, xs[0].1);
                                 w::put(ui.painter(), g, num.left() + 8.0, cy);
                             }
@@ -441,8 +456,11 @@ impl App {
             Act::Reveal(p) => reveal(&p),
             Act::Remove(row) => self.remove_row(rows, row, source),
             Act::Move(from, to) => {
-                if let Source::Playlist(pid) = source {
-                    self.move_in_playlist(pid, from, to);
+                if let Source::Playlist(pid) = source
+                    && let Some(item) = self.playlist_item(pid, from)
+                {
+                    let before = self.playlist_item(pid, to).unwrap_or(usize::MAX);
+                    self.move_in_playlist(pid, item, before);
                     let at = if to > from { to - 1 } else { to };
                     self.lists.state(id).sel = Some(at);
                 }
@@ -463,12 +481,14 @@ impl App {
             }
             None => return,
         };
-        if source == Source::Queue {
-            if self.qpos == Some(row) {
-                self.player.toggle();
+        if matches!(source, Source::Queue | Source::QueuePart) {
+            let Some(at) = self.queue_at(rows, row, source) else { return };
+            if self.qpos == Some(at) {
+                self.toggle();
             } else {
-                self.player.jump(row);
-                self.qpos = Some(row);
+                self.player.jump(at);
+                self.player.play();
+                self.jumped();
             }
             return;
         }
@@ -481,10 +501,29 @@ impl App {
         self.play_list(tracks, start);
     }
 
+    /// Where in the queue `row` is. Narrowed, every copy of a song is shown or none are, so the
+    /// second one on screen is the second one in the queue.
+    fn queue_at(&self, rows: &[Row], row: usize, source: Source) -> Option<usize> {
+        if source == Source::Queue {
+            return Some(row);
+        }
+        let Some(&Row::Track(ti)) = rows.get(row) else { return None };
+        let nth = rows[..row].iter().filter(|r| **r == Row::Track(ti)).count();
+        self.queue.iter().enumerate().filter(|(_, q)| **q == ti).nth(nth).map(|(i, _)| i)
+    }
+
     fn remove_row(&mut self, rows: &[Row], row: usize, source: Source) {
         match source {
-            Source::Playlist(pid) => self.remove_from_playlist(pid, row),
-            Source::Queue => self.remove_from_queue(row),
+            Source::Playlist(pid) => {
+                if let Some(item) = self.playlist_item(pid, row) {
+                    self.remove_from_playlist(pid, item);
+                }
+            }
+            Source::Queue | Source::QueuePart => {
+                if let Some(at) = self.queue_at(rows, row, source) {
+                    self.remove_from_queue(at);
+                }
+            }
             Source::Liked => {
                 if let Some(Row::Track(ti)) = rows.get(row) {
                     let path = self.lib.tracks[*ti].path.clone();
@@ -503,7 +542,7 @@ fn row_menu(ui: &mut Ui, ti: usize, row: usize, source: Source, path: &std::path
         acts.push(Act::Play(row));
         ui.close();
     }
-    if source != Source::Queue {
+    if !matches!(source, Source::Queue | Source::QueuePart) {
         if ui.button("Play next").clicked() {
             acts.push(Act::PlayNext(vec![ti]));
             ui.close();
@@ -544,7 +583,7 @@ fn row_menu(ui: &mut Ui, ti: usize, row: usize, source: Source, path: &std::path
     }
     let remove = match source {
         Source::Playlist(_) => Some("Remove from playlist"),
-        Source::Queue => Some("Remove from queue"),
+        Source::Queue | Source::QueuePart => Some("Remove from queue"),
         Source::Liked => Some("Remove from liked songs"),
         Source::Library => None,
     };
@@ -559,7 +598,7 @@ fn row_menu(ui: &mut Ui, ti: usize, row: usize, source: Source, path: &std::path
 
 /// Opens Explorer with the file selected (or the folder open).
 pub(crate) fn reveal(path: &std::path::Path) {
-    let mut cmd = std::process::Command::new("explorer.exe");
+    let mut cmd = std::process::Command::new(crate::dlls::windows_exe("explorer.exe"));
     if path.is_dir() {
         cmd.arg(path);
     } else {

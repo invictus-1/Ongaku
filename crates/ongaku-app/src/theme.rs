@@ -110,6 +110,26 @@ impl Theme {
         FontFamily::Name(self.c.display.into())
     }
 
+    /// The display face for `text`. A title in a script the face can't write (Vietnamese in
+    /// Audiowide, Cyrillic in Newsreader) is set in Geist whole, not patched letter by letter.
+    /// Chinese, Japanese and Korean always come from Windows, so they don't count.
+    pub fn display_family_for(&self, ctx: &egui::Context, text: &str) -> FontFamily {
+        if greek(text) {
+            return FontFamily::Name("greek-bold".into());
+        }
+        if !text.is_ascii() {
+            // DotGothic16 has Cyrillic, but a full em wide.
+            let wide = |c: char| self.c.display == "dot" && matches!(c as u32, 0x400..0x530);
+            let bare = egui::FontId::new(12.0, FontFamily::Name(format!("bare-{}", self.c.display).into()));
+            let script = |c: char| matches!(c as u32, 0xc0..0x1100 | 0x1e00..0x2000) && c.is_alphabetic();
+            let lacks = ctx.fonts_mut(|f| text.chars().any(|c| script(c) && (wide(c) || !f.has_glyph(&bare, c))));
+            if lacks {
+                return semibold();
+            }
+        }
+        self.display_family()
+    }
+
     /// Text as the theme sets display type (Netrunner capitalises).
     pub fn display_text(&self, s: &str) -> String {
         if self.c.upper { s.to_uppercase() } else { s.to_string() }
@@ -242,9 +262,10 @@ pub fn install_fonts(ctx: &egui::Context) {
         fd.tweak.coords = egui::epaint::text::VariationCoords::new(axes.iter().copied());
         defs.font_data.insert(key.to_string(), fd.into());
     }
-    // Japanese titles, kanji marks and symbols come from Windows in every family.
+    // Other scripts and symbols come from Windows in every family: Segoe UI for Greek and the
+    // like (Yu Gothic's are full width), then Japanese, Korean, Chinese, Thai and Indian scripts.
     let dir = std::path::PathBuf::from(std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into())).join("Fonts");
-    let fallbacks: Vec<String> = [("cjk", "YuGothM.ttc"), ("symbols", "seguisym.ttf")]
+    let fallbacks: Vec<String> = [("western", "segoeui.ttf"), ("cjk", "YuGothM.ttc"), ("korean", "malgun.ttf"), ("chinese", "msyh.ttc"), ("thai", "LeelawUI.ttf"), ("indic", "Nirmala.ttc"), ("symbols", "seguisym.ttf"), ("western-bold", "seguisb.ttf")]
         .into_iter()
         .filter_map(|(k, f)| {
             let bytes = map_file(&dir.join(f))?;
@@ -257,11 +278,21 @@ pub fn install_fonts(ctx: &egui::Context) {
             Some(k.to_string())
         })
         .collect();
-    let chain = |first: &str| -> Vec<String> { std::iter::once(first.to_string()).chain(fallbacks.iter().cloned()).collect() };
+    let chain = |first: &str| -> Vec<String> {
+        // Geist writes Vietnamese and Cyrillic, which the display faces don't.
+        let geist = (!first.starts_with("sans")).then(|| if first == "mono" || first == "serif" { "sans" } else { "sans-semibold" }.to_string());
+        std::iter::once(first.to_string()).chain(geist).chain(fallbacks.iter().cloned()).collect()
+    };
     defs.families.insert(FontFamily::Proportional, chain("sans"));
     defs.families.insert(FontFamily::Monospace, chain("mono"));
     for (key, _, _) in FACES {
         defs.families.insert(FontFamily::Name(key.into()), chain(key));
+        defs.families.insert(FontFamily::Name(format!("bare-{key}").into()), vec![key.to_string()]);
+    }
+    // Geist has a handful of Greek letters: Greek is set whole in Segoe UI instead (`greek`).
+    for (family, first, rest) in [("greek", "western", "sans"), ("greek-bold", "western-bold", "sans-semibold")] {
+        let list = fallbacks.iter().filter(|k| *k == first).cloned().chain(chain(rest)).collect();
+        defs.families.insert(FontFamily::Name(family.into()), list);
     }
     ctx.set_fonts(defs);
 }
@@ -293,6 +324,24 @@ fn map_file(path: &std::path::Path) -> Option<&'static [u8]> {
 #[cfg(not(windows))]
 fn map_file(path: &std::path::Path) -> Option<&'static [u8]> {
     Some(std::fs::read(path).ok()?.leak())
+}
+
+/// True when `text` has Greek letters.
+pub fn greek(text: &str) -> bool {
+    !text.is_ascii() && text.chars().any(|c| matches!(c as u32, 0x370..0x400 | 0x1f00..0x2000) && c.is_alphabetic())
+}
+
+/// `family`, or Segoe UI for Greek text in the app's own face.
+pub fn family_for(family: FontFamily, text: &str) -> FontFamily {
+    if !greek(text) {
+        family
+    } else if family == FontFamily::Proportional {
+        FontFamily::Name("greek".into())
+    } else if family == semibold() {
+        FontFamily::Name("greek-bold".into())
+    } else {
+        family
+    }
 }
 
 pub fn semibold() -> FontFamily {
@@ -389,8 +438,11 @@ pub fn with_accent(p: &Palette, c: Color32) -> Result<Palette, String> {
     if contrast(c, p.book.to_opaque()) < 1.5 {
         return Err(format!("{} is too close to this theme's audiobook colour ({}).", hex(c), hex(p.book)));
     }
-    let mut q = *p;
     let surface = p.surface.to_opaque();
+    if contrast(c, surface) < 2.0 {
+        return Err(format!("{} would disappear against this theme's panels ({}).", hex(c), hex(surface)));
+    }
+    let mut q = *p;
     let toward = if luminance(surface) > 0.4 { Color32::BLACK } else { Color32::WHITE };
     q.accent = c;
     q.on_accent = on;
@@ -474,6 +526,7 @@ pub struct ThemeFile {
     pub upper: Option<bool>,
     pub track: Option<f32>,
     /// A colour, or null for none.
+    #[serde(deserialize_with = "present")]
     pub glow: Option<Option<String>>,
     /// bars, segments, peaks, line, rain, mirror or off.
     pub visualizer: Option<String>,
@@ -482,6 +535,11 @@ pub struct ThemeFile {
     pub blur: Option<f32>,
     /// Token name (as in tokens.json) → "#rrggbb" or "#rrggbbaa".
     pub colors: std::collections::BTreeMap<String, String>,
+}
+
+/// Keeps `null` (no glow) apart from a field that isn't there.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    serde::Deserialize::deserialize(d).map(Some)
 }
 
 /// A custom theme as loaded, with the contrast problems found in it.
@@ -622,6 +680,9 @@ mod tests {
         assert_eq!((t.index, t.scene, t.c.viz, t.c.chamfer), (THEME_COUNT, "netrunner", Viz::Rain, src.c.chamfer));
         assert_eq!(hex(t.p.accent), hex(src.p.accent));
         assert_eq!(t.p.scrim.to_srgba_unmultiplied(), src.p.scrim.to_srgba_unmultiplied());
+        // `null` turns the glow off; leaving it out keeps the base theme's.
+        let glow = |s: &str| from_file(&serde_json::from_str(s).unwrap(), 0, "x", "x").0.c.glow.is_some();
+        assert!(!glow(r#"{"base": "netrunner", "glow": null}"#) && glow(r#"{"base": "netrunner"}"#));
         // A failing pair is listed, and the theme still loads.
         let mut f: ThemeFile = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         f.colors.insert("ink-muted".into(), "#3a3f45".into());
@@ -640,5 +701,7 @@ mod tests {
         assert!(contrast(p.accent_ink, p.surface) >= 4.5);
         // Too close to Studio's mint book colour.
         assert!(with_accent(&t.p, t.p.book).is_err());
+        // Too dark to see on Studio's panels.
+        assert!(with_accent(&t.p, rgb(0x14143c)).is_err());
     }
 }

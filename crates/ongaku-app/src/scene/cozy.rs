@@ -278,9 +278,11 @@ pub(super) fn lofi_live(painter: &Painter, rect: Rect, t: &Theme, time: f64, dec
         let run = (k / 0.4).min(1.0);
         let y = r.top() - 20.0 + (d * 0.3 + run * 0.9) * span * (0.5 + 0.5 * a);
         let x = r.left() + a * r.width() + 2.0 * (k * 9.0).sin();
+        // In at the start of the cycle and out at its end, not gone between two frames.
+        let op = (k / 0.06).min(1.0) * ((1.0 - k) / 0.15).min(1.0);
         let len = 6.0 + 26.0 * run * (1.0 - run) * 4.0;
-        glass.line_segment([pos2(x, y - len), pos2(x, y)], Stroke::new(1.0, alpha(drop, 0.22)));
-        glass.circle_filled(pos2(x, y), 1.4 + 0.8 * d, alpha(drop, 0.5));
+        glass.line_segment([pos2(x, y - len), pos2(x, y)], Stroke::new(1.0, alpha(drop, 0.22 * op)));
+        glass.circle_filled(pos2(x, y), 1.4 + 0.8 * d, alpha(drop, 0.5 * op));
     }
 }
 
@@ -408,7 +410,8 @@ pub(super) fn yatai_live(painter: &Painter, rect: Rect, t: &Theme, time: f64, de
 
 /// The window panes along the car, with pillars between them.
 fn train_panes(w: f32, h: f32, hz: f32) -> Vec<Rect> {
-    let top = 0.15 * h;
+    // Under the page headings, so the frames don't run through them.
+    let top = (0.15 * h).max(120.0);
     let bottom = (hz - 0.2 * h).max(top + 170.0);
     let pane = (0.4 * w).clamp(360.0, 760.0);
     let mut out = Vec::new();
@@ -470,12 +473,16 @@ pub(super) fn train(g: &mut Svg, t: &Theme, w: f32, h: f32, hz: f32) {
             hex(p.ink)
         );
     }
-    // The hand rail and its straps.
-    let rail = top - 0.05 * h;
+    // The hand rail along the ceiling; its straps hang clear of the page headings.
+    let rail = 14.0;
     let metal = hex(mix_ok(p.line_strong, 75.0, p.ink));
     rect(g, Rect::from_min_size(pos2(0.0, rail - 2.0), vec2(w, 4.0)), &metal, r#"fill-opacity="0.8""#);
     let mut sx = 60.0;
     while sx < w {
+        if sx < 0.6 * w {
+            sx += 150.0;
+            continue;
+        }
         let _ = write!(
             g.s,
             r#"<line x1="{sx}" y1="{rail}" x2="{sx}" y2="{}" stroke="{}" stroke-width="5"/><circle cx="{sx}" cy="{}" r="10" fill="none" stroke="{metal}" stroke-width="3"/>"#,
