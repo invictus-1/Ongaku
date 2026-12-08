@@ -57,7 +57,9 @@ pub fn read_small(path: &Path, most: u64) -> Option<Vec<u8>> {
 /// that computer this user's Windows login, so a list from a stranger must not get to do it.
 pub fn on_network(p: &Path) -> bool {
     let s = p.as_os_str().as_encoded_bytes();
-    s.len() >= 2 && s[..2].iter().all(|c| matches!(c, b'\\' | b'/'))
+    let slash = |c: &u8| matches!(c, b'\\' | b'/');
+    // \??\UNC\server is the same thing in Windows' inner spelling.
+    s.len() >= 2 && slash(&s[0]) && (slash(&s[1]) || s[1..].starts_with(b"??"))
 }
 
 /// Text in this PC's own code page (Shift-JIS on a Japanese Windows, 1251 on a Russian one).
@@ -208,7 +210,7 @@ mod tests {
 
     #[test]
     fn knows_network_paths() {
-        for p in ["\\\\host\\share\\a.mp3", "//host/a.mp3", "\\\\?\\UNC\\host\\a.mp3", "\\\\.\\pipe\\x"] {
+        for p in ["\\\\host\\share\\a.mp3", "//host/a.mp3", "\\\\?\\UNC\\host\\a.mp3", "\\\\.\\pipe\\x", "\\??\\UNC\\host\\s\\a.mp3", "/??/UNC/host/a.mp3"] {
             assert!(on_network(Path::new(p)), "{p}");
         }
         assert!(!on_network(Path::new("D:\\Music\\a.mp3")));

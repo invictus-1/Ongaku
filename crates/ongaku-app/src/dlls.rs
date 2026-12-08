@@ -3,7 +3,9 @@
 //! for them. (The ones it links to are covered by /DEPENDENTLOADFLAG in build.rs.)
 
 pub fn from_system() {
-    use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+    use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, SetDllDirectoryW};
+    // Nor from the current folder, which is a song's when Explorer opens one.
+    let _ = unsafe { SetDllDirectoryW(windows::core::w!("")) };
     for name in ["opengl32.dll", "dwmapi.dll", "uxtheme.dll", "version.dll", "cryptbase.dll", "propsys.dll", "profapi.dll"] {
         let _ = unsafe { LoadLibraryExW(&windows::core::HSTRING::from(name), None, LOAD_LIBRARY_SEARCH_SYSTEM32) };
     }
