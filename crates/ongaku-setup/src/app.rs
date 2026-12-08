@@ -264,6 +264,22 @@ impl eframe::App for Setup {
     }
 }
 
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::{SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_NCCALCSIZE};
+
+/// AMD's OpenGL driver can show nothing at all in a window that is all content and no frame, so one row of
+/// pixels at the bottom counts as frame.
+extern "system" fn leave_a_row(h: HWND, message: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    unsafe {
+        if message == WM_NCCALCSIZE && w.0 != 0 {
+            (*(l.0 as *mut RECT)).bottom -= 1;
+            return LRESULT(0);
+        }
+        DefSubclassProc(h, message, w, l)
+    }
+}
+
 impl Setup {
     /// Windows 11's rounded corners and shadow, which a borderless window doesn't get by itself.
     fn round_corners(&mut self, frame: &eframe::Frame) {
@@ -274,11 +290,13 @@ impl Setup {
         if let Ok(h) = raw_window_handle::HasWindowHandle::window_handle(frame)
             && let raw_window_handle::RawWindowHandle::Win32(w) = h.as_raw()
         {
-            use windows::Win32::Foundation::HWND;
             use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
             let pref = DWMWCP_ROUND;
+            let hwnd = HWND(w.hwnd.get() as _);
             unsafe {
-                let _ = DwmSetWindowAttribute(HWND(w.hwnd.get() as _), DWMWA_WINDOW_CORNER_PREFERENCE, &pref as *const _ as _, std::mem::size_of_val(&pref) as u32);
+                let _ = SetWindowSubclass(hwnd, Some(leave_a_row), 1, 0);
+                let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+                let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &pref as *const _ as _, std::mem::size_of_val(&pref) as u32);
             }
         }
     }

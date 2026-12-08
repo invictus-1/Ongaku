@@ -83,9 +83,30 @@ fn main() -> eframe::Result {
         .with_icon(app::window_icon());
     let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
     let mode = if uninstall { app::Mode::Uninstall } else { app::Mode::Install };
+    let automatic = selftest.is_some();
     let result = eframe::run_native("Ongaku Setup", options, Box::new(move |cc| Ok(Box::new(app::Setup::new(cc, mode, places, selftest)))));
+    if let Err(e) = &result
+        && !automatic
+    {
+        without_window(uninstall, e);
+    }
     remove_self_later(uninstall && from_temp, true);
     result
+}
+
+/// Some PCs have no OpenGL 2 for the window. Windows' own message boxes always work.
+fn without_window(uninstall: bool, e: &eframe::Error) {
+    use rfd::{MessageButtons, MessageDialog, MessageDialogResult};
+    let places = install::Places::real();
+    let (what, done) = if uninstall { ("Uninstall", "uninstalled") } else { ("Install", "installed") };
+    let text = format!("This PC's graphics driver can't show the setup window ({e}).\n\n{what} Ongaku without it?");
+    if MessageDialog::new().set_title("Ongaku Setup").set_description(text).set_buttons(MessageButtons::YesNo).show() != MessageDialogResult::Yes {
+        return;
+    }
+    let job = install::Shared::default();
+    let result = if uninstall { install::uninstall(&places, false, &job) } else { install::install(&places, install::Options::usual(&places), None, &job) };
+    let text = result.map_or_else(|e| e, |()| format!("Ongaku is {done}."));
+    MessageDialog::new().set_title("Ongaku Setup").set_description(text).show();
 }
 
 /// The uninstaller deletes itself a moment after it closes, and its folder if `folder` and it's
