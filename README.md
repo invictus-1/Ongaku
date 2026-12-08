@@ -12,6 +12,8 @@ Gapless · Bit-perfect · Synced lyrics · Audiobooks · 12 themes · Free and o
 
 An installer that takes five seconds, or a single portable exe. No account, no ads, no tracking.
 
+**Want the whole suite?** [Get Seikatsu](https://github.com/invictus-1/Seikatsu/releases/latest): one installer for every app, and it keeps them up to date.
+
 ![Ongaku in its Synthwave theme, showing synced lyrics in the Deck layout](docs/images/hero.png)
 
 </div>
@@ -39,7 +41,7 @@ Lo-fi · Yatai · Last train
 
 ![All twelve themes](docs/images/themes.png)
 
-Each theme is more than a colour swap, and the backgrounds come alive while music plays:
+Each theme is more than a colour swap, and the backgrounds move:
 - Synthwave has a sunset over a rolling neon grid
 - Netrunner has a rain-soaked city
 - Club has swinging lasers
@@ -103,7 +105,7 @@ also turn on [LRCLIB](https://lrclib.net) lookup to fetch lyrics online (off by 
 ### Stats and Wrapped
 See how long you've listened this hour, today, this month, this year and in all. There are
 play counts, your top songs, artists and albums, your listening streaks, and the time of day
-you listen most. At the end of the year, **Wrapped** sums it all up: your song of the year,
+you listen most. **Wrapped** sums up the year so far: your song of the year,
 your listening personality, and a picture you can save.
 
 ![Listening stats](docs/images/stats.png)
@@ -131,6 +133,7 @@ controls:
 
 ### Fits into Windows
 - Media keys and the Windows media overlay
+- A song you open from Explorer plays in the Ongaku that is already open
 - Play, pause and skip buttons on the taskbar thumbnail
 - Hotkeys you can rebind, including ones that work from any app
 - Full screen with **F11**
@@ -211,6 +214,12 @@ tools\build-installer.ps1
 Both exes have a self-test that drives every screen and saves screenshots:
 `ONGAKU_SELFTEST=<folder>` for the app and `ONGAKU_SETUP_SELFTEST=<folder>` for the setup
 (which installs into that folder and never touches the real Start menu or registry entry).
+
+## Part of the 生活 Suite
+
+<a href="https://github.com/invictus-1/Seikatsu/releases/latest"><img src="https://raw.githubusercontent.com/invictus-1/Seikatsu/main/docs/banner.svg" width="100%" alt="Seikatsu: one home for the whole suite"></a>
+
+Ongaku is one of the apps in the 生活 Suite. [**Seikatsu**](https://github.com/invictus-1/Seikatsu/releases/latest) is the hub: pick the apps you want, install them together, and update them all from one window. [See the whole suite](https://github.com/invictus-1/Seikatsu).
 
 ## Licences
 
