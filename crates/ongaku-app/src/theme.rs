@@ -358,6 +358,8 @@ pub fn apply_visuals(ctx: &egui::Context, t: &Theme) {
     v.extreme_bg_color = p.surface_sunken;
     v.faint_bg_color = p.surface;
     v.override_text_color = Some(p.ink);
+    // Hints in text fields: egui takes their colour from here, whatever the hint itself asks for.
+    v.weak_text_color = Some(hint(p));
     v.hyperlink_color = p.accent_ink;
     v.selection.bg_fill = alpha(p.accent, 0.35);
     v.selection.stroke = egui::Stroke::new(1.0, p.accent_ink);
@@ -381,7 +383,14 @@ pub fn apply_visuals(ctx: &egui::Context, t: &Theme) {
     v.window_shadow = v.popup_shadow;
     v.window_corner_radius = egui::CornerRadius::same(t.c.corner as u8);
     v.menu_corner_radius = egui::CornerRadius::same(t.c.corner as u8);
-    ctx.set_visuals(v);
+    // For a light and a dark Windows alike: egui would switch to its own colours with it.
+    ctx.set_visuals_of(egui::Theme::Dark, v.clone());
+    ctx.set_visuals_of(egui::Theme::Light, v);
+}
+
+/// The faint ink, readable on a text field.
+fn hint(p: &Palette) -> Color32 {
+    nudge(p.ink_faint.to_opaque(), p.ink.to_opaque(), p.surface_sunken.to_opaque(), 4.5)
 }
 
 // ---------- contrast ----------
@@ -665,6 +674,22 @@ mod tests {
     fn built_in_palettes_pass_their_own_check() {
         for t in Theme::all() {
             assert!(check(&t.p).is_empty(), "{}: {:?}", t.id, check(&t.p));
+        }
+    }
+
+    #[test]
+    fn hints_are_readable_whatever_windows_is_set_to() {
+        for t in Theme::all() {
+            for system in [egui::Theme::Dark, egui::Theme::Light] {
+                let ctx = egui::Context::default();
+                apply_visuals(&ctx, &t);
+                // Windows' light or dark arrives with the first frame, after the theme is set.
+                ctx.options_mut(|o| o.begin_pass(&egui::RawInput { system_theme: Some(system), ..Default::default() }));
+                let got = contrast(ctx.global_style().visuals.weak_text_color(), t.p.surface_sunken);
+                let typed = contrast(t.p.ink, t.p.surface_sunken);
+                println!("{:10} {system:?}: hint {got:.2}, typed {typed:.1}", t.id);
+                assert!(got >= 4.5 && typed > got * 2.0, "{} on {system:?}: hint {got:.2}, typed {typed:.1}", t.id);
+            }
         }
     }
 

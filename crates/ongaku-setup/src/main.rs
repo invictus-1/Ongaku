@@ -12,6 +12,8 @@
 //! each screen, and exits. With `--quiet` it only installs there.
 
 mod app;
+// Not all of it is needed here.
+#[allow(dead_code)]
 #[path = "../../ongaku-app/src/dlls.rs"]
 mod dlls;
 mod install;
@@ -49,7 +51,7 @@ fn main() -> eframe::Result {
                 if let Ok(status) = cmd.status() {
                     // The copy couldn't remove this exe while it waited: it goes now, and the
                     // folder with it if that leaves it empty.
-                    remove_self_later(named_uninstall, named_uninstall);
+                    step_aside(named_uninstall, named_uninstall);
                     std::process::exit(status.code().unwrap_or(1));
                 }
             } else if cmd.spawn().is_ok() {
@@ -66,7 +68,7 @@ fn main() -> eframe::Result {
     if uninstall && has("--quiet") {
         let job = install::Shared::default();
         let ok = install::uninstall(&places, false, &job).is_ok();
-        remove_self_later(from_temp, from_temp);
+        step_aside(from_temp, from_temp);
         std::process::exit(if ok { 0 } else { 1 });
     }
     if has("--quiet") {
@@ -90,7 +92,7 @@ fn main() -> eframe::Result {
     {
         without_window(uninstall, e);
     }
-    remove_self_later(uninstall && from_temp, true);
+    step_aside(uninstall && from_temp, true);
     result
 }
 
@@ -109,24 +111,14 @@ fn without_window(uninstall: bool, e: &eframe::Error) {
     MessageDialog::new().set_title("Ongaku Setup").set_description(text).show();
 }
 
-/// The uninstaller deletes itself a moment after it closes, and its folder if `folder` and it's
-/// empty by then (`rmdir` never removes a folder with anything in it).
-fn remove_self_later(on: bool, folder: bool) {
-    if !on {
-        return;
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = std::process::Command::new(dlls::windows_exe(r"System32\cmd.exe"))
-            .arg("/C")
-            .raw_arg(match exe.parent().filter(|_| folder) {
-                Some(dir) => format!("%SystemRoot%\\System32\\ping.exe 127.0.0.1 -n 3 > nul & del /f /q \"{}\" & rmdir \"{}\"", exe.display(), dir.display()),
-                None => format!("%SystemRoot%\\System32\\ping.exe 127.0.0.1 -n 3 > nul & del /f /q \"{}\"", exe.display()),
-            })
-            // Not from the folder it removes.
-            .current_dir(std::env::temp_dir())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
+/// A running exe can't be deleted, but it can be moved. The uninstaller steps aside into Windows'
+/// folder for temporary files, where Seikatsu or Windows' own cleaning takes it, and its folder goes
+/// if `folder` and it's empty.
+fn step_aside(on: bool, folder: bool) {
+    if let Some(exe) = std::env::current_exe().ok().filter(|_| on) {
+        let _ = std::fs::rename(&exe, std::env::temp_dir().join(format!("ongaku-uninstalled-{}.tmp", std::process::id())));
+        if let Some(dir) = exe.parent().filter(|_| folder) {
+            let _ = std::fs::remove_dir(dir);
+        }
     }
 }

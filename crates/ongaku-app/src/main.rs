@@ -30,6 +30,7 @@ mod single;
 mod smart;
 mod store;
 mod theme;
+mod titlebar;
 mod ui;
 mod update;
 mod viz;

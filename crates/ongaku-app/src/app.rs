@@ -378,6 +378,8 @@ impl App {
         theme::apply_visuals(&ctx, &t);
         // Ctrl+0 is a theme, and the size has its own setting.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        // The title bar follows the theme (titlebar.rs), not Windows.
+        ctx.options_mut(|o| o.sync_window_theme = false);
         ctx.set_zoom_factor(settings.look.size as f32 / 100.0);
         lists::set_compact(settings.look.compact);
 
@@ -588,6 +590,7 @@ impl App {
     pub(crate) fn restyle(&mut self, ctx: &egui::Context) {
         self.t = self.base.with_look(&self.settings.look);
         theme::apply_visuals(ctx, &self.t);
+        crate::titlebar::paint(self.hwnd, self.t.p.bg);
         let zoom = self.settings.look.size as f32 / 100.0;
         if (ctx.zoom_factor() - zoom).abs() > 0.001 {
             ctx.set_zoom_factor(zoom);
@@ -2056,6 +2059,8 @@ impl eframe::App for App {
         {
             self.hwnd = w.hwnd.get();
             crate::single::set_window(self.hwnd);
+            // The window is still hidden: it shows once this first frame is drawn.
+            crate::titlebar::paint(self.hwnd, self.t.p.bg);
         }
         self.window_state(&ctx);
         self.was_busy = ctx.text_edit_focused() || egui::Popup::is_any_open(&ctx);
