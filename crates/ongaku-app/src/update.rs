@@ -210,6 +210,10 @@ pub fn note_installed() {
     if crate::licences::LICENCES.iter().any(|(name, text)| std::fs::metadata(lic.join(name)).map_or(true, |m| m.len() != text.len() as u64)) {
         let _ = crate::licences::write(&lic);
     }
+    // Updated in place from before 0.4.4: the listing the setup now writes.
+    if let Ok(exe) = std::env::current_exe() {
+        list_with_windows("Software", &exe);
+    }
     if read("DisplayVersion").as_deref() == Some(now) {
         return;
     }
@@ -221,6 +225,59 @@ pub fn note_installed() {
             let _ = RegCloseKey(hk);
         }
     }
+}
+
+/// The music and audiobook types, as in ongaku-setup's `install::TYPES`.
+const TYPES: &[&str] = &[".flac", ".mp3", ".m4a", ".m4b", ".aac", ".alac", ".wav", ".aif", ".aiff", ".ogg", ".oga", ".opus", ".caf"];
+
+/// Ongaku under "Open with" and on Windows' Default apps page, as the setup lists it (and its
+/// uninstaller removes it). Never the default for anything. Does nothing when it's there already.
+/// `soft` is `Software` (a test uses a key of its own).
+fn list_with_windows(soft: &str, exe: &Path) {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegSetValueExW};
+    use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+    use windows::core::{HSTRING, PCWSTR};
+    const PROGID: &str = "Ongaku.Audio";
+    let open = format!("\"{}\" \"%1\"", exe.display());
+    let listed = reg_text(&format!(r"{soft}\RegisteredApplications"), "Ongaku").is_some();
+    if listed && reg_text(&format!(r"{soft}\Classes\{PROGID}\shell\open\command"), "").as_deref() == Some(open.as_str()) {
+        return;
+    }
+    let set = |key: &str, name: &str, value: &str| unsafe {
+        let mut hk = HKEY::default();
+        if RegCreateKeyExW(HKEY_CURRENT_USER, &HSTRING::from(key), None, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_WRITE, None, &mut hk, None) == ERROR_SUCCESS {
+            let v: Vec<u8> = value.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+            let _ = RegSetValueExW(hk, &HSTRING::from(name), None, REG_SZ, Some(&v));
+            let _ = RegCloseKey(hk);
+        }
+    };
+    let name = exe.file_name().map_or("Ongaku.exe".into(), |n| n.to_string_lossy().into_owned());
+    let caps = format!(r"{soft}\Ongaku\Capabilities");
+    set(&format!(r"{soft}\Classes\{PROGID}"), "", "Audio");
+    set(&format!(r"{soft}\Classes\{PROGID}\DefaultIcon"), "", &format!("{},0", exe.display()));
+    set(&format!(r"{soft}\Classes\{PROGID}\shell\open\command"), "", &open);
+    set(&format!(r"{soft}\Classes\Applications\{name}\shell\open\command"), "", &open);
+    set(&caps, "ApplicationName", "Ongaku");
+    set(&caps, "ApplicationDescription", "Music and audiobooks.");
+    for ext in TYPES {
+        set(&format!(r"{soft}\Classes\{ext}\OpenWithProgids"), PROGID, "");
+        set(&format!(r"{soft}\Classes\Applications\{name}\SupportedTypes"), ext, "");
+        set(&format!(r"{caps}\FileAssociations"), ext, PROGID);
+    }
+    set(&format!(r"{soft}\RegisteredApplications"), "Ongaku", &caps);
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+}
+
+/// A text value under HKEY_CURRENT_USER.
+fn reg_text(key: &str, name: &str) -> Option<String> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::core::HSTRING;
+    let mut buf = vec![0u16; 1024];
+    let mut len = (buf.len() * 2) as u32;
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(name), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len)) };
+    (r == ERROR_SUCCESS).then(|| String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)]))
 }
 
 /// Release notes (Markdown) as plain lines: headings, bullets and emphasis tidied.
@@ -290,6 +347,32 @@ mod tests {
         assert!(genuine(&exe, &sig, v));
         assert!(!genuine(&exe, &sig, "99.0.0"), "another version");
         assert!(!genuine(&exe[1..], &sig, v), "another file");
+    }
+
+    #[test]
+    fn lists_itself_under_a_key_of_its_own() {
+        use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteTreeW};
+        let soft = format!(r"Software\Ongaku-app-test-{}", std::process::id());
+        let exe = std::path::Path::new(r"C:\Programs\Ongaku\Ongaku.exe");
+        super::list_with_windows(&soft, exe);
+        let get = |k: &str, n: &str| super::reg_text(&format!(r"{soft}\{k}"), n);
+        let gone = || unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &windows::core::HSTRING::from(soft.as_str())) };
+        let open = get(r"Classes\Ongaku.Audio\shell\open\command", "");
+        let listed = get("RegisteredApplications", "Ongaku");
+        let all = super::TYPES.iter().all(|e| get(&format!(r"Classes\{e}\OpenWithProgids"), "Ongaku.Audio").as_deref() == Some("") && get(r"Ongaku\Capabilities\FileAssociations", e).as_deref() == Some("Ongaku.Audio"));
+        let _ = gone();
+        assert_eq!(open.as_deref(), Some(r#""C:\Programs\Ongaku\Ongaku.exe" "%1""#));
+        assert_eq!(listed, Some(format!(r"{soft}\Ongaku\Capabilities")));
+        assert!(all);
+    }
+
+    #[test]
+    fn same_types_as_the_setup() {
+        // An Ongaku updated in place lists itself for exactly what the setup lists.
+        let setup = include_str!("../../ongaku-setup/src/install.rs");
+        let line = setup.lines().find(|l| l.starts_with("pub const TYPES")).unwrap();
+        let theirs: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+        assert_eq!(theirs, super::TYPES);
     }
 
     #[test]
