@@ -134,6 +134,7 @@ controls:
 ### Fits into Windows
 - Media keys and the Windows media overlay
 - A song you open from Explorer plays in the Ongaku that is already open
+- Listed under **Open with** for music and audiobooks, and on Windows' Default apps page. Settings › Library › **Default apps** opens it; Ongaku never makes itself the default
 - Play, pause and skip buttons on the taskbar thumbnail
 - Hotkeys you can rebind, including ones that work from any app
 - Full screen with **F11**

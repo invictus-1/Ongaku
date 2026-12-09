@@ -344,7 +344,7 @@ pub fn window_icon() -> egui::IconData {
 /// The Ongaku mark: a sun whose top half holds a play arrow, its bars below (the app icon's
 /// small drawing, which reads at 26 px).
 fn logo_svg(t: &Theme) -> String {
-    let paths = r#"<path fill-rule="evenodd" d="M0 6h64v32H0zM0 43h64v7H0zM0 55h64v7H0zM25 11V33L43 22z"/>"#;
+    let paths = r#"<path fill-rule="evenodd" d="M0 6h64v32H0zM0 43h64v7H0zM0 55h64v7H0zM24.8 13A1.8 1.8 0 0 1 27.54 11.46L42.34 20.46A1.8 1.8 0 0 1 42.34 23.54L27.54 32.54A1.8 1.8 0 0 1 24.8 31z"/>"#;
     format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><clipPath id="c"><circle cx="32" cy="32" r="26"/></clipPath></defs><g clip-path="url(#c)" fill="{}">{paths}</g></svg>"#,
         theme::hex(t.p.accent)
@@ -2492,7 +2492,7 @@ Name=Rainy evening
         let find = |s: &App, prefix: &str| s.lib.books.iter().position(|b| b.title.starts_with(prefix));
         let salt = find(self, "Salt").unwrap_or(0);
         let smart = self.playlists.iter().find(|p| p.rules.is_some()).map_or(0, |p| p.id);
-        let views: [(&str, View, bool, Option<usize>); 40] = [
+        let views: [(&str, View, bool, Option<usize>); 41] = [
             ("songs", View::Songs, false, None),
             ("albums", View::Albums, false, None),
             ("artists", View::Artists, false, Some(11)),
@@ -2539,6 +2539,8 @@ Name=Rainy evening
             ("settings-eq", View::Settings, false, Some(6)),
             ("settings-books", View::Settings, false, Some(1)),
             ("settings-keys", View::Settings, false, Some(7)),
+            // Folders, start-up and the Default apps button.
+            ("settings-library", View::Settings, false, Some(0)),
             // Updates, with a made-up newer release in place of GitHub's answer.
             ("settings-updates", View::Settings, false, Some(3)),
             // The card that offers it, over the songs.
@@ -2571,6 +2573,7 @@ Name=Rainy evening
                     "settings-eq" => 2,
                     "settings-books" => 3,
                     "settings-keys" => 4,
+                    "settings-library" => 5,
                     "settings-updates" => 6,
                     _ => 0,
                 };

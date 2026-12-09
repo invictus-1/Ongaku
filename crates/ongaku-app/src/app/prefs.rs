@@ -770,6 +770,13 @@ impl App {
             self.settings.watch_folders = !self.settings.watch_folders;
         }
 
+        self.section_title(ui, "Windows");
+        let r = self.pref_row(ui, "Open music with Ongaku", "Only you can choose default apps. This opens Windows' page for Ongaku.", 160.0);
+        let (resp, _) = w::button(ui, &mut self.icons, &t, "default-apps", pos2(r.right() - 140.0, r.top()), "Default apps", Some("note"), false);
+        if resp.clicked() {
+            let _ = std::process::Command::new(crate::dlls::windows_exe("explorer.exe")).arg("ms-settings:defaultapps?registeredAppUser=Ongaku").spawn();
+        }
+
         self.prefs_import(ui);
 
         self.section_title(ui, "Start-up");

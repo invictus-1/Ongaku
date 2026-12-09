@@ -714,6 +714,7 @@ impl Setup {
                 let t = self.test.as_ref().unwrap();
                 if t.shots.load(Ordering::Relaxed) >= t.asked || waited > 10.0 {
                     install::reg::delete(&self.places.key);
+                    install::reg::delete(&self.places.soft);
                     let mut log = t.log.clone();
                     log += &format!("shots {}/{}\n{}\n", t.shots.load(Ordering::Relaxed), t.asked, if t.failed { "FAILED" } else { "PASSED" });
                     let _ = std::fs::write(t.dir.join("selftest.txt"), log);
@@ -746,6 +747,12 @@ impl Setup {
         let got = install::installed(&pl.key);
         self.check(got.as_ref().is_some_and(|g| g.version == env!("CARGO_PKG_VERSION") && g.dir == pl.dir), "registered with Windows (version and folder)");
         self.check(install::reg::get(&pl.key, "UninstallString").is_some_and(|s| s.contains(install::UNINSTALLER)), "uninstall command set");
+        let s = &pl.soft;
+        let open = install::reg::get(&format!(r"{s}\Classes\Ongaku.Audio\shell\open\command"), "").unwrap_or_default();
+        self.check(open.contains(&exe.display().to_string()) && open.ends_with("\"%1\""), "opens music it is given");
+        let offered = install::TYPES.iter().all(|e| install::reg::get(&format!(r"{s}\Classes\{e}\OpenWithProgids"), "Ongaku.Audio").is_some());
+        self.check(offered, "offered under Open with");
+        self.check(install::reg::get(&format!(r"{s}\RegisteredApplications"), "Ongaku").is_some_and(|k| k.ends_with(r"\Ongaku\Capabilities")), "listed in Default apps");
     }
 
     fn verify_removed(&mut self) {
@@ -753,6 +760,8 @@ impl Setup {
         self.check(!pl.dir.exists(), "install folder removed");
         self.check(!pl.start_menu.join("Ongaku.lnk").exists() && !pl.desktop.join("Ongaku.lnk").exists(), "shortcuts removed");
         self.check(install::reg::get(&pl.key, "DisplayName").is_none(), "unregistered");
+        let s = &pl.soft;
+        self.check(install::reg::get(&format!(r"{s}\RegisteredApplications"), "Ongaku").is_none() && install::reg::get(&format!(r"{s}\Classes\.mp3\OpenWithProgids"), "Ongaku.Audio").is_none(), "file types let go");
         self.check(pl.data.iter().all(|d| !d.exists()), "library and settings removed");
     }
 }

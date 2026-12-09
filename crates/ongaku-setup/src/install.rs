@@ -21,6 +21,8 @@ pub struct Places {
     pub desktop: PathBuf,
     /// The uninstall entry's key under HKEY_CURRENT_USER.
     pub key: String,
+    /// Where "Open with" and Default apps are registered: `Software`, or a key of the self-test's own.
+    pub soft: String,
     /// Ongaku's settings and library, removed only when asked.
     pub data: Vec<PathBuf>,
 }
@@ -41,6 +43,7 @@ impl Places {
             start_menu: place(Folder::Programs, "").unwrap_or_else(|| roaming.clone().unwrap_or_default().join(r"Microsoft\Windows\Start Menu\Programs")),
             desktop: place(Folder::Desktop, "").unwrap_or_default(),
             key: UNINSTALL_KEY.into(),
+            soft: "Software".into(),
             data: [roaming, local].into_iter().flatten().map(|d| d.join("Ongaku")).collect(),
         }
     }
@@ -52,6 +55,7 @@ impl Places {
             start_menu: root.join("Start menu"),
             desktop: root.join("Desktop"),
             key: format!(r"Software\Ongaku-setup-selftest-{}", std::process::id()),
+            soft: format!(r"Software\Ongaku-setup-selftest-{}-types", std::process::id()),
             data: vec![root.join("Roaming").join("Ongaku"), root.join("Local").join("Ongaku")],
         }
     }
@@ -184,6 +188,9 @@ pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Share
         ],
     )?;
 
+    // Offered, never taken over: what opens music now stays as it is.
+    register_types(places, &target)?;
+
     report(job, 0.86, "Adding Ongaku to the Start menu");
     for (on, folder) in [(opts.start_menu, &places.start_menu), (opts.desktop, &places.desktop)] {
         let lnk = folder.join(LINK);
@@ -199,6 +206,49 @@ pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Share
     }
     job.lock().unwrap().frac = 1.0;
     Ok(())
+}
+
+/// Music and audiobooks. Not mp4, mka or webm: those are mostly videos.
+pub const TYPES: &[&str] = &[".flac", ".mp3", ".m4a", ".m4b", ".aac", ".alac", ".wav", ".aif", ".aiff", ".ogg", ".oga", ".opus", ".caf"];
+const PROGID: &str = "Ongaku.Audio";
+
+/// Ongaku under "Open with" for music and audiobooks, and on Windows' Default apps page, where only
+/// the listener can make it the default.
+fn register_types(places: &Places, exe: &Path) -> Result<(), String> {
+    let s = &places.soft;
+    let open = format!("\"{}\" \"%1\"", exe.display());
+    reg::set(&format!(r"{s}\Classes\{PROGID}"), &[("", reg::Val::S("Audio".into()))])?;
+    reg::set(&format!(r"{s}\Classes\{PROGID}\DefaultIcon"), &[("", reg::Val::S(format!("{},0", exe.display())))])?;
+    reg::set(&format!(r"{s}\Classes\{PROGID}\shell\open\command"), &[("", reg::Val::S(open.clone()))])?;
+    reg::set(&format!(r"{s}\Classes\Applications\{EXE}\shell\open\command"), &[("", reg::Val::S(open))])?;
+    reg::set(&format!(r"{s}\Ongaku\Capabilities"), &[("ApplicationName", reg::Val::S("Ongaku".into())), ("ApplicationDescription", reg::Val::S("Music and audiobooks.".into()))])?;
+    for ext in TYPES {
+        reg::set(&format!(r"{s}\Classes\{ext}\OpenWithProgids"), &[(PROGID, reg::Val::S(String::new()))])?;
+        reg::set(&format!(r"{s}\Classes\Applications\{EXE}\SupportedTypes"), &[(ext, reg::Val::S(String::new()))])?;
+        reg::set(&format!(r"{s}\Ongaku\Capabilities\FileAssociations"), &[(ext, reg::Val::S(PROGID.into()))])?;
+    }
+    reg::set(&format!(r"{s}\RegisteredApplications"), &[("Ongaku", reg::Val::S(format!(r"{s}\Ongaku\Capabilities")))])?;
+    changed();
+    Ok(())
+}
+
+/// Only what `register_types` made.
+fn unregister_types(places: &Places) {
+    let s = &places.soft;
+    reg::delete(&format!(r"{s}\Classes\{PROGID}"));
+    reg::delete(&format!(r"{s}\Classes\Applications\{EXE}"));
+    reg::delete(&format!(r"{s}\Ongaku"));
+    for ext in TYPES {
+        reg::delete_value(&format!(r"{s}\Classes\{ext}\OpenWithProgids"), PROGID);
+    }
+    reg::delete_value(&format!(r"{s}\RegisteredApplications"), "Ongaku");
+    changed();
+}
+
+/// Tells Explorer that file types changed.
+fn changed() {
+    use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
 }
 
 /// Removes Ongaku: its files, shortcuts and uninstall entry, and its settings and library when
@@ -219,6 +269,7 @@ pub fn uninstall(places: &Places, data: bool, job: &Shared) -> Result<(), String
 
     report(job, 0.6, "Unregistering from Windows");
     reg::delete(&places.key);
+    unregister_types(places);
 
     if data {
         report(job, 0.75, "Removing your library and settings");
@@ -425,6 +476,12 @@ pub mod reg {
     pub fn delete(key: &str) {
         unsafe {
             let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(key));
+        }
+    }
+
+    pub fn delete_value(key: &str, name: &str) {
+        unsafe {
+            let _ = windows::Win32::System::Registry::RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(name));
         }
     }
 }
