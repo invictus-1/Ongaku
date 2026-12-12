@@ -281,14 +281,13 @@ pub fn play_button_tone(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, rec
         p.circle_filled(c, r, fillc);
     }
     let size = (rect.width() * 0.45).round();
-    let offset = if playing { 0.0 } else { size * 0.06 };
     let glyph = swap.map_or(1.0, |k| match motion::feel() {
         motion::Feel::Snap => 1.0,
         motion::Feel::Phosphor | motion::Feel::Glitch => if k < 0.15 { 0.0 } else { 1.0 },
         _ => 0.55 + 0.45 * motion::spring(k),
     });
     if glyph > 0.0 {
-        icons.paint_scaled(&ctx, p, if playing { "pause" } else { "play" }, rect.translate(vec2(offset, 0.0)), size, s * glyph, on);
+        icons.paint_scaled(&ctx, p, if playing { "pause" } else { "play" }, rect, size, s * glyph, on);
     }
     resp
 }
