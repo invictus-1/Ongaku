@@ -1205,17 +1205,17 @@ impl App {
             });
         });
         for (m, a) in acts {
-            self.mark_act(ui.ctx(), b, &m, a);
+            self.mark_act(b, &m, a);
         }
     }
 
-    fn mark_act(&mut self, ctx: &egui::Context, b: usize, m: &Bookmark, a: MarkAct) {
+    fn mark_act(&mut self, b: usize, m: &Bookmark, a: MarkAct) {
         match a {
             MarkAct::Jump => self.book_seek(b, m.time, true),
             MarkAct::Edit => self.mark_edit = Some((m.id, m.note.clone(), true)),
             MarkAct::Copy => {
-                ctx.copy_text(clock(m.time));
-                self.toast("Copied the time", None);
+                let done = crate::shell::copy(&clock(m.time));
+                self.toast(if done { "Copied the time" } else { "That didn't work, as another program is using the clipboard. Try again in a moment." }, None);
             }
             MarkAct::Delete => self.delete_bookmark(m.id),
         }
@@ -1371,7 +1371,7 @@ impl App {
             });
         });
         for (b, m, a) in acts {
-            self.mark_act(ui.ctx(), b, &m, a);
+            self.mark_act(b, &m, a);
         }
         if let Some(b) = open {
             self.go(View::Book(b));
