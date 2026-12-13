@@ -1,0 +1,10 @@
+[package]
+name = "ongaku-problems"
+description = "Ongaku's problem log: what went wrong, where and when, without anything private"
+version.workspace = true
+# `problems.rs` is the same file in every app of the suite, and this is what all of them understand.
+edition = "2021"
+license.workspace = true
+repository.workspace = true
+
+[dependencies]

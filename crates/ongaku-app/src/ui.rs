@@ -403,6 +403,9 @@ pub fn segmented(ui: &mut Ui, t: &Theme, id: &str, r: Rect, options: &[&str], va
     fill(&p, r, t, t.c.corner_sm, t.p.surface_sunken);
     edge(&p, r, t, t.c.corner_sm, Stroke::new(1.0, t.p.line));
     let w = r.width() / options.len().max(1) as f32;
+    // All a little smaller rather than one cut off.
+    let widest = options.iter().map(|l| line(&p, l, font_sb(13.0), t.p.ink, f32::INFINITY).size().x).fold(1.0, f32::max);
+    let (pad, size) = if widest > w - 12.0 { (6.0, (13.0 * (w - 6.0) / widest).clamp(11.0, 13.0)) } else { (12.0, 13.0) };
     let mut out = None;
     if value < options.len() {
         let x = motion::glide(ui.ctx(), ui.scope_id().with((id, "ind")), r.left() + value as f32 * w, 0.28);
@@ -417,7 +420,7 @@ pub fn segmented(ui: &mut Ui, t: &Theme, id: &str, r: Rect, options: &[&str], va
         let on = i == value;
         let h = motion::hover(ui.ctx(), cid.with("h"), resp.hovered());
         let c = if on { t.p.ink } else { crate::theme::lerp_color(t.p.ink_muted, t.p.ink, h) };
-        let g = line(&p, label, if on { font_sb(13.0) } else { font(13.0) }, c, w - 12.0);
+        let g = line(&p, label, if on { font_sb(size) } else { font(size) }, c, w - pad);
         let gw = g.size().x;
         put(&p, g, cell.center().x - gw / 2.0, cell.center().y);
         if resp.clicked() && !on {

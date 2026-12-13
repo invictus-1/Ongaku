@@ -115,7 +115,7 @@ impl App {
         let (tx, rx) = crossbeam_channel::bounded(1);
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new().name("ongaku-lyrics".into()).spawn(move || {
-            let _ = tx.send(std::panic::catch_unwind(|| find(path, ask, online)).unwrap_or(Found::None));
+            let _ = tx.send(ongaku_problems::caught(|| find(path, ask, online)).unwrap_or(Found::None));
             ctx.request_repaint();
         });
         if spawned.is_ok() {

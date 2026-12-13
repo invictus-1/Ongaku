@@ -41,6 +41,11 @@ fn hresult(e: &WasapiError) -> Option<u32> {
     }
 }
 
+/// Windows' own number for what went wrong, if there is one.
+pub(crate) fn code(e: &anyhow::Error) -> Option<i32> {
+    e.chain().find_map(|e| e.downcast_ref()).and_then(hresult).map(|n| n as i32)
+}
+
 /// An output device, from [`output_devices`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputDevice {
@@ -484,7 +489,7 @@ pub(crate) fn run(chunks: Receiver<OutChunk>, recycle: Sender<Vec<f32>>, sh: Sha
                     Err(e) => {
                         let msg = format!("{e:#}");
                         if open_error.as_deref() != Some(msg.as_str()) {
-                            let _ = ev.send(Event::OutputError(msg.clone()));
+                            let _ = ev.send(Event::OutputError { error: msg.clone(), code: code(&e) });
                             open_error = Some(msg);
                         }
                         std::thread::sleep(Duration::from_millis(500));

@@ -771,7 +771,12 @@ impl App {
                         name = format!("Ongaku Wrapped {year} ({n}).png");
                         n += 1;
                     }
-                    buf.save(dir.join(&name)).map_err(|_| "the file couldn't be written")?;
+                    buf.save(dir.join(&name)).map_err(|e| {
+                        if let image::ImageError::IoError(e) = &e {
+                            ongaku_problems::not_written(e);
+                        }
+                        "the file couldn't be written"
+                    })?;
                     Ok::<_, &str>(name)
                 })();
                 let _ = tx.send(res.map_err(str::to_string));

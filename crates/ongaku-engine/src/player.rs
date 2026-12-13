@@ -77,7 +77,8 @@ pub enum Event {
     /// A track could not be played; playback moved on.
     TrackFailed { index: usize, error: String },
     /// The output device can't be opened. Playback waits and retries until it can.
-    OutputError(String),
+    /// `code` is Windows' own number for it.
+    OutputError { error: String, code: Option<i32> },
     /// The output (re)opened: a new track format, a device change, or a new [`OutputConfig`].
     OutputChanged(OutputInfo),
 }
@@ -271,7 +272,7 @@ impl Player {
             thread::Builder::new().name("ongaku-output".into()).spawn(move || match backend {
                 Backend::Wasapi => {
                     if let Err(e) = crate::output::run(chunk_rx, recycle_tx, shared_view(&shared), ev_tx.clone()) {
-                        let _ = ev_tx.send(Event::OutputError(format!("{e:#}")));
+                        let _ = ev_tx.send(Event::OutputError { error: format!("{e:#}"), code: crate::output::code(&e) });
                     }
                 }
                 Backend::Capture(sink) => capture_thread(chunk_rx, recycle_tx, shared, ev_tx, sink),

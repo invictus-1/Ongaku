@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use ongaku_problems::{Detail, Problem, note};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::library::Track;
@@ -235,8 +236,10 @@ impl Store {
         use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
         let damaged = e.downcast_ref::<rusqlite::Error>().and_then(|e| e.sqlite_error_code()).is_some_and(|c| matches!(c, DatabaseCorrupt | NotADatabase));
         if !damaged {
+            note(Problem::LibraryOpen, Detail::None);
             return (None, Some(format!("Ongaku couldn't open its library ({e}). Likes, playlists and book places from this session won't be kept.")));
         }
+        note(Problem::LibraryReplaced, Detail::None);
         for end in ["", "-wal", "-shm"] {
             let _ = std::fs::rename(dir.join(format!("library.db{end}")), dir.join(format!("library.damaged.db{end}")));
         }
@@ -264,6 +267,7 @@ impl Store {
         let fresh = std::fs::metadata(&to).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() < 86_400));
         if !fresh && let Err(e) = self.backup(&to) {
             log::warn!("library backup: {e}");
+            note(Problem::LibraryBackup, Detail::None);
         }
     }
 
@@ -390,6 +394,7 @@ impl Store {
     // ---------- books ----------
 
     pub fn book_states(&self) -> Result<std::collections::HashMap<String, BookState>> {
+        let _unplaced = ongaku_problems::unplaced();
         let mut st = self.db.prepare("SELECT id, position, speed, finished, last FROM books")?;
         let rows = st.query_map([], |r| {
             Ok((r.get::<_, String>(0)?, BookState { position: r.get(1)?, speed: r.get::<_, f64>(2)? as f32, finished: r.get::<_, i64>(3)? != 0, last: r.get(4)? }))
@@ -399,6 +404,7 @@ impl Store {
 
     /// One transaction, so a crash mid-write keeps the previous place, never half a record.
     pub fn set_book_state(&self, id: &str, s: &BookState) -> Result<()> {
+        let _unplaced = ongaku_problems::unplaced();
         self.db.execute(
             "INSERT INTO books (id, position, speed, finished, last) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(id) DO UPDATE SET position = ?2, speed = ?3, finished = ?4, last = ?5",
@@ -408,6 +414,7 @@ impl Store {
     }
 
     pub fn bookmarks(&self) -> Result<Vec<Bookmark>> {
+        let _unplaced = ongaku_problems::unplaced();
         let mut st = self.db.prepare("SELECT id, book, time, note, at FROM bookmarks ORDER BY book, time")?;
         let rows = st.query_map([], |r| Ok(Bookmark { id: r.get(0)?, book: r.get(1)?, time: r.get(2)?, note: r.get(3)?, at: r.get(4)? }))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -415,6 +422,7 @@ impl Store {
 
     /// Saves a bookmark; id 0 means a new one. Returns its id.
     pub fn save_bookmark(&self, b: &Bookmark) -> Result<i64> {
+        let _unplaced = ongaku_problems::unplaced();
         if b.id == 0 {
             self.db.execute("INSERT INTO bookmarks (book, time, note, at) VALUES (?1, ?2, ?3, ?4)", params![b.book, b.time, b.note, b.at])?;
             Ok(self.db.last_insert_rowid())
@@ -428,18 +436,21 @@ impl Store {
     }
 
     pub fn delete_bookmark(&self, id: i64) -> Result<()> {
+        let _unplaced = ongaku_problems::unplaced();
         self.db.execute("DELETE FROM bookmarks WHERE id = ?1", [id])?;
         Ok(())
     }
 
     /// Albums the listener moved into Audiobooks ("This is an audiobook").
     pub fn book_albums(&self) -> Result<std::collections::HashSet<u64>> {
+        let _unplaced = ongaku_problems::unplaced();
         let mut st = self.db.prepare("SELECT key FROM book_albums")?;
         let rows = st.query_map([], |r| Ok(r.get::<_, i64>(0)? as u64))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn set_book_album(&self, key: u64, book: bool) -> Result<()> {
+        let _unplaced = ongaku_problems::unplaced();
         if book {
             self.db.execute("INSERT OR IGNORE INTO book_albums (key) VALUES (?1)", [key as i64])?;
         } else {
@@ -451,12 +462,14 @@ impl Store {
     // ---------- likes and plays ----------
 
     pub fn liked(&self) -> Result<Vec<PathBuf>> {
+        let _unplaced = ongaku_problems::unplaced();
         let mut st = self.db.prepare("SELECT path FROM liked ORDER BY at")?;
         let rows = st.query_map([], |r| Ok(PathBuf::from(r.get::<_, String>(0)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn set_liked(&self, path: &Path, liked: bool) -> Result<()> {
+        let _unplaced = ongaku_problems::unplaced();
         if liked {
             self.db.execute("INSERT OR REPLACE INTO liked (path, at) VALUES (?1, ?2)", params![path_str(path), now()])?;
         } else {
@@ -651,10 +664,12 @@ impl Store {
 
     /// LRCLIB's answer for a song, as kept: kind, text and when it was asked.
     pub fn lyrics(&self, path: &Path) -> Option<(String, String, i64)> {
+        let _unplaced = ongaku_problems::unplaced();
         self.db.query_row("SELECT kind, text, at FROM lyrics WHERE path = ?1", [path_str(path)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional().ok().flatten()
     }
 
     pub fn set_lyrics(&self, path: &Path, kind: &str, text: &str) -> Result<()> {
+        let _unplaced = ongaku_problems::unplaced();
         self.db.execute("INSERT OR REPLACE INTO lyrics (path, kind, text, at) VALUES (?1, ?2, ?3, ?4)", params![path_str(path), kind, text, now()])?;
         Ok(())
     }
@@ -662,6 +677,7 @@ impl Store {
     // ---------- playlists ----------
 
     pub fn playlists(&self) -> Result<Vec<Playlist>> {
+        let _unplaced = ongaku_problems::unplaced();
         let mut st = self.db.prepare("SELECT id, name, items, rules FROM playlists ORDER BY position, id")?;
         let rows = st.query_map([], |r| {
             let items: String = r.get(2)?;
@@ -680,6 +696,7 @@ impl Store {
 
     /// Creates or replaces a playlist; a new one (id 0) gets an id, which is returned.
     pub fn save_playlist(&self, p: &Playlist, position: usize) -> Result<i64> {
+        let _unplaced = ongaku_problems::unplaced();
         let items: String = p.items.iter().map(|i| path_str(i) + "\n").collect();
         let rules = p.rules.as_ref().and_then(|r| serde_json::to_string(r).ok()).unwrap_or_else(|| p.unread_rules.clone());
         if p.id == 0 {
@@ -696,6 +713,7 @@ impl Store {
     }
 
     pub fn delete_playlist(&self, id: i64) -> Result<()> {
+        let _unplaced = ongaku_problems::unplaced();
         self.db.execute("DELETE FROM playlists WHERE id = ?1", [id])?;
         Ok(())
     }

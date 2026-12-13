@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::Receiver;
 use egui::{Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
+use ongaku_problems::{Detail, Problem, note};
 
 use super::App;
 use crate::theme::{SPACE_2, SPACE_3, SPACE_4};
@@ -321,15 +322,20 @@ impl App {
         self.save_all();
         let (Ok(start), Some(d)) = (std::env::current_exe(), &mut self.updates.download) else { return };
         // It may have waited a while for the click: still the file that was checked?
-        let placed = if update::unchanged(&file, &d.asset) { update::swap(&file, &start) } else { Err("the download changed after it was checked, so it wasn't used".into()) };
+        let placed = if update::unchanged(&file, &d.asset) {
+            update::swap(&file, &start)
+        } else {
+            note(Problem::UpdateDamaged, Detail::None);
+            Err("the download changed after it was checked, so it wasn't used".into())
+        };
         if let Err(e) = placed {
             d.done = Some(Err(e));
             return;
         }
         // The new one opens its own window instead of handing over to this one.
         crate::single::close();
-        match std::process::Command::new(&start).spawn() {
-            Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        match crate::shell::start(&start) {
+            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(e) => {
                 if let Some(d) = &mut self.updates.download {
                     d.done = Some(Err(format!("couldn't start it: {e}")));
@@ -372,8 +378,11 @@ impl App {
         if resp.clicked() {
             let dir = crate::store::data_dir().join("licenses");
             match crate::licences::write(&dir) {
-                Ok(()) => drop(std::process::Command::new(crate::dlls::windows_exe("explorer.exe")).arg(dir).spawn()),
-                Err(e) => self.toast(&format!("Couldn't write the licences: {e}"), None),
+                Ok(()) => crate::shell::open(dir),
+                Err(e) => {
+                    ongaku_problems::not_written(&e);
+                    self.toast(&format!("Couldn't write the licences: {e}"), None);
+                }
             }
         }
         let rel = match &self.updates.result {
@@ -453,7 +462,7 @@ impl App {
         if !page.is_empty() {
             let (gh, _) = w::button(ui, &mut self.icons, &t, "update-page", pos2(gh_x, y), "See on GitHub", None, false);
             if gh.clicked() && page.starts_with("https://github.com/") {
-                let _ = std::process::Command::new(crate::dlls::windows_exe("explorer.exe")).arg(&page).spawn();
+                crate::shell::open(&page);
             }
         }
     }

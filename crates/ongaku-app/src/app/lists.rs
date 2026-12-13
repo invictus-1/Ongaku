@@ -598,13 +598,11 @@ fn row_menu(ui: &mut Ui, ti: usize, row: usize, source: Source, path: &std::path
 
 /// Opens Explorer with the file selected (or the folder open).
 pub(crate) fn reveal(path: &std::path::Path) {
-    let mut cmd = std::process::Command::new(crate::dlls::windows_exe("explorer.exe"));
     if path.is_dir() {
-        cmd.arg(path);
+        crate::shell::open(path);
     } else {
-        cmd.arg(format!("/select,{}", path.display()));
+        crate::shell::open(format!("/select,{}", path.display()));
     }
-    let _ = cmd.spawn();
 }
 
 /// Column positions and widths: # | title 3fr | artist 2fr | album 2fr | format 72 | time | like 32.

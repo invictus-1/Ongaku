@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use ongaku_problems::{Detail, Problem, note as log_problem};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -466,6 +467,7 @@ impl Settings {
             }
             Err(e) => {
                 FROZEN.store(true, std::sync::atomic::Ordering::Relaxed);
+                log_problem(Problem::SettingsRead, &e);
                 note(format!("settings.json couldn't be read ({e}), so Ongaku started with its defaults. Nothing you change is saved until it restarts."));
                 return Self::default();
             }
@@ -482,6 +484,7 @@ impl Settings {
         // A hand edit went wrong: a copy of the file is kept to fix, and everything that still
         // reads is kept rather than starting over (a reset would also forget the music folders).
         let _ = std::fs::copy(&json, dir.join("settings.json.bad"));
+        log_problem(Problem::SettingsRead, Detail::None);
         match salvage(&text) {
             Some((s, dropped)) => {
                 note(format!("Part of settings.json couldn't be read ({}), so that part is back to its defaults. The file as it was is in settings.json.bad.", dropped.join(", ")));
@@ -554,6 +557,7 @@ impl Settings {
         let _ = std::fs::create_dir_all(dir);
         if let Err(e) = write_whole(&file, text.as_bytes()) {
             log::warn!("settings: {e}");
+            log_problem(Problem::SettingsSave, &e);
         }
     }
 

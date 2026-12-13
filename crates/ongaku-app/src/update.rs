@@ -10,6 +10,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 
+use ongaku_problems::{Detail, Problem, note};
+
 pub const REPO: &str = "invictus-1/Ongaku";
 /// The suite's signing key, the public half. Seikatsu checks with the same one.
 const KEY: &str = "RWTvWn+I0H+4jU0AK8kQllyIqMUQRXg/QL2jwxh4LCdH7JDIxERoRXyL";
@@ -91,9 +93,18 @@ pub fn parse(json: &[u8]) -> Option<Release> {
 
 /// Asks GitHub for the newest release. None when there is no release to see.
 pub fn latest() -> Result<Option<Release>, String> {
-    let (status, body) = crate::net::get(&format!("https://api.github.com/repos/{REPO}/releases/latest"), 4 << 20, None)?;
+    let (status, body) = crate::net::get(&format!("https://api.github.com/repos/{REPO}/releases/latest"), 4 << 20, None).map_err(|e| {
+        note(Problem::UpdateCheck, e.number());
+        e.text
+    })?;
+    if !matches!(status, 200 | 404) {
+        note(Problem::UpdateCheck, Detail::Http(status as u16));
+    }
     match status {
-        200 => parse(&body).map(Some).ok_or_else(|| "GitHub's answer didn't make sense".into()),
+        200 => parse(&body).map(Some).ok_or_else(|| {
+            note(Problem::UpdateCheck, Detail::None);
+            "GitHub's answer didn't make sense".into()
+        }),
         404 => Ok(None),
         403 | 429 => Err("GitHub asks to wait a while before checking again".into()),
         s => Err(format!("GitHub answered {s}")),
@@ -105,24 +116,35 @@ pub fn destination() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let new = exe.with_extension("exe.new");
     // A folder Ongaku can't write to (Program Files) can't take a new exe.
-    std::fs::write(&new, b"").map_err(|_| format!("Ongaku can't write to its own folder ({}). Download the new version from GitHub instead.", exe.parent().map(|p| p.display().to_string()).unwrap_or_default()))?;
+    std::fs::write(&new, b"").map_err(|e| {
+        note(Problem::UpdateSave, &e);
+        format!("Ongaku can't write to its own folder ({}). Download the new version from GitHub instead.", exe.parent().map(|p| p.display().to_string()).unwrap_or_default())
+    })?;
     Ok(new)
 }
 
 /// Downloads a release's exe to `dest`, if it is what the release says and signed for `version`.
 pub fn download(a: &Asset, version: &str, dest: &Path, progress: &AtomicU64) -> Result<(), String> {
-    let (status, body) = crate::net::get(&a.url, a.size as usize, Some(progress))?;
+    let cut = |e: crate::net::Failed| {
+        note(Problem::UpdateDownload, e.number());
+        e.text
+    };
+    let (status, body) = crate::net::get(&a.url, a.size as usize, Some(progress)).map_err(cut)?;
     if status != 200 {
+        note(Problem::UpdateDownload, Detail::Http(status as u16));
         return Err(format!("GitHub answered {status}"));
     }
     if body.len() as u64 != a.size {
+        note(Problem::UpdateDownload, Detail::None);
         return Err("the download was cut short".into());
     }
     if crate::net::sha256(&body).as_ref() != Some(&a.sha256) {
+        note(Problem::UpdateDamaged, Detail::None);
         return Err("the download doesn't match GitHub's checksum".into());
     }
-    let (status, sig) = crate::net::get(&format!("{}.sig", a.url), 4000, None)?;
+    let (status, sig) = crate::net::get(&format!("{}.sig", a.url), 4000, None).map_err(cut)?;
     if status != 200 || !genuine(&body, &sig, version) {
+        note(Problem::UpdateUnsafe, Detail::None);
         return Err("the download isn't signed by Ongaku's maker, so it was thrown away".into());
     }
     let save = || -> std::io::Result<()> {
@@ -131,7 +153,10 @@ pub fn download(a: &Asset, version: &str, dest: &Path, progress: &AtomicU64) -> 
         // On the disk before it takes the old one's place.
         f.sync_all()
     };
-    save().map_err(|e| format!("couldn't save it: {e}"))
+    save().map_err(|e| {
+        note(Problem::UpdateSave, &e);
+        format!("couldn't save it: {e}")
+    })
 }
 
 /// Signed with the suite's key, and for this version: an old Ongaku can't pose as a new one.
@@ -170,9 +195,13 @@ pub fn unchanged(file: &Path, a: &Asset) -> bool {
 pub fn swap(new: &Path, exe: &Path) -> Result<(), String> {
     let old = exe.with_extension("exe.old");
     let _ = std::fs::remove_file(&old);
-    std::fs::rename(exe, &old).map_err(|e| format!("couldn't move the old version aside: {e}"))?;
+    std::fs::rename(exe, &old).map_err(|e| {
+        note(Problem::UpdateSave, &e);
+        format!("couldn't move the old version aside: {e}")
+    })?;
     if let Err(e) = std::fs::rename(new, exe) {
         let _ = std::fs::rename(&old, exe);
+        note(Problem::UpdateSave, &e);
         return Err(format!("couldn't put the new version in place: {e}"));
     }
     Ok(())

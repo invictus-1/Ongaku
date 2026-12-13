@@ -7,6 +7,7 @@ mod lists;
 mod mini;
 mod lyrics;
 mod prefs;
+mod problem_page;
 mod smart;
 mod stats;
 mod updates;
@@ -21,6 +22,7 @@ use crossbeam_channel::Receiver;
 use egui::{Rect, Ui, pos2, vec2};
 use ongaku_engine::{Event, OutputConfig, OutputInfo, Player, State, Status};
 use ongaku_media::{Command, MediaControls, Playback, Track as MediaTrack};
+use ongaku_problems::{Detail, Problem, note};
 
 use crate::art::{ArtCache, CoverRef, Size};
 use crate::icons::Icons;
@@ -299,6 +301,8 @@ pub struct App {
     /// A self-test run: nothing it does is saved (`selftest` is taken out while a step runs, so it
     /// can't be the check).
     testing: bool,
+    /// The last run ended without closing, and nobody was told yet.
+    ended_badly: bool,
     /// Windows' animation effects are on (read at launch).
     pub(crate) os_motion: bool,
     /// The theme switch being revealed.
@@ -352,7 +356,7 @@ fn logo_svg(t: &Theme) -> String {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, open: Vec<PathBuf>, selftest: Option<PathBuf>, t0: Instant) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, open: Vec<PathBuf>, selftest: Option<PathBuf>, t0: Instant, ended_badly: bool) -> Self {
         let ctx = cc.egui_ctx.clone();
         crate::perf::mark("App::new begins (window and GL ready)");
         theme::install_fonts(&ctx);
@@ -537,6 +541,7 @@ impl App {
             toast: None,
             last_timeline: None,
             restored: false,
+            ended_badly,
             testing: {
                 if selftest.is_some() {
                     crate::sampler::start();
@@ -905,6 +910,7 @@ impl App {
 
     /// Queueing songs while a book plays would end the book: says so instead. True if it did.
     fn book_in_the_way(&mut self) -> bool {
+        let _unplaced = ongaku_problems::unplaced();
         let busy = self.book_index().is_some() && self.status.state != State::Stopped;
         if busy {
             self.toast("A book is playing. Double-click a song to switch to music.", None);
@@ -987,7 +993,7 @@ impl App {
             let (tx, rx) = crossbeam_channel::bounded(1);
             let (file, ctx) = (path.to_path_buf(), self.ctx.clone());
             let _ = std::thread::Builder::new().name("ongaku-cover".into()).spawn(move || {
-                let art = std::panic::catch_unwind(|| crate::library::cover_bytes(&file)).unwrap_or_default();
+                let art = ongaku_problems::caught(|| crate::library::cover_bytes(&file)).unwrap_or_default();
                 let _ = tx.send(art);
                 ctx.request_repaint();
             });
@@ -1058,6 +1064,7 @@ impl App {
     // ---------- likes and playlists ----------
 
     pub(crate) fn toggle_like(&mut self, path: &std::path::Path) {
+        let _unplaced = ongaku_problems::unplaced();
         self.rev += 1;
         let now = !self.liked.contains(path);
         if now {
@@ -1076,6 +1083,7 @@ impl App {
     }
 
     fn save_playlist(&mut self, id: i64) {
+        let _unplaced = ongaku_problems::unplaced();
         self.rev += 1;
         if let (Some(s), Some(pos)) = (&self.store, self.playlists.iter().position(|p| p.id == id)) {
             let _ = s.save_playlist(&self.playlists[pos], pos);
@@ -1083,6 +1091,7 @@ impl App {
     }
 
     pub(crate) fn new_playlist(&mut self, tracks: &[usize]) -> i64 {
+        let _unplaced = ongaku_problems::unplaced();
         let n = (1..).find(|n| !self.playlists.iter().any(|p| p.name == format!("Playlist {n}"))).unwrap_or(1);
         let p = Playlist { name: format!("Playlist {n}"), items: tracks.iter().map(|&i| self.lib.tracks[i].path.clone()).collect(), ..Default::default() };
         self.push_playlist(p)
@@ -1090,6 +1099,7 @@ impl App {
 
     /// Saves a new playlist and adds it to the list; returns its id.
     pub(crate) fn push_playlist(&mut self, mut p: Playlist) -> i64 {
+        let _unplaced = ongaku_problems::unplaced();
         p.id = match &self.store {
             Some(s) => s.save_playlist(&p, self.playlists.len()).unwrap_or(0),
             None => 0,
@@ -1104,6 +1114,7 @@ impl App {
     }
 
     pub(crate) fn add_to_playlist(&mut self, id: i64, tracks: &[usize]) {
+        let _unplaced = ongaku_problems::unplaced();
         let paths: Vec<PathBuf> = tracks.iter().map(|&i| self.lib.tracks[i].path.clone()).collect();
         let Some(p) = self.playlists.iter_mut().find(|p| p.id == id) else { return };
         p.items.extend(paths);
@@ -1115,11 +1126,13 @@ impl App {
     /// The place in the playlist's items of its `row`th song on screen: songs the library can't
     /// find are kept in the list but not shown.
     pub(crate) fn playlist_item(&self, id: i64, row: usize) -> Option<usize> {
+        let _unplaced = ongaku_problems::unplaced();
         let p = self.playlists.iter().find(|p| p.id == id)?;
         p.items.iter().enumerate().filter(|(_, f)| self.lib.find(f).is_some()).nth(row).map(|(i, _)| i)
     }
 
     pub(crate) fn remove_from_playlist(&mut self, id: i64, row: usize) {
+        let _unplaced = ongaku_problems::unplaced();
         let Some(p) = self.playlists.iter_mut().find(|p| p.id == id) else { return };
         if row >= p.items.len() {
             return;
@@ -1131,6 +1144,7 @@ impl App {
     }
 
     pub(crate) fn move_in_playlist(&mut self, id: i64, from: usize, to: usize) {
+        let _unplaced = ongaku_problems::unplaced();
         let Some(p) = self.playlists.iter_mut().find(|p| p.id == id) else { return };
         if from >= p.items.len() {
             return;
@@ -1142,6 +1156,7 @@ impl App {
     }
 
     pub(crate) fn delete_playlist(&mut self, id: i64) {
+        let _unplaced = ongaku_problems::unplaced();
         self.rev += 1;
         let Some(pos) = self.playlists.iter().position(|p| p.id == id) else { return };
         let p = self.playlists.remove(pos);
@@ -1159,12 +1174,14 @@ impl App {
     }
 
     pub(crate) fn start_rename(&mut self, id: i64) {
+        let _unplaced = ongaku_problems::unplaced();
         if let Some(p) = self.playlists.iter().find(|p| p.id == id) {
             self.rename = Some((id, p.name.clone()));
         }
     }
 
     pub(crate) fn finish_rename(&mut self) {
+        let _unplaced = ongaku_problems::unplaced();
         let Some((id, name)) = self.rename.take() else { return };
         let name = name.trim();
         if name.is_empty() {
@@ -1179,6 +1196,7 @@ impl App {
     /// Library indices of a playlist's items that are in the library now; a smart playlist's
     /// songs as its rules pick them.
     pub(crate) fn playlist_tracks(&self, id: i64) -> Vec<usize> {
+        let _unplaced = ongaku_problems::unplaced();
         match self.playlists.iter().find(|p| p.id == id) {
             Some(p) if p.rules.is_some() => self.smart_tracks(id).to_vec(),
             Some(p) => p.items.iter().filter_map(|path| self.lib.find(path)).collect(),
@@ -1187,12 +1205,14 @@ impl App {
     }
 
     pub(crate) fn is_smart(&self, id: i64) -> bool {
+        let _unplaced = ongaku_problems::unplaced();
         self.playlists.iter().any(|p| p.id == id && p.rules.is_some())
     }
 
     /// A smart playlist's songs, picked again when the library, likes, plays or its rules
     /// change, and every hour (for "in the last 30 days").
     pub(crate) fn smart_tracks(&self, id: i64) -> std::sync::Arc<Vec<usize>> {
+        let _unplaced = ongaku_problems::unplaced();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let key = self.rev.wrapping_mul(1_000_003) ^ self.smart_gen.wrapping_mul(7919) ^ (now / 3600) as u64;
         if let Some((k, v)) = self.smart_cache.borrow().get(&id)
@@ -1207,10 +1227,12 @@ impl App {
     }
 
     pub(crate) fn liked_tracks(&self) -> Vec<usize> {
+        let _unplaced = ongaku_problems::unplaced();
         self.liked_order.iter().rev().filter_map(|p| self.lib.find(p)).collect()
     }
 
     fn undo(&mut self, u: Undo) {
+        let _unplaced = ongaku_problems::unplaced();
         self.rev += 1;
         match u {
             Undo::Playlist(mut p, pos) => {
@@ -1322,6 +1344,7 @@ impl App {
             if self.last_timeline.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
                 if let Some(b) = self.book_index() {
                     self.last_timeline = Some(Instant::now());
+                    let _unplaced = ongaku_problems::unplaced();
                     let _ = m.set_timeline(self.book_pos(), self.lib.books[b].duration);
                 } else if self.current().is_some() {
                     self.last_timeline = Some(Instant::now());
@@ -1364,11 +1387,15 @@ impl App {
                     }
                 }
                 Event::TrackFailed { index, error } => {
+                    let _unplaced = ongaku_problems::unplaced();
                     let name = if let Some(b) = self.book_index() { self.lib.books[b].title.to_string() } else { String::new() };
                     let name = if !name.is_empty() { name } else { self.queue.get(index).map(|&i| self.lib.tracks[i].title.to_string()).unwrap_or_default() };
                     self.toast(&format!("Couldn't play {name}: {error}"), None);
                 }
-                Event::OutputError(e) => self.toast(&format!("Audio output: {e}"), None),
+                Event::OutputError { error, code } => {
+                    note(Problem::Sound, code.map_or(Detail::None, Detail::System));
+                    self.toast(&format!("Audio output: {error}"), None);
+                }
                 Event::OutputChanged(o) => {
                     if let Some(n) = &o.note {
                         self.toast(&n.clone(), None);
@@ -1924,6 +1951,7 @@ impl eframe::App for App {
         self.poll(ctx);
         self.outside_keys(ctx);
         self.updates_poll(ctx);
+        self.ended_badly_notice();
         self.listen_tick();
         self.write_settings(false);
         if self.status.state == State::Playing || self.scanning.is_some() {
@@ -1975,6 +2003,7 @@ impl eframe::App for App {
 
         // Scene, tinted by the cover that's playing.
         let book_tint = self.book_index().map(|b| {
+            let _unplaced = ongaku_problems::unplaced();
             let bk = &self.lib.books[b];
             self.art.tint(bk.key, &bk.title, &t)
         });
@@ -2059,6 +2088,7 @@ impl eframe::App for App {
         {
             self.hwnd = w.hwnd.get();
             crate::single::set_window(self.hwnd);
+            ongaku_problems::at_sign_out(self.hwnd);
             // The window is still hidden: it shows once this first frame is drawn.
             crate::titlebar::paint(self.hwnd, self.t.p.bg);
         }
@@ -2492,7 +2522,7 @@ Name=Rainy evening
         let find = |s: &App, prefix: &str| s.lib.books.iter().position(|b| b.title.starts_with(prefix));
         let salt = find(self, "Salt").unwrap_or(0);
         let smart = self.playlists.iter().find(|p| p.rules.is_some()).map_or(0, |p| p.id);
-        let views: [(&str, View, bool, Option<usize>); 41] = [
+        let views: [(&str, View, bool, Option<usize>); 42] = [
             ("songs", View::Songs, false, None),
             ("albums", View::Albums, false, None),
             ("artists", View::Artists, false, Some(11)),
@@ -2543,6 +2573,7 @@ Name=Rainy evening
             ("settings-library", View::Settings, false, Some(0)),
             // Updates, with a made-up newer release in place of GitHub's answer.
             ("settings-updates", View::Settings, false, Some(3)),
+            ("settings-problems", View::Settings, false, Some(4)),
             // The card that offers it, over the songs.
             ("update-card", View::Songs, false, Some(4)),
             ("mini", View::Songs, false, Some(0)),
@@ -2575,6 +2606,7 @@ Name=Rainy evening
                     "settings-keys" => 4,
                     "settings-library" => 5,
                     "settings-updates" => 6,
+                    "settings-problems" => 7,
                     _ => 0,
                 };
                 let look = name == "look" && self.settings.look.accent.is_none();

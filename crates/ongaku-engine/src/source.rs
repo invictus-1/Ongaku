@@ -39,7 +39,7 @@ pub struct Source {
 
 /// A crafted or damaged file can make a decoder panic. That fails this one file, not the player.
 fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(anyhow!("the file is damaged")))
+    ongaku_problems::caught(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(anyhow!("the file is damaged")))
 }
 
 /// Symphonia's decoders, and libopus for Opus.

@@ -33,6 +33,8 @@ pub struct Setup {
     places: Places,
     opts: Options,
     remove_data: bool,
+    /// What the uninstaller couldn't remove.
+    left: String,
     existing: Option<Installed>,
     screen: Screen,
     /// When the screen came up, and when the window opened (the intro).
@@ -65,6 +67,13 @@ pub fn window_icon() -> egui::IconData {
     egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() }
 }
 
+/// A longer text between the title and the buttons: small, from the top down.
+fn explain(p: &egui::Painter, text: &str, a: f32, cx: f32, hz: f32) {
+    let size = if text.len() > 400 { 11.5 } else { 12.5 };
+    let high = look::galley(p, text, look::font(size), MUTED, 690.0).size().y;
+    look::text_c(p, text, look::font(size), alpha(MUTED, a), cx, hz + 72.0 + high / 2.0, 690.0);
+}
+
 impl Setup {
     pub fn new(cc: &eframe::CreationContext, mode: Mode, places: Places, selftest: Option<PathBuf>) -> Setup {
         look::install_fonts(&cc.egui_ctx);
@@ -82,6 +91,7 @@ impl Setup {
             places,
             opts,
             remove_data: false,
+            left: String::new(),
             existing,
             screen: Screen::Welcome,
             since: 0.0,
@@ -151,6 +161,7 @@ impl Setup {
             }
             Some(Ok(())) if self.shown > 0.995 => {
                 self.shown = 1.0;
+                self.left = job.lock().unwrap().left.trim().to_string();
                 self.job = None;
                 self.finished_at = Some(now);
                 if self.mode == Mode::Install {
@@ -491,8 +502,13 @@ impl Setup {
                 look::title(&p, &[("Ongaku has been removed", look::display(34.0), INK)], cx, hz + 46.0, st * 1.2);
                 let a = ease_out((st - 0.4) / 0.5);
                 let sub = if self.remove_data { "Thanks for listening." } else { "Thanks for listening. Your library and settings are kept, in case you come back." };
-                look::text_c(&p, sub, look::font(15.0), alpha(MUTED, a), cx, hz + 88.0, 560.0);
-                if self.button(ui, "close", pos2(cx, hz + 150.0), 176.0, "Close", true, (st - 0.55) / 0.55) {
+                let more = !self.left.is_empty();
+                if more {
+                    explain(&p, &self.left, a, cx, hz);
+                } else {
+                    look::text_c(&p, sub, look::font(15.0), alpha(MUTED, a), cx, hz + 88.0, 560.0);
+                }
+                if self.button(ui, "close", pos2(cx, hz + if more { 184.0 } else { 150.0 }), 176.0, "Close", true, (st - 0.55) / 0.55) {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
@@ -505,12 +521,18 @@ impl Setup {
         let hz = look::horizon(full);
         look::title(&p, &[("That didn't work", look::display(34.0), INK)], cx, hz + 44.0, st * 1.2);
         let a = ease_out((st - 0.3) / 0.5);
-        look::text_c(&p, e, look::font(14.5), alpha(MUTED, a), cx, hz + 92.0, 560.0);
+        let long = e.len() > 200;
+        if long {
+            explain(&p, e, a, cx, hz);
+        } else {
+            look::text_c(&p, e, look::font(14.5), alpha(MUTED, a), cx, hz + 92.0, 560.0);
+        }
+        let by = hz + if long { 184.0 } else { 160.0 };
         let b = (st - 0.45) / 0.5;
-        if self.button(ui, "close", pos2(cx - 100.0, hz + 160.0), 176.0, "Close", false, b) {
+        if self.button(ui, "close", pos2(cx - 100.0, by), 176.0, "Close", false, b) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        if self.button(ui, "again", pos2(cx + 100.0, hz + 160.0), 176.0, "Try again", true, b - 0.1) {
+        if self.button(ui, "again", pos2(cx + 100.0, by), 176.0, "Try again", true, b - 0.1) {
             self.go(if self.mode == Mode::Install && e.contains("Options") { Screen::Options } else { Screen::Welcome });
         }
     }
@@ -678,6 +700,8 @@ impl Setup {
                 for d in self.places.data.clone() {
                     let _ = std::fs::create_dir_all(&d);
                     let _ = std::fs::write(d.join("settings.json"), "{}");
+                    let _ = std::fs::create_dir_all(d.join("Problems"));
+                    let _ = std::fs::write(d.join(r"Problems\problems.txt"), "");
                 }
                 self.mode = Mode::Uninstall;
                 self.remove_data = true;

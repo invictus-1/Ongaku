@@ -185,6 +185,7 @@ impl App {
         let art = Rect::from_min_size(pos2(win.left() + pad, cy - 32.0), vec2(64.0, 64.0));
         let radius = crate::theme::RADIUS_XS.min(t.c.corner.max(0.0));
         let (title, sub, pos, dur) = if let Some(b) = self.book_index() {
+            let _unplaced = ongaku_problems::unplaced();
             self.paint_book_art(&ctx, &p, b, art, radius);
             let pos = self.book_pos();
             let bk = &self.lib.books[b];

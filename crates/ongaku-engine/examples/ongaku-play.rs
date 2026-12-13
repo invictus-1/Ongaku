@@ -124,7 +124,7 @@ fn main() -> anyhow::Result<()> {
                     return Ok(());
                 }
                 Event::TrackFailed { index, error } => println!("\n✕ track {}: {error}", index + 1),
-                Event::OutputError(e) => println!("\n⚠ output: {e} (retrying)"),
+                Event::OutputError { error, .. } => println!("\n⚠ output: {error} (retrying)"),
                 Event::OutputChanged(o) => {
                     println!("\n♪ {}", describe(&o));
                     if let Some(note) = &o.note {

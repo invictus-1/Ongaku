@@ -1,4 +1,4 @@
-//! Settings: Appearance, Playback, Equalizer, Audiobooks, Keys, Library and Updates. Every change applies
+//! Settings: Appearance, Playback, Equalizer, Audiobooks, Keys, Library, Updates and Problems. Every change applies
 //! in the next frame and is saved at once; nothing needs a restart.
 
 use egui::{Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
@@ -12,7 +12,8 @@ use crate::ui::{self as w, GlassSource};
 
 /// The Library section's place in the list below.
 pub(crate) const LIBRARY: usize = 5;
-pub(crate) const SECTIONS: [&str; 7] = ["Appearance", "Playback", "Equalizer", "Audiobooks", "Keys", "Library", "Updates"];
+pub(crate) const UPDATES: usize = 6;
+pub(crate) const SECTIONS: [&str; 8] = ["Appearance", "Playback", "Equalizer", "Audiobooks", "Keys", "Library", "Updates", "Problems"];
 
 const EQ_PRESETS: [(&str, [f32; 10]); 4] = [
     ("Flat", [0.0; 10]),
@@ -39,6 +40,7 @@ pub(crate) struct Prefs {
     pub import: Option<super::importer::Report>,
     /// AIMP's playlists as last read, and when (read again every few seconds, not every frame).
     pub aimp: Option<(std::time::Instant, Vec<crate::import::Found>)>,
+    pub problems: super::problem_page::ProblemPage,
 }
 
 /// Row heights.
@@ -53,6 +55,7 @@ impl App {
         if let Some(i) = w::segmented(ui, &t, "prefs-tabs", tabs, &SECTIONS, self.prefs.section) {
             self.prefs.section = i;
             self.prefs.capture = None;
+            self.prefs.problems = Default::default();
         }
         let panel = Rect::from_min_max(pos2(inner.left(), tabs.bottom() + SPACE_4), inner.max);
         w::glass(ui.painter(), src, panel, &t, t.c.corner, true);
@@ -69,7 +72,8 @@ impl App {
                     3 => self.prefs_books(ui),
                     4 => self.prefs_keys(ui),
                     5 => self.prefs_library(ui),
-                    _ => self.prefs_updates(ui),
+                    6 => self.prefs_updates(ui),
+                    _ => self.prefs_problems(ui),
                 }
                 ui.add_space(SPACE_4);
             });
@@ -350,7 +354,10 @@ impl App {
                     self.toast(&format!("Wrote {file}: edit it, save, and it appears here"), None);
                     self.reload_themes(ui.ctx(), true);
                 }
-                Err(e) => self.toast(&format!("Couldn't write the theme: {e}"), None),
+                Err(e) => {
+                    ongaku_problems::not_written(&e);
+                    self.toast(&format!("Couldn't write the theme: {e}"), None);
+                }
             }
         }
         let (resp, _) = w::button(ui, &mut self.icons, &t, "open-themes", pos2(br.right() + SPACE_2, r.top()), "Open folder", Some("folder"), false);
@@ -358,7 +365,7 @@ impl App {
             && let Some(d) = &dir
         {
             let _ = std::fs::create_dir_all(d);
-            let _ = std::process::Command::new(crate::dlls::windows_exe("explorer.exe")).arg(d).spawn();
+            crate::shell::open(d);
         }
         let customs = self.customs.clone();
         if customs.is_empty() && self.theme_errors.is_empty() {
@@ -590,6 +597,7 @@ impl App {
     // ---------- audiobooks ----------
 
     fn prefs_books(&mut self, ui: &mut Ui) {
+        let _unplaced = ongaku_problems::unplaced();
         self.section_title(ui, "Listening");
         let labels: Vec<String> = SKIPS.iter().map(|s| format!("{s} s")).collect();
         let labels: Vec<&str> = labels.iter().map(|s| s.as_str()).collect();
@@ -774,7 +782,7 @@ impl App {
         let r = self.pref_row(ui, "Open music with Ongaku", "Only you can choose default apps. This opens Windows' page for Ongaku.", 160.0);
         let (resp, _) = w::button(ui, &mut self.icons, &t, "default-apps", pos2(r.right() - 140.0, r.top()), "Default apps", Some("note"), false);
         if resp.clicked() {
-            let _ = std::process::Command::new(crate::dlls::windows_exe("explorer.exe")).arg("ms-settings:defaultapps?registeredAppUser=Ongaku").spawn();
+            crate::shell::open("ms-settings:defaultapps?registeredAppUser=Ongaku");
         }
 
         self.prefs_import(ui);
@@ -803,7 +811,7 @@ impl App {
             && let Some(d) = crate::settings::dir()
         {
             let _ = std::fs::create_dir_all(&d);
-            let _ = std::process::Command::new(crate::dlls::windows_exe("explorer.exe")).arg(d).spawn();
+            crate::shell::open(d);
         }
     }
 

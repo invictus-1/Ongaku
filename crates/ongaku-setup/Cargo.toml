@@ -11,6 +11,7 @@ name = "ongaku-setup"
 path = "src/main.rs"
 
 [dependencies]
+ongaku-problems = { path = "../ongaku-problems" }
 eframe = { version = "0.37.0", default-features = false, features = ["glow"] }
 egui = "0.37.0"
 image = { version = "0.25", default-features = false, features = ["png"] }

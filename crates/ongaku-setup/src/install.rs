@@ -99,6 +99,8 @@ pub struct Job {
     /// Each step as it began: how far along, and what it's doing.
     pub steps: Vec<(f32, String)>,
     pub done: Option<Result<(), String>>,
+    /// What the uninstaller couldn't remove, in words for the listener.
+    pub left: String,
 }
 
 pub type Shared = Arc<Mutex<Job>>;
@@ -252,10 +254,18 @@ fn changed() {
 }
 
 /// Removes Ongaku: its files, shortcuts and uninstall entry, and its settings and library when
-/// `data` is set. Music is never touched.
+/// `data` is set. The list of problems goes either way. Music is never touched.
 pub fn uninstall(places: &Places, data: bool, job: &Shared) -> Result<(), String> {
+    uninstall_as(places, data, ongaku_problems::raised(), job)
+}
+
+fn uninstall_as(places: &Places, data: bool, admin: bool, job: &Shared) -> Result<(), String> {
     report(job, 0.05, "Removing Ongaku");
     let exe = places.exe();
+    // Anyone could have put the link there, to lead an administrator's rights to a folder that isn't theirs.
+    if admin && std::fs::symlink_metadata(&places.dir).is_ok() && !no_links(&exe) {
+        return Err(format!("{} leads to another folder through a link, so with administrator rights nothing was removed. Uninstall Ongaku from Windows' settings instead.", places.dir.display()));
+    }
     remove_files(&places.dir)?;
 
     report(job, 0.4, "Removing the shortcuts");
@@ -271,16 +281,100 @@ pub fn uninstall(places: &Places, data: bool, job: &Shared) -> Result<(), String
     reg::delete(&places.key);
     unregister_types(places);
 
-    if data {
-        report(job, 0.75, "Removing your library and settings");
-        for d in &places.data {
-            if d.is_absolute() && d.file_name().is_some_and(|n| n == "Ongaku") && d.is_dir() {
-                std::fs::remove_dir_all(d).map_err(|e| format!("Some of Ongaku's data couldn't be removed ({e}). It's in {}.", d.display()))?;
-            }
+    report(job, 0.75, if data { "Removing your library and settings" } else { "Tidying up" });
+    let ours: Vec<&PathBuf> = places.data.iter().filter(|d| d.is_absolute() && d.file_name().is_some_and(|n| n == "Ongaku")).collect();
+    let lists: Vec<List> = ours.iter().map(|d| forget_problems(d, admin)).collect();
+    let (mut left, mut failed) = (String::new(), String::new());
+    for d in ours.iter().filter(|_| data) {
+        match forget(d, admin) {
+            Ok(said) => left += &said,
+            Err(said) => failed += &said,
         }
     }
-    job.lock().unwrap().frac = 1.0;
+    let there = ours.iter().zip(&lists).any(|(d, l)| matches!(l, List::There) && !list_gone(d));
+    for list in lists {
+        match list {
+            List::Link => left += "The folder for Ongaku's list of problems was a link to another place. The link is gone, but the files behind it are still there. ",
+            List::Gone | List::There => {}
+        }
+    }
+    // It may have gone with the rest a moment later.
+    if there {
+        left += "The list of problems Ongaku kept (problems.txt) couldn't be deleted. It names no music, only what went wrong and when. ";
+    }
+    if !failed.is_empty() {
+        return Err(format!("{failed}{left}").trim_end().into());
+    }
+    let mut j = job.lock().unwrap();
+    (j.frac, j.left) = (1.0, left);
     Ok(())
+}
+
+fn is_link(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink())
+}
+
+/// Every folder on the way to `file` is a real one, not a link to somewhere else.
+fn no_links(file: &Path) -> bool {
+    file.ancestors().skip(1).all(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()))
+}
+
+/// Removes the list of problems from Ongaku's data folder: its own three files and the folder, never
+/// whatever else is there. As administrator it doesn't go through a link. Without those rights a linked
+/// data folder is one the listener made, to keep it on another drive. A linked `Problems` is never gone
+/// through: Ongaku writes nothing behind one, so what's there isn't Ongaku's.
+fn forget_problems(data: &Path, admin: bool) -> List {
+    let dir = data.join("Problems");
+    if is_link(&dir) && (!admin || no_links(&dir)) {
+        return if std::fs::remove_dir(&dir).or_else(|_| std::fs::remove_file(&dir)).is_ok() { List::Link } else { List::There };
+    }
+    // Another program may be reading one of them, so this is tried for a moment.
+    for wait in [0, 250, 250, 500] {
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+        for f in LIST {
+            // Asked every time: a link could have been put there in between.
+            if !admin || no_links(&dir.join(f)) {
+                let _ = std::fs::remove_file(dir.join(f));
+            }
+        }
+        if (!admin || no_links(&dir)) && std::fs::remove_dir(&dir).is_ok() || std::fs::symlink_metadata(&dir).is_err() {
+            return List::Gone;
+        }
+    }
+    if list_gone(data) { List::Gone } else { List::There }
+}
+
+/// All that the list of problems is made of.
+const LIST: [&str; 3] = ["problems.txt", "problems.tmp", "open.txt"];
+
+fn list_gone(data: &Path) -> bool {
+    LIST.iter().all(|f| std::fs::symlink_metadata(data.join("Problems").join(f)).is_err())
+}
+
+/// What became of the list of problems.
+enum List {
+    Gone,
+    /// Its folder was a link, and only that went.
+    Link,
+    There,
+}
+
+/// Removes one of Ongaku's data folders. Where it is a link, or a folder in it is, only the link goes.
+/// Says what is still there.
+fn forget(d: &Path, admin: bool) -> Result<String, String> {
+    let Ok(about) = std::fs::symlink_metadata(d) else { return Ok(String::new()) };
+    if admin && !no_links(&d.join("x")) {
+        return Ok(format!("{} leads to another folder through a link, so with administrator rights nothing in it was deleted. ", d.display()));
+    }
+    let linked = about.is_symlink() || std::fs::read_dir(d).into_iter().flatten().flatten().any(|e| is_link(&e.path()));
+    if about.is_symlink() {
+        // Removes the link, never what is behind it.
+        std::fs::remove_dir(d).or_else(|_| std::fs::remove_file(d))
+    } else {
+        std::fs::remove_dir_all(d)
+    }
+    .map_err(|e| format!("Some of Ongaku's data couldn't be removed ({e}). It's in {}. ", d.display()))?;
+    Ok(if linked { format!("{} was a link to another place, or had one in it. The link is gone, but the files behind it are still there. ", d.display()) } else { String::new() })
 }
 
 /// Ongaku's own files in `dir`, and the folder if that leaves it empty (someone may have put
@@ -294,7 +388,8 @@ fn remove_files(dir: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(dir.join(f));
     }
     let lic = dir.join("licenses");
-    for name in LICENCES.iter().map(|l| l.0).chain([licences::OLD]) {
+    // If it's a link, only that goes.
+    for name in LICENCES.iter().map(|l| l.0).chain([licences::OLD]).filter(|_| !is_link(&lic)) {
         let _ = std::fs::remove_file(lic.join(name));
     }
     let _ = std::fs::remove_dir(&lic);
@@ -347,7 +442,7 @@ fn dir_size(dir: &Path) -> u64 {
 
 /// Starts the installed Ongaku.
 pub fn launch(places: &Places) -> Result<(), String> {
-    std::process::Command::new(places.exe()).current_dir(&places.dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+    ongaku_problems::quietly(|| std::process::Command::new(places.exe()).current_dir(&places.dir).spawn()).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Reads a shortcut's target (the self-test checks them).
@@ -483,5 +578,127 @@ pub mod reg {
         unsafe {
             let _ = windows::Win32::System::Registry::RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(name));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link(at: &Path, to: &Path) {
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output();
+        assert!(made.unwrap().status.success());
+    }
+
+    /// Ongaku's folders as it leaves them.
+    fn fill(p: &Places) {
+        let (roaming, local) = (&p.data[0], &p.data[1]);
+        for file in [p.exe(), p.dir.join(UNINSTALLER), roaming.join("settings.json"), local.join("library.db"), local.join(r"Problems\problems.txt"), local.join(r"Problems\open.txt")] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "x").unwrap();
+        }
+    }
+
+    fn fresh(name: &str) -> (PathBuf, Places) {
+        let root = std::env::temp_dir().join(format!("ongaku-uninstall-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // Without a link on the way, whatever the temp folder is called.
+        std::fs::create_dir_all(&root).unwrap();
+        let mut places = Places::test(&root);
+        // Keys of its own, so the tests don't meet.
+        places.key += name;
+        places.soft += name;
+        (root, places)
+    }
+
+    fn run(p: &Places, data: bool, admin: bool) -> Result<String, String> {
+        let job = Shared::default();
+        uninstall_as(p, data, admin, &job).map(|()| job.lock().unwrap().left.clone())
+    }
+
+    #[test]
+    fn the_list_of_problems_always_goes() {
+        let (root, p) = fresh("list");
+        let local = p.data[1].clone();
+        for (data, admin) in [(false, false), (false, true), (true, false), (true, true)] {
+            fill(&p);
+            assert_eq!(run(&p, data, admin).unwrap(), "");
+            assert!(!local.join("Problems").exists() && !p.dir.exists());
+            assert_eq!((local.join("library.db").exists(), p.data[0].join("settings.json").exists()), (!data, !data));
+        }
+        // Someone else's file in there stays.
+        fill(&p);
+        std::fs::write(local.join(r"Problems\theirs.txt"), "x").unwrap();
+        assert_eq!(run(&p, false, false).unwrap(), "");
+        assert!(local.join(r"Problems\theirs.txt").exists() && !local.join(r"Problems\problems.txt").exists());
+        // Held by another program: it says so.
+        use std::os::windows::fs::OpenOptionsExt;
+        fill(&p);
+        let held = std::fs::File::options().read(true).share_mode(1).open(local.join(r"Problems\problems.txt")).unwrap();
+        assert!(run(&p, false, false).unwrap().contains("problems.txt"));
+        drop(held);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn links_lead_nowhere() {
+        let (root, p) = fresh("links");
+        let (_, other) = fresh("links-other");
+        let local = p.data[1].clone();
+        let list = other.data[1].join(r"Problems\problems.txt");
+        let reset = || {
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+            fill(&other);
+        };
+
+        // The program's folder: as administrator nothing at all is removed.
+        reset();
+        fill(&p);
+        std::fs::remove_dir_all(&p.dir).unwrap();
+        link(&p.dir, &other.dir);
+        assert!(run(&p, true, true).unwrap_err().contains("nothing was removed"));
+        assert!(other.exe().exists() && local.join(r"Problems\problems.txt").exists() && local.join("library.db").exists());
+
+        // Without the exe the folder is a link all the same.
+        std::fs::remove_file(other.exe()).unwrap();
+        assert!(run(&p, true, true).is_err() && other.dir.join(UNINSTALLER).exists());
+
+        // The data folder.
+        for data in [false, true] {
+            reset();
+            link(&local, &other.data[1]);
+            assert!(run(&p, data, true).unwrap().contains("couldn't be deleted"));
+            assert!(list.exists() && other.data[1].join("library.db").exists());
+        }
+        // Without those rights it is the listener's own link: the list goes, the rest stays and it says so.
+        assert!(run(&p, true, false).unwrap().contains("still there"));
+        assert!(!list.exists() && other.data[1].join("library.db").exists() && std::fs::symlink_metadata(&local).is_err());
+
+        // One folder further down.
+        for admin in [true, false] {
+            reset();
+            std::fs::create_dir_all(&local).unwrap();
+            link(&local.join("Problems"), list.parent().unwrap());
+            link(&local.join("art"), &other.dir);
+            assert!(run(&p, true, admin).unwrap().contains("still there"));
+            assert!(list.exists() && other.exe().exists() && !local.exists());
+            // Only the list's folder, with the library kept.
+            reset();
+            std::fs::create_dir_all(&local).unwrap();
+            link(&local.join("Problems"), list.parent().unwrap());
+            assert!(run(&p, false, admin).unwrap().contains("still there"));
+            assert!(list.exists() && local.exists() && !local.join("Problems").exists());
+            // The licences.
+            reset();
+            fill(&p);
+            let (lic, theirs) = (p.dir.join("licenses"), other.dir.join(LICENCES[0].0));
+            std::fs::write(&theirs, "x").unwrap();
+            link(&lic, &other.dir);
+            assert_eq!(run(&p, false, admin).unwrap(), "");
+            assert!(theirs.exists() && !p.dir.exists());
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(other.dir.ancestors().nth(2).unwrap()).unwrap();
     }
 }

@@ -48,13 +48,14 @@ fn main() -> eframe::Result {
             if has("--quiet") {
                 // A script waits for the answer: pass the copy's on.
                 cmd.arg("--quiet");
-                if let Ok(status) = cmd.status() {
+                if let Ok(status) = ongaku_problems::quietly(|| cmd.status()) {
                     // The copy couldn't remove this exe while it waited: it goes now, and the
-                    // folder with it if that leaves it empty.
-                    step_aside(named_uninstall, named_uninstall);
+                    // folder with it if that leaves it empty. If nothing was removed, it stays too.
+                    let aside = named_uninstall && status.success();
+                    step_aside(aside, aside);
                     std::process::exit(status.code().unwrap_or(1));
                 }
-            } else if cmd.spawn().is_ok() {
+            } else if ongaku_problems::quietly(|| cmd.spawn()).is_ok() {
                 return Ok(());
             }
         }
@@ -107,7 +108,7 @@ fn without_window(uninstall: bool, e: &eframe::Error) {
     }
     let job = install::Shared::default();
     let result = if uninstall { install::uninstall(&places, false, &job) } else { install::install(&places, install::Options::usual(&places), None, &job) };
-    let text = result.map_or_else(|e| e, |()| format!("Ongaku is {done}."));
+    let text = result.map_or_else(|e| e, |()| format!("Ongaku is {done}. {}", job.lock().unwrap().left));
     MessageDialog::new().set_title("Ongaku Setup").set_description(text).show();
 }
 

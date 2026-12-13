@@ -189,6 +189,10 @@ things, and you control both:
 Settings live in `%APPDATA%\Ongaku`, and the library and listening history in
 `%LOCALAPPDATA%\Ongaku`.
 
+When something goes wrong, Ongaku writes down what, when, and in which part of the app, for
+30 days and only on your PC. It never writes down songs, artists, books or folders. Settings ›
+Problems shows the list, copies it for when you ask for help, and turns it off.
+
 ## Building from source
 
 You need Rust 1.88 or newer, CMake and Windows (MSVC toolchain).
@@ -208,6 +212,7 @@ tools\build-installer.ps1
 | `crates/ongaku-app/` | The app: window, themes, scenes, both layouts, the library store and folder watching, search, views, lyrics, smart playlists, stats and Wrapped, AIMP import, settings, updates, taskbar buttons |
 | `crates/ongaku-engine/` | The audio engine: gapless decoding, crossfade, speed with the pitch kept, WASAPI shared and exclusive output, the equalizer, ReplayGain and limiter, the visualizer tap |
 | `crates/ongaku-media/` | The Windows media overlay and media keys |
+| `crates/ongaku-problems/` | The list of what went wrong |
 | `crates/ongaku-setup/` | The animated installer and uninstaller |
 | `design/` | The design system: tokens, the brand book, reference components, icons and logos, and the tools that generate them (Node 20+) |
 | `docs/ARCHITECTURE.md` | How the app is put together |

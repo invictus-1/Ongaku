@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use lofty::file::{AudioFile, TaggedFileExt};
 use lofty::tag::{Accessor, ItemKey};
+use ongaku_problems::{Detail, Problem, note};
 
 use crate::store::Store;
 
@@ -161,6 +162,7 @@ pub struct Book {
 impl Book {
     /// The chapter playing at book second `pos`.
     pub fn chapter_at(&self, pos: f64) -> usize {
+        let _unplaced = ongaku_problems::unplaced();
         self.chapters.iter().rposition(|c| c.start <= pos + 0.001).unwrap_or(0)
     }
 
@@ -250,6 +252,7 @@ fn start(roots: Vec<PathBuf>, spec: BookSpec, ctx: egui::Context, quiet: bool, f
         .spawn(move || {
             if let Err(e) = run(roots, spec, &tx, &ctx, &stop2, &scanned2, quiet, forget) {
                 log::error!("library: {e:#}");
+                note(Problem::LibraryRead, Detail::None);
             }
             scanned2.store(true, Ordering::Relaxed);
             ctx.request_repaint();
@@ -326,7 +329,7 @@ fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMs
                                 // A tag reader that panics on a broken file costs that one
                                 // file its tags, not the rest of the batch.
                                 let p = &f.path;
-                                let t = match std::panic::catch_unwind(|| read_track(p)) {
+                                let t = match ongaku_problems::caught(|| read_track(p)) {
                                     Ok(Some(t)) => Some((t, f.mtime)),
                                     // It can't be read just now: what is known stays, and a new
                                     // file goes in by name, to be read at the next scan.
@@ -814,6 +817,7 @@ pub fn build(roots: Vec<PathBuf>, mut tracks: Vec<Track>, plays: &HashMap<PathBu
 /// One book from an album group: its files in order, and chapters from the files' own chapter
 /// lists or, without them, one chapter per file.
 fn make_book(key: u64, members: &[usize], tracks: &[Track], moved: bool) -> Book {
+    let _unplaced = ongaku_problems::unplaced();
     let first = &tracks[members[0]];
     let title: Text = if first.album.is_empty() { first.title.clone() } else { first.album.clone() };
     let author = first.credited().clone();

@@ -100,6 +100,7 @@ impl App {
         let width = panel.width() - 2.0 * pad;
         let (title, artist, album, codec, detail, lossless) = match cur {
             _ if book.is_some() => {
+                let _unplaced = ongaku_problems::unplaced();
                 let bk = &self.lib.books[book.unwrap_or(0)];
                 let c = bk.chapter_at(self.book_pos());
                 (bk.title.to_string(), bk.author.to_string(), format!("Ch. {} {}", c + 1, bk.chapters[c].title), "", None, false)
@@ -204,6 +205,7 @@ impl App {
             && let Some(b) = self.book_index()
         {
             let pos = self.book_pos();
+            let _unplaced = ongaku_problems::unplaced();
             let (n, dur) = (self.lib.books[b].chapters.len(), self.lib.books[b].duration);
             w::overline(&p, &t, "Chapters", inner.left() + 4.0, inner.top() + 18.0);
             let total = format!("{} · {}", count(n, "chapter", "chapters"), clock(dur));

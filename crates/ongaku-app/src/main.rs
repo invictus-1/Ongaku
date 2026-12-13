@@ -26,6 +26,7 @@ mod sampler;
 mod taskbar;
 mod scene;
 mod settings;
+mod shell;
 mod single;
 mod smart;
 mod store;
@@ -56,6 +57,10 @@ fn main() -> eframe::Result {
     if selftest.is_none() && single::handed_over(&open) {
         return Ok(());
     }
+    // From here on this is the one Ongaku that stays. SQLite tells the problem log itself, as many of
+    // its failures aren't looked at where they happen. Nothing uses it yet.
+    let ended_badly = ongaku_problems::start(&store::data_dir());
+    let _ = unsafe { rusqlite::trace::config_log(Some(ongaku_problems::database)) };
     let open: Vec<PathBuf> = open.into_iter().map(PathBuf::from).collect();
     // Screen places below are in real pixels (winit asks for the same a moment later).
     let _ = unsafe { windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
@@ -76,5 +81,10 @@ fn main() -> eframe::Result {
         viewport = viewport.with_maximized(saved.maximized).with_fullscreen(saved.fullscreen);
     }
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    eframe::run_native("Ongaku", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, open, selftest, t0)))))
+    let ended = eframe::run_native("Ongaku", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, open, selftest, t0, ended_badly)))));
+    if ended.is_err() {
+        ongaku_problems::note(ongaku_problems::Problem::Page, ongaku_problems::Detail::None);
+    }
+    ongaku_problems::finish();
+    ended
 }

@@ -119,7 +119,7 @@ impl App {
             self.open_settings();
             if waiting {
                 // Straight to the update.
-                self.prefs.section = super::prefs::SECTIONS.len() - 1;
+                self.prefs.section = super::prefs::UPDATES;
             }
         }
         if waiting && self.view != View::Settings {
@@ -794,6 +794,7 @@ impl App {
     }
 
     fn playlists_page(&mut self, ui: &mut Ui, inner: Rect, src: GlassSource) {
+        let _unplaced = ongaku_problems::unplaced();
         let t = self.t;
         let rows = self.rows_for("playlists", |s| std::iter::once(Row::Playlist(-1)).chain(s.playlists.iter().map(|p| Row::Playlist(p.id))).collect());
         let bottom = self.header(ui, inner, "Library", "Playlists", &count(rows.len(), "playlist", "playlists"), false);
@@ -814,6 +815,7 @@ impl App {
 
     /// A playlist's page, or Liked songs when `id` is None.
     fn playlist_page(&mut self, ui: &mut Ui, inner: Rect, src: GlassSource, id: Option<i64>) {
+        let _unplaced = ongaku_problems::unplaced();
         let t = self.t;
         let rows = self.rows_for(&format!("list:{id:?}:{}", self.smart_gen), |s| {
             let list = match id {

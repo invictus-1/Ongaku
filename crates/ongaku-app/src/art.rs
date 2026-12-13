@@ -124,7 +124,7 @@ impl ArtCache {
                     while let Ok(job) = jobs.recv() {
                         let done = match job {
                             // A picture or tag that makes its reader panic is a missing cover.
-                            Job::Cover { key, size, file, stamp } => Done { key: Key::Cover(key, size), image: std::panic::catch_unwind(|| load_cover(key, size, &file, stamp)).unwrap_or(None) },
+                            Job::Cover { key, size, file, stamp } => Done { key: Key::Cover(key, size), image: ongaku_problems::caught(|| load_cover(key, size, &file, stamp)).unwrap_or(None) },
                             Job::Placeholder { hash, theme, small } => Done { key: Key::Placeholder(hash, look_key(&theme), small), image: Some((placeholder(hash, &theme, small), None)) },
                         };
                         if dtx.send(done).is_err() {

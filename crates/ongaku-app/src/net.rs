@@ -3,10 +3,36 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// What went wrong, in words for the listener, and Windows' own number for it (0: none).
+#[derive(Debug)]
+pub struct Failed {
+    pub text: String,
+    code: i32,
+}
+
+impl Failed {
+    /// For the problem log. Not for lyrics: what is looked up there is the listener's own business.
+    pub fn number(&self) -> ongaku_problems::Detail {
+        if self.code == 0 { ongaku_problems::Detail::None } else { ongaku_problems::Detail::System(self.code) }
+    }
+}
+
+impl From<&str> for Failed {
+    fn from(text: &str) -> Failed {
+        Failed { text: text.into(), code: 0 }
+    }
+}
+
+impl From<Failed> for String {
+    fn from(f: Failed) -> String {
+        f.text
+    }
+}
+
 /// GETs `url` (https only); returns the status and up to `limit` bytes of body. `progress`
 /// counts bytes as they arrive. Redirects are followed.
 #[cfg(windows)]
-pub fn get(url: &str, limit: usize, progress: Option<&AtomicU64>) -> Result<(u32, Vec<u8>), String> {
+pub fn get(url: &str, limit: usize, progress: Option<&AtomicU64>) -> Result<(u32, Vec<u8>), Failed> {
     use windows::Win32::Networking::WinHttp::*;
     use windows::core::{HSTRING, PCWSTR, w};
     struct Handle(*mut core::ffi::c_void);
@@ -24,7 +50,11 @@ pub fn get(url: &str, limit: usize, progress: Option<&AtomicU64>) -> Result<(u32
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
     };
-    let err = |what: &str| format!("{what}: {}", std::io::Error::last_os_error());
+    let err = |what: &str| {
+        let e = std::io::Error::last_os_error();
+        Failed { text: format!("{what}: {e}"), code: e.raw_os_error().unwrap_or(0) }
+    };
+    let failed = |what: &str, e: windows::core::Error| Failed { text: format!("{what}: {}", e.message()), code: e.code().0 };
     let agent = HSTRING::from(format!("Ongaku/{}", env!("CARGO_PKG_VERSION")));
     unsafe {
         let session = Handle(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0));
@@ -40,23 +70,23 @@ pub fn get(url: &str, limit: usize, progress: Option<&AtomicU64>) -> Result<(u32
         if request.0.is_null() {
             return Err(err("request"));
         }
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(|e| format!("couldn't reach {host}: {}", e.message()))?;
-        WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(|e| format!("no answer from {host}: {}", e.message()))?;
+        WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(|e| failed(&format!("couldn't reach {host}"), e))?;
+        WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(|e| failed(&format!("no answer from {host}"), e))?;
         let mut status: u32 = 0;
         let mut len = 4u32;
         WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut status as *mut u32 as *mut _), &mut len, std::ptr::null_mut())
-            .map_err(|e| format!("status: {}", e.message()))?;
+            .map_err(|e| failed("status", e))?;
         let mut body = Vec::new();
         loop {
             let mut avail = 0u32;
-            WinHttpQueryDataAvailable(request.0, &mut avail).map_err(|e| format!("reading: {}", e.message()))?;
+            WinHttpQueryDataAvailable(request.0, &mut avail).map_err(|e| failed("reading", e))?;
             if avail == 0 {
                 break;
             }
             let start = body.len();
             body.resize(start + avail as usize, 0);
             let mut read = 0u32;
-            WinHttpReadData(request.0, body[start..].as_mut_ptr() as *mut _, avail, &mut read).map_err(|e| format!("reading: {}", e.message()))?;
+            WinHttpReadData(request.0, body[start..].as_mut_ptr() as *mut _, avail, &mut read).map_err(|e| failed("reading", e))?;
             body.truncate(start + read as usize);
             if let Some(p) = progress {
                 p.store(body.len() as u64, Ordering::Relaxed);
@@ -70,7 +100,7 @@ pub fn get(url: &str, limit: usize, progress: Option<&AtomicU64>) -> Result<(u32
 }
 
 #[cfg(not(windows))]
-pub fn get(_url: &str, _limit: usize, _progress: Option<&AtomicU64>) -> Result<(u32, Vec<u8>), String> {
+pub fn get(_url: &str, _limit: usize, _progress: Option<&AtomicU64>) -> Result<(u32, Vec<u8>), Failed> {
     Err("not on this system".into())
 }
 
