@@ -35,12 +35,14 @@ problems! {
     Page = 3, "Ongaku's window", "It couldn't be shown. Most often that's the graphics driver.", "Install the driver from the maker of the graphics card.";
 
     LibraryOpen = 10, "Opening the library", "It couldn't be opened, so nothing new was kept that time.", "Close Ongaku and open it again. Check that the disk isn't full.";
-    LibraryDamaged = 11, "Ongaku's library", "Its file is damaged.", "Close Ongaku and open it again. If likes or playlists are missing, ask whoever helps you with Ongaku before you change anything.";
+    LibraryDamaged = 11, "Ongaku's library", "Its file is damaged, or its backup is.", "Close Ongaku and open it again. If likes or playlists are missing, ask whoever helps you with Ongaku before you change anything.";
     LibraryReplaced = 12, "Opening the library", "It was damaged. The last daily backup took its place, or a new one if there was none.", "If it happens again, check the disk.";
     LibraryAccess = 13, "Ongaku's library", "Windows couldn't read or write its file.", "Check that the disk isn't full. An antivirus or a backup program may have been using the file.";
     LibraryFull = 14, "Saving to the library", "The disk is full.", "Make some room.";
     LibraryRead = 15, "Going through the library", "It stopped partway, so some of it may be missing or out of date.", "Close Ongaku and open it again.";
     LibraryBackup = 16, "The library's daily backup", "It couldn't be made.", "Check that the disk isn't full.";
+    LibraryGone = 17, "Opening the library", "Its file was gone or had been emptied. The last daily backup took its place, or a new one if that couldn't be used.", "An antivirus or a cleaning program may have taken it. If likes or playlists are missing, ask whoever helps you with Ongaku before you change anything.";
+    LibraryLess = 18, "Opening the library", "It held less than its last backup, so that backup was kept under another name.", "If likes or playlists are missing, ask whoever helps you with Ongaku before you change anything.";
 
     SettingsRead = 20, "Reading your settings", "They couldn't be read, or not all of them, so Ongaku used its own for the rest.", "Look at the Settings page.";
     SettingsSave = 21, "Saving your settings", "They couldn't be saved.", "Check that the disk isn't full.";
