@@ -586,8 +586,8 @@ mod tests {
     use super::*;
 
     fn link(at: &Path, to: &Path) {
-        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output();
-        assert!(made.unwrap().status.success());
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output().unwrap();
+        assert!(made.status.success(), "mklink {} -> {}: {}{}", at.display(), to.display(), String::from_utf8_lossy(&made.stdout), String::from_utf8_lossy(&made.stderr));
     }
 
     /// Ongaku's folders as it leaves them.
@@ -647,7 +647,14 @@ mod tests {
         let local = p.data[1].clone();
         let list = other.data[1].join(r"Problems\problems.txt");
         let reset = || {
-            let _ = std::fs::remove_dir_all(&root);
+            // Patiently: a file another program glances at can stay for a moment, and the link
+            // made next would then find the last one still there.
+            for _ in 0..50 {
+                if std::fs::remove_dir_all(&root).is_ok() || !root.exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
             std::fs::create_dir_all(local.parent().unwrap()).unwrap();
             fill(&other);
         };
