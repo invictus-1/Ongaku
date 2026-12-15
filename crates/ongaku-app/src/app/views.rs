@@ -114,6 +114,9 @@ impl App {
         }
 
         let mut by = r.bottom() - 14.0 - pitch;
+        // In a short window at a large size there isn't room for everything: Add folder and
+        // Themes are left out rather than drawn over the audiobooks. Settings has both of them.
+        let room = 1 + ((by - y) / pitch).max(0.0).floor() as usize;
         let waiting = self.update_waiting();
         if self.nav_item(ui, r, by, "Settings", "tune", None, self.view == View::Settings, false) {
             self.open_settings();
@@ -126,13 +129,14 @@ impl App {
             ui.painter().circle_filled(pos2(r.right() - 12.0 - 14.0, by + pitch / 2.0 - 1.0), 4.0, t.p.accent);
         }
         by -= pitch;
-        if self.nav_item(ui, r, by, "Add folder", "plus", None, false, false)
+        if room >= 2
+            && self.nav_item(ui, r, by, "Add folder", "plus", None, false, false)
             && let Some(dir) = rfd::FileDialog::new().set_title("Add a music folder").pick_folder()
         {
             self.add_folders(ui.ctx(), vec![dir]);
         }
         by -= pitch;
-        if self.nav_item(ui, r, by, "Themes", "palette", None, self.view == View::Themes, false) {
+        if room >= 3 && self.nav_item(ui, r, by, "Themes", "palette", None, self.view == View::Themes, false) {
             self.go(View::Themes);
         }
 

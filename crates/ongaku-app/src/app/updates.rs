@@ -81,6 +81,10 @@ impl App {
 
     /// Once a frame: a check when one is due, and answers from the workers.
     pub(crate) fn updates_poll(&mut self, ctx: &egui::Context) {
+        // A still window draws nothing until the mouse moves: keep going until what's below runs.
+        if self.perf.frames < 30 && !self.testing {
+            ctx.request_repaint();
+        }
         if self.perf.frames == 30 && !self.testing {
             update::tidy();
             update::note_installed();

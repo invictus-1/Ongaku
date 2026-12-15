@@ -1904,7 +1904,6 @@ impl App {
             return;
         }
         let p = ui.painter().clone();
-        let g = p.layout(toast.msg.clone(), w::font(13.0), t.p.ink, 520.0);
         let label = match &toast.undo {
             Some(Undo::Seek(to)) => format!("Back to {}", crate::library::clock(*to)),
             Some(Undo::ShowOld(_)) => "Show the old library".to_string(),
@@ -1913,7 +1912,11 @@ impl App {
         };
         let lg = w::line(&p, &label, w::font_sb(13.0), t.p.accent_ink, 200.0);
         let undo_w = if toast.undo.is_some() { lg.size().x + 24.0 } else { 0.0 };
-        let r = Rect::from_center_size(anchor, g.size() + vec2(24.0 + undo_w, 16.0));
+        // Narrower in a small window (or at a large size), and never past its edges.
+        let room = ui.ctx().content_rect().shrink(12.0);
+        let g = p.layout(toast.msg.clone(), w::font(13.0), t.p.ink, (room.width() - 24.0 - undo_w).clamp(160.0, 520.0));
+        let mut r = Rect::from_center_size(anchor, g.size() + vec2(24.0 + undo_w, 16.0));
+        r = r.translate(vec2((room.left() - r.left()).max(0.0) + (room.right() - r.right()).min(0.0), 0.0));
         w::fill(&p, r, &t, t.c.corner_sm, t.p.surface_raised);
         w::edge(&p, r, &t, t.c.corner_sm, egui::Stroke::new(1.0, t.p.line_strong));
         w::put(&p, g, r.left() + 12.0, r.center().y);
