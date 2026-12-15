@@ -358,14 +358,15 @@
   }
 
   // ---------- Logo ----------
-  var LOGO_BARS = [[6, 16], [25, 8], [36, 6], [46, 4], [54, 4]];
   function Logo(p) {
-    var size = p.size || 28, id = useRef('og-l' + Math.random().toString(36).slice(2, 8)).current;
+    var size = p.size || 28;
     return h('span', { className: cx('og-logo', p.className), role: 'img', 'aria-label': 'Ongaku' },
       h('svg', { width: size, height: size, viewBox: '0 0 64 64', 'aria-hidden': 'true' },
-        h('defs', null, h('clipPath', { id: id }, h('circle', { cx: 32, cy: 32, r: 26 }))),
-        h('g', { clipPath: 'url(#' + id + ')', className: 'og-logo-mark' },
-          LOGO_BARS.map(function (b, i) { return h('path', { key: i, fillRule: 'evenodd', d: 'M0 ' + b[0] + 'h64v' + b[1] + 'H0z' + (i === 0 ? 'M27 9v10l9-5z' : '') }); }))),
+        h('g', { className: 'og-logo-mark', transform: 'translate(0 1.5)', strokeLinecap: 'round' },
+          h('path', { d: 'M9 40V31A23 23 0 0 1 55 31V40', fill: 'none', strokeWidth: 6 }),
+          h('rect', { x: 5, y: 31, width: 15, height: 22, rx: 6, stroke: 'none' }),
+          h('rect', { x: 44, y: 31, width: 15, height: 22, rx: 6, stroke: 'none' }),
+          h('path', { d: 'M26 32V40M32 25V47M38 30V42', fill: 'none', strokeWidth: 3.4 }))),
       p.wordmark !== false && h('span', { className: 'og-logo-word og-display' }, 'Ongaku'),
       p.kanji && h('small', { className: 'og-logo-kanji' }, '音楽'));
   }
@@ -749,18 +750,24 @@
   // the placeholder art uses its first theme colour.
   function artTint(title) { var set = ART_SETS[(hash(title) >>> 4) % ART_SETS.length][0]; return { a1: 'var(--accent)', a2: 'var(--book)', a5: 'var(--viz-mid)' }[set] || 'var(--accent)'; }
 
-  // ---------- Sun (the logo as a progress meter) ----------
-  function barPath(b, i) { return 'M0 ' + b[0] + 'h64v' + b[1] + 'H0z' + (i === 0 ? 'M27 9v10l9-5z' : ''); }
+  // ---------- Sun (the logo as a progress meter; the name is from the old sunset mark) ----------
+  // The headphones in parts, so they can come in one after another: band, cups, the sound.
+  var MARK_PARTS = [
+    { d: 'M9 40V31A23 23 0 0 1 55 31V40', w: 6 },
+    { d: 'M11 31h3a6 6 0 0 1 6 6v10a6 6 0 0 1-6 6h-3a6 6 0 0 1-6-6v-10a6 6 0 0 1 6-6zM50 31h3a6 6 0 0 1 6 6v10a6 6 0 0 1-6 6h-3a6 6 0 0 1-6-6v-10a6 6 0 0 1 6-6z' },
+    { d: 'M26 32V40M32 25V47M38 30V42', w: 3.4 }];
+  function markPart(part, cls, clip) {
+    return h('path', { className: cls, d: part.d, style: part.w ? { fill: 'none' } : { stroke: 'none' }, strokeWidth: part.w, strokeLinecap: 'round', clipPath: clip });
+  }
   function Sun(p) {
-    var size = p.size || 112, prog = p.progress == null ? 1 : clamp(p.progress, 0, 1), n = LOGO_BARS.length;
+    var size = p.size || 112, prog = p.progress == null ? 1 : clamp(p.progress, 0, 1);
     var id = useRef('og-s' + Math.random().toString(36).slice(2, 8)).current;
+    // Fills from the bottom up as the install goes.
     return h('svg', { className: cx('og-sun', p.intro && 'is-intro', p.done && 'is-done', p.className), width: size, height: size, viewBox: '0 0 64 64', role: 'img', 'aria-label': p.label || 'Ongaku' },
-      h('defs', null, h('clipPath', { id: id }, h('circle', { cx: 32, cy: 32, r: 26 })),
-        LOGO_BARS.map(function (b, i) { return h('clipPath', { key: i, id: id + '-' + i }, h('rect', { className: 'og-sun-fillrect', x: 0, y: 0, height: 64, style: { width: 64 * clamp(prog * n - i, 0, 1) } })); })),
-      h('g', { clipPath: 'url(#' + id + ')' }, LOGO_BARS.map(function (b, i) {
-        var d = barPath(b, i);
+      h('defs', null, h('clipPath', { id: id }, h('rect', { className: 'og-sun-fillrect', x: 0, width: 64, y: 8 + 47 * (1 - prog), height: 47 * prog }))),
+      h('g', { transform: 'translate(0 1.5)' }, MARK_PARTS.map(function (part, i) {
         return h('g', { key: i, className: 'og-sun-bar', style: { '--i': i, '--dir': i % 2 ? 1 : -1 } },
-          h('path', { className: 'og-sun-rest', fillRule: 'evenodd', d: d }), h('path', { className: 'og-sun-fill', fillRule: 'evenodd', d: d, clipPath: 'url(#' + id + '-' + i + ')' }));
+          markPart(part, 'og-sun-rest'), markPart(part, 'og-sun-fill', 'url(#' + id + ')'));
       })));
   }
 

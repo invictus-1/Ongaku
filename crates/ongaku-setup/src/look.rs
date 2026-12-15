@@ -319,45 +319,54 @@ fn stars(p: &Painter, r: Rect, hz: f32, s: &Scene) {
     }
 }
 
-/// The sun, drawn in rows: the icon's gradient, with stripes in its lower half that slide
-/// down; rows above the fill line are only a faint outline of colour.
+/// The headphones of Ongaku's icon, risen like a sun: the icon's colours from top to bottom, and
+/// the sound between the cups moving. Bands above the fill line are only a faint outline of colour.
 fn sun(p: &Painter, c: Pos2, hz: f32, s: &Scene) {
-    let r = SUN_R;
-    let top = c.y - r;
-    let mut m = Mesh::default();
-    // Thin rows whose ends follow the circle (trapezoids, not steps), feathered at both ends.
-    let row = 0.5;
-    let phase = (s.t * 0.22).fract();
-    let fill_y = c.y + r - 2.0 * r * s.fill;
-    let half = |y: f32| (r * r - (y - c.y) * (y - c.y)).max(0.0).sqrt();
+    // The icon's drawing is 64 units across; the headphones fill units 5 to 59 by 8 to 53.
+    let k = SUN_R * 2.0 / 54.0;
+    let at = |x: f32, y: f32| pos2(c.x + (x - 32.0) * k, c.y + (y - 30.5) * k);
+    let (top, bottom) = (at(0.0, 8.0 - 3.0).y, at(0.0, 53.0).y);
+    let fill_y = bottom - (bottom - top) * s.fill;
+    // The headband: down the left side, over the top, down the right.
+    let mut band = vec![at(9.0, 40.0)];
+    for i in 0..=48 {
+        let a = PI + PI * i as f32 / 48.0;
+        band.push(at(32.0 + 23.0 * a.cos(), 31.0 + 23.0 * a.sin()));
+    }
+    band.push(at(55.0, 40.0));
+    // The sound between the cups: three bars, each breathing at its own pace.
+    let bars: Vec<(f32, f32)> = [(26.0, 4.0, 0.0), (32.0, 11.0, 2.1), (38.0, 6.0, 4.2)]
+        .iter()
+        .map(|&(x, half, ph)| (x, half * (0.8 + 0.2 * (s.t * 2.4 * s.speed.max(1.0) + ph).sin())))
+        .collect();
+    let row = 2.0;
     let mut y = top;
-    while y < c.y + r && y < hz {
+    while y < bottom && y < hz {
         let y1 = (y + row).min(hz);
         let yc = (y + y1) / 2.0;
-        // Stripes: only below a third of the way down, thicker toward the bottom, sliding down.
-        let v = (yc - (c.y - r * 0.12)) / (r * 1.12);
-        let gap = v > 0.0 && (v * 5.0 + phase).fract() < 0.1 + 0.36 * v;
-        let (h0, h1) = (half(y), half(y1));
-        if !gap && h0.max(h1) > 0.2 {
-            let base = sun_at((yc - top) / (2.0 * r));
-            let on = yc >= fill_y;
-            let col = if on { base } else { alpha(mix(base, SKY_LOW, 0.35), 0.22) };
-            let col = if on && (yc - fill_y) < 3.0 && s.fill < 0.999 { mix(col, Color32::WHITE, 0.6) } else { col };
-            let soft = alpha(col, 0.0);
-            let i = m.vertices.len() as u32;
-            for (x0, x1, cc) in [(c.x - h0 - 0.7, c.x - h1 - 0.7, soft), (c.x - h0 + 0.7, c.x - h1 + 0.7, col), (c.x + h0 - 0.7, c.x + h1 - 0.7, col), (c.x + h0 + 0.7, c.x + h1 + 0.7, soft)] {
-                m.colored_vertex(pos2(x0, y), cc);
-                m.colored_vertex(pos2(x1, y1), cc);
-            }
-            for q in 0..3u32 {
-                let b = i + q * 2;
-                m.add_triangle(b, b + 1, b + 2);
-                m.add_triangle(b + 1, b + 3, b + 2);
-            }
+        let base = sun_at((yc - top) / (bottom - top));
+        let on = yc >= fill_y;
+        // Opaque, so the parts that overlap (the band over the cups) don't show darker.
+        let col = if on { base } else { mix(base, SKY_LOW, 0.8) };
+        let col = if on && (yc - fill_y) < 3.0 && s.fill < 0.999 { mix(col, Color32::WHITE, 0.6) } else { col };
+        let q = p.with_clip_rect(Rect::from_min_max(pos2(c.x - SUN_R * 1.2, y), pos2(c.x + SUN_R * 1.2, y1)).intersect(p.clip_rect()));
+        let w = 6.0 * k;
+        q.add(Shape::line(band.clone(), Stroke::new(w, col)));
+        for end in [band[0], band[band.len() - 1]] {
+            q.circle_filled(end, w / 2.0, col);
+        }
+        for x0 in [5.0, 44.0] {
+            q.rect_filled(Rect::from_min_max(at(x0, 31.0), at(x0 + 15.0, 53.0)), 6.0 * k, col);
+        }
+        let bw = 3.4 * k;
+        for &(x, half) in &bars {
+            let (a, b) = (at(x, 36.0 - half), at(x, 36.0 + half));
+            q.line_segment([a, b], Stroke::new(bw, col));
+            q.circle_filled(a, bw / 2.0, col);
+            q.circle_filled(b, bw / 2.0, col);
         }
         y = y1;
     }
-    p.add(Shape::mesh(m));
 }
 
 /// The floor: lines running to the horizon, and cross lines rolling toward you.

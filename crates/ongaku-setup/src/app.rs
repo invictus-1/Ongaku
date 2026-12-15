@@ -225,7 +225,7 @@ impl eframe::App for Setup {
         let mut speed = 1.0;
         match (self.mode, &self.screen) {
             (Mode::Install, Screen::Working) => {
-                // The sun drains, then fills back up as the install goes.
+                // The headphones drain, then fill back up as the install goes.
                 let drain = 1.0 - ease_out((now - self.job_at) / 0.45);
                 fill = self.shown.max(drain);
                 speed = 1.0 + 1.8 * ease_out((now - self.job_at) / 0.6);

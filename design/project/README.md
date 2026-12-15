@@ -67,7 +67,7 @@ Ongaku (音楽) is a local music and audiobook player for Windows 11. It is buil
 
 ## Logo
 
-- The mark is a striped sunset sun with a play notch (`assets/Logos/`, the `Logo` component). In the app it is drawn in `accent`, so it follows the theme. The app icon keeps its fixed sunset colours on deep indigo.
+- The mark is a pair of headphones with three bars of sound between the cups (`assets/Logos/`). In the app it is drawn in `accent`, so it follows the theme. The app icon keeps its fixed sunset colours on deep indigo. Until December 2026 the mark was a striped sunset sun with a play notch.
 - The wordmark is *Ongaku* in the theme's display face, with 音楽 beside it in `ink-muted` where there is room.
 
 ## Building the app
