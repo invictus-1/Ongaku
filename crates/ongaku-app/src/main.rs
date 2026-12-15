@@ -60,7 +60,7 @@ fn main() -> eframe::Result {
     // From here on this is the one Ongaku that stays. SQLite tells the problem log itself, as many of
     // its failures aren't looked at where they happen. Nothing uses it yet.
     let ended_badly = ongaku_problems::start(&store::data_dir());
-    let _ = unsafe { rusqlite::trace::config_log(Some(ongaku_problems::database)) };
+    let _ = unsafe { rusqlite::trace::config_log(Some(store::sqlite_log)) };
     let open: Vec<PathBuf> = open.into_iter().map(PathBuf::from).collect();
     // Screen places below are in real pixels (winit asks for the same a moment later).
     let _ = unsafe { windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };

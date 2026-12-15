@@ -86,6 +86,38 @@ fn set_aside(dir: &Path) -> std::io::Result<String> {
     Ok(name)
 }
 
+/// The library a repair set aside, for "Show the old library" (taken once).
+static SET_ASIDE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Where the library a repair kept at this start is, once.
+pub fn set_aside_library() -> Option<PathBuf> {
+    SET_ASIDE.lock().ok()?.take()
+}
+
+/// SQLite said the library or its backup is damaged, after it was opened.
+static DAMAGE_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DAMAGE_TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// SQLite's own log: damage it finds while Ongaku reads, deeper inside a library that opened, is
+/// told on screen once. Everything goes on to the list of problems.
+pub fn sqlite_log(code: i32, words: &str) {
+    if matches!(code & 0xff, 11 | 26) {
+        DAMAGE_SEEN.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    ongaku_problems::database(code, words);
+}
+
+/// Forgets damage seen while the library was opened or repaired, which the start already told of.
+pub fn damage_before_now() {
+    DAMAGE_SEEN.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// True once per session, the first time damage was seen since the start.
+pub fn damage_news() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    DAMAGE_SEEN.load(Relaxed) && !DAMAGE_TOLD.swap(true, Relaxed)
+}
+
 /// Which backup took the library's place.
 enum Back {
     Yesterdays,
@@ -469,7 +501,14 @@ impl Store {
             Back::Older => "an earlier backup is back in place",
             Back::None => "Ongaku started a new one",
         };
-        let kept = if word == "gone" { String::new() } else { format!(" The {word} one is kept as {name}.") };
+        let kept = if word == "gone" {
+            String::new()
+        } else {
+            if let Ok(mut s) = SET_ASIDE.lock() {
+                *s = Some(dir.join(&name));
+            }
+            format!(" The {word} one is kept as {name}.")
+        };
         (Some(store), Some(format!("{why}, so {what}.{kept}")))
     }
 

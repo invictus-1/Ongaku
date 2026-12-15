@@ -14,6 +14,9 @@ use ongaku_problems::{Detail, Problem, note};
 use super::App;
 use crate::theme::{SPACE_2, SPACE_3, SPACE_4};
 use crate::ui as w;
+
+/// Said once when SQLite finds damage deeper inside a library that opened.
+const DEEPER: &str = "Part of Ongaku's library, or its backup, is damaged, so some likes, playlists or book places may be missing. Your music and book files themselves are fine. Settings › Problems has more.";
 use crate::update::{self, Release};
 
 /// A check by itself happens at most this often (twice a day).
@@ -82,10 +85,16 @@ impl App {
             update::tidy();
             update::note_installed();
             self.updates.skipped = self.store.as_ref().and_then(|s| s.get("update-skip"));
-            // A settings file that didn't fully read: say so, once.
+            // A settings file that didn't fully read, or a library that was repaired: say so, once.
             if let Some(n) = crate::settings::load_note() {
-                self.toast(&n, None);
+                let old = crate::store::set_aside_library().filter(|p| p.is_file());
+                self.toast(&n, old.map(super::Undo::ShowOld));
             }
+        }
+        // Damage SQLite found later, deeper inside a library that opened: once, when nothing else is
+        // being said.
+        if self.perf.frames > 30 && !self.testing && self.toast.is_none() && crate::store::damage_news() {
+            self.toast(DEEPER, None);
         }
         // At start, then every ten minutes: a quiet check once the last is twelve hours old, so
         // an Ongaku left open for days still hears of a new release.

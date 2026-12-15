@@ -131,6 +131,8 @@ enum Undo {
     Bookmark(Bookmark),
     /// "Back to …" after a long jump in a book.
     Seek(f64),
+    /// Not an undo: shows the library a repair set aside in Explorer.
+    ShowOld(PathBuf),
 }
 
 struct Toast {
@@ -345,13 +347,12 @@ pub fn window_icon() -> egui::IconData {
     }
 }
 
-/// The Ongaku mark: a sun whose top half holds a play arrow, its bars below (the app icon's
-/// small drawing, which reads at 26 px).
+/// The Ongaku mark: headphones with a little sound between them (the app icon's small drawing,
+/// which reads at 26 px), in the theme's accent.
 fn logo_svg(t: &Theme) -> String {
-    let paths = r#"<path fill-rule="evenodd" d="M0 6h64v32H0zM0 43h64v7H0zM0 55h64v7H0zM24.8 13A1.8 1.8 0 0 1 27.54 11.46L42.34 20.46A1.8 1.8 0 0 1 42.34 23.54L27.54 32.54A1.8 1.8 0 0 1 24.8 31z"/>"#;
+    let c = theme::hex(t.p.accent);
     format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><clipPath id="c"><circle cx="32" cy="32" r="26"/></clipPath></defs><g clip-path="url(#c)" fill="{}">{paths}</g></svg>"#,
-        theme::hex(t.p.accent)
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><g transform="translate(0 1.5)" fill="{c}" stroke="{c}" stroke-linecap="round"><path d="M9 40V31A23 23 0 0 1 55 31V40" fill="none" stroke-width="6"/><rect x="5" y="31" width="15" height="22" rx="6" stroke="none"/><rect x="44" y="31" width="15" height="22" rx="6" stroke="none"/><path d="M26 32V40M32 25V47M38 30V42" fill="none" stroke-width="3.4"/></g></svg>"#
     )
 }
 
@@ -418,6 +419,7 @@ impl App {
         if let Some(msg) = trouble {
             crate::settings::note(msg);
         }
+        crate::store::damage_before_now();
         crate::perf::mark("library store opened");
         let (liked_order, playlists) = match &store {
             Some(s) => (s.liked().unwrap_or_default(), s.playlists().unwrap_or_default()),
@@ -1232,9 +1234,14 @@ impl App {
     }
 
     fn undo(&mut self, u: Undo) {
+        if let Undo::ShowOld(old) = &u {
+            crate::shell::open(format!("/select,{}", old.display()));
+            return;
+        }
         let _unplaced = ongaku_problems::unplaced();
         self.rev += 1;
         match u {
+            Undo::ShowOld(_) => {}
             Undo::Playlist(mut p, pos) => {
                 // Its number may have gone to a playlist made since.
                 if self.playlists.iter().any(|o| o.id == p.id) {
@@ -1886,6 +1893,8 @@ impl App {
         let Some(toast) = &self.toast else { return };
         let life = match toast.undo {
             Some(Undo::Seek(_)) => 10,
+            // Long enough to read the repair and choose to look.
+            Some(Undo::ShowOld(_)) => 20,
             Some(_) => 8,
             // Longer messages stay long enough to read.
             None => 4 + toast.msg.chars().count() as u64 / 20,
@@ -1898,6 +1907,7 @@ impl App {
         let g = p.layout(toast.msg.clone(), w::font(13.0), t.p.ink, 520.0);
         let label = match &toast.undo {
             Some(Undo::Seek(to)) => format!("Back to {}", crate::library::clock(*to)),
+            Some(Undo::ShowOld(_)) => "Show the old library".to_string(),
             Some(_) => "Undo".to_string(),
             None => String::new(),
         };
