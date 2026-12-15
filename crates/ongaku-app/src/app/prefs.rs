@@ -52,10 +52,23 @@ impl App {
         let before = self.settings.clone();
         let bottom = self.header(ui, inner, "Ongaku", "Settings", "Changes apply at once and are saved as you go.", false);
         let tabs = Rect::from_min_size(pos2(inner.left(), bottom + SPACE_3), vec2((inner.width()).min(820.0), 36.0));
-        if let Some(i) = w::segmented(ui, &t, "prefs-tabs", tabs, &SECTIONS, self.prefs.section) {
-            self.prefs.section = i;
-            self.prefs.capture = None;
-            self.prefs.problems = Default::default();
+        // Eight tabs in one row, unless a name would be cut short even at the smallest size (a
+        // small window with a large interface): then two rows of four.
+        let widest = SECTIONS.iter().map(|l| w::line(ui.painter(), l, w::font_sb(11.0), t.p.ink, f32::INFINITY).size().x).fold(1.0, f32::max);
+        let rows: Vec<(Rect, std::ops::Range<usize>)> = if widest <= tabs.width() / SECTIONS.len() as f32 - 6.0 {
+            vec![(tabs, 0..SECTIONS.len())]
+        } else {
+            let half = SECTIONS.len() / 2;
+            vec![(tabs, 0..half), (tabs.translate(vec2(0.0, tabs.height() + SPACE_2)), half..SECTIONS.len())]
+        };
+        let tabs = rows.last().map_or(tabs, |(r, _)| *r);
+        for (n, (r, range)) in rows.into_iter().enumerate() {
+            let on = self.prefs.section.checked_sub(range.start).filter(|i| *i < range.len()).unwrap_or(usize::MAX);
+            if let Some(i) = w::segmented(ui, &t, &format!("prefs-tabs-{n}"), r, &SECTIONS[range.clone()], on) {
+                self.prefs.section = range.start + i;
+                self.prefs.capture = None;
+                self.prefs.problems = Default::default();
+            }
         }
         let panel = Rect::from_min_max(pos2(inner.left(), tabs.bottom() + SPACE_4), inner.max);
         w::glass(ui.painter(), src, panel, &t, t.c.corner, true);
