@@ -96,7 +96,7 @@ enum Back {
 
 /// Clears the library's place (see `Store::from_backup`) and puts the best backup there. An emptied
 /// library still works, so it only makes room for a backup that works too.
-fn put_back(dir: &Path, word: &str) -> std::io::Result<Back> {
+fn put_back(dir: &Path, word: &str) -> std::io::Result<(Back, String)> {
     let (file, part, bak) = (dir.join("library.db"), dir.join("library.part"), dir.join("library.bak"));
     // If another program has yesterday's for itself, an older one mustn't win.
     if let Err(e) = patiently(|| std::fs::File::open(&bak))
@@ -140,23 +140,38 @@ fn put_back(dir: &Path, word: &str) -> std::io::Result<Back> {
     if none {
         remove_library(&part);
         if word == "emptied" {
-            return Ok(back);
+            return Ok((back, String::new()));
         }
     }
-    // A journal left behind must not be read into the backup.
-    for end in ["-wal", "-shm", ""] {
-        let (from, to) = (dir.join(format!("library.db{end}")), dir.join(format!("library.{word}.db{end}")));
-        match std::fs::rename(&from, &to) {
+    // A second repair must not replace a previous library or mix their journals.
+    // Even when only a side file survived, keep that whole name for its owner.
+    let mut kept = format!("library.{word}.db");
+    let mut n = 1;
+    'name: loop {
+        for end in ["", "-wal", "-shm", "-journal"] {
+            match std::fs::symlink_metadata(dir.join(format!("{kept}{end}"))) {
+                Ok(_) => {
+                    n += 1;
+                    kept = format!("library.{word}-{n}.db");
+                    continue 'name;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        break;
+    }
+    for end in ["-wal", "-shm", "-journal", ""] {
+        let from = dir.join(format!("library.db{end}"));
+        match std::fs::rename(from, dir.join(format!("{kept}{end}"))) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-            // One of an earlier library, which doesn't belong to this one.
-            Err(_) if file.exists() => drop(std::fs::remove_file(&to)),
             _ => {}
         }
     }
     if !none {
         std::fs::rename(&part, &file)?;
     }
-    Ok(back)
+    Ok((back, kept))
 }
 
 /// The disk or another program is in the way, and may not be the next time.
@@ -430,7 +445,7 @@ impl Store {
     fn from_backup(dir: &Path, word: &str, why: &str) -> (Option<Self>, Option<String>) {
         let back = put_back(dir, word);
         let store = back.as_ref().ok().and_then(|_| Self::open_at(&dir.join("library.db")).ok());
-        let (Ok(back), Some(store)) = (back, store) else {
+        let (Ok((back, name)), Some(store)) = (back, store) else {
             remove_library(&dir.join("library.part"));
             note(Problem::LibraryOpen, Detail::None);
             let said = format!("{why}, and nothing could be put in its place just now. Likes, playlists and book places from this session won't be kept. Check that the disk isn't full. Ongaku tries again at the next start.");
@@ -445,7 +460,7 @@ impl Store {
             Back::Older => "an earlier backup is back in place",
             Back::None => "Ongaku started a new one",
         };
-        let kept = if word == "gone" { String::new() } else { format!(" The {word} one is kept as library.{word}.db.") };
+        let kept = if word == "gone" { String::new() } else { format!(" The {word} one is kept as {name}.") };
         (Some(store), Some(format!("{why}, so {what}.{kept}")))
     }
 
@@ -1053,6 +1068,28 @@ mod tests {
     }
 
     #[test]
+    fn a_second_repair_keeps_the_first_library_and_its_journal() {
+        let dir = std::env::temp_dir().join(format!("ongaku-two-repairs-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let old = dir.join("library.damaged.db");
+        let journal = dir.join("library.damaged.db-wal");
+        let stray = dir.join("library.damaged-2.db-shm");
+        std::fs::write(&old, b"first").unwrap();
+        std::fs::write(&journal, b"first journal").unwrap();
+        std::fs::write(&stray, b"older side file").unwrap();
+        std::fs::write(dir.join("library.db"), vec![7u8; 9000]).unwrap();
+
+        let (store, message) = Store::open_or_repair(&dir);
+        assert!(store.is_some());
+        assert_eq!(std::fs::metadata(&old).unwrap().len(), 5);
+        assert_eq!(std::fs::read(old).unwrap(), b"first");
+        assert_eq!(std::fs::read(journal).unwrap(), b"first journal");
+        assert_eq!(std::fs::read(stray).unwrap(), b"older side file");
+        assert_eq!(std::fs::metadata(dir.join("library.damaged-3.db")).unwrap().len(), 9000);
+        assert!(message.unwrap().contains("library.damaged-3.db"));
+    }
+
+    #[test]
     fn a_damaged_library_gives_way_to_its_backup() {
         let dir = std::env::temp_dir().join(format!("ongaku-repair-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1112,11 +1149,11 @@ mod tests {
             s.daily_backup_in(&dir);
             assert_eq!(Kept::of(&bak), Some(FULL));
         }
-        // It says so once, and leaves nothing beside the library but the old journal.
+        // It says so once. The two old journals stay separate, even though the first had no database.
         assert!(Store::open_or_repair(&dir).1.is_none());
         let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
         names.sort();
-        assert_eq!(names, ["library.bak", "library.db", "library.gone.db", "library.gone.db-wal"]);
+        assert_eq!(names, ["library.bak", "library.db", "library.gone-2.db", "library.gone-2.db-wal", "library.gone.db-wal"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
