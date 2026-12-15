@@ -161,11 +161,20 @@ fn put_back(dir: &Path, word: &str) -> std::io::Result<(Back, String)> {
         }
         break;
     }
+    let mut moved = Vec::new();
     for end in ["-wal", "-shm", "-journal", ""] {
-        let from = dir.join(format!("library.db{end}"));
-        match std::fs::rename(from, dir.join(format!("{kept}{end}"))) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-            _ => {}
+        let (from, to) = (dir.join(format!("library.db{end}")), dir.join(format!("{kept}{end}")));
+        match patiently(|| std::fs::rename(&from, &to)) {
+            Ok(()) => moved.push((from, to)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // Cut off halfway: the files this repair moved go back, so no journal is parted from its
+            // library, and the next start tries again with all of them.
+            Err(e) => {
+                for (from, to) in moved.iter().rev() {
+                    let _ = patiently(|| std::fs::rename(to, from));
+                }
+                return Err(e);
+            }
         }
     }
     if !none {
@@ -1436,5 +1445,79 @@ mod tests {
         assert_eq!(s.book_states().unwrap()["abc"].speed, 1.25);
         drop(s);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A library as a crash leaves it: its last playlist only in the journal. Then its first page is
+    /// made unreadable, so Ongaku finds it damaged.
+    fn a_crashed_library(marker: &str) -> [Vec<u8>; 3] {
+        let dir = std::env::temp_dir().join(format!("ongaku-crash-{marker}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("library.db");
+        drop(Store::open_at(&file).unwrap());
+        let s = Store::open_at(&file).unwrap();
+        s.db.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+        s.save_playlist(&Playlist { name: marker.into(), ..Default::default() }, 0).unwrap();
+        let mut main = std::fs::read(&file).unwrap();
+        let (wal, shm) = (std::fs::read(dir.join("library.db-wal")).unwrap(), std::fs::read(dir.join("library.db-shm")).unwrap());
+        drop(s);
+        let _ = std::fs::remove_dir_all(dir);
+        main[..16].copy_from_slice(b"not a library!!\0");
+        [main, wal, shm]
+    }
+
+    /// The playlists a kept library shows when it is read together with the journal of the same name.
+    fn read_with_its_journal(dir: &Path, kept: &str) -> Vec<String> {
+        let look = dir.join("look");
+        let _ = std::fs::remove_dir_all(&look);
+        std::fs::create_dir_all(&look).unwrap();
+        let mut main = std::fs::read(dir.join(kept)).unwrap();
+        main[..16].copy_from_slice(b"SQLite format 3\0");
+        std::fs::write(look.join("library.db"), main).unwrap();
+        if let Ok(wal) = std::fs::read(dir.join(format!("{kept}-wal"))) {
+            std::fs::write(look.join("library.db-wal"), wal).unwrap();
+        }
+        let names = Store::open_at(&look.join("library.db")).unwrap().playlists().unwrap().into_iter().map(|p| p.name).collect();
+        let _ = std::fs::remove_dir_all(look);
+        names
+    }
+
+    #[test]
+    fn a_repair_cut_off_halfway_splits_no_library_from_its_journal() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let [first, first_wal, _] = a_crashed_library("Kept by the first repair");
+        let [main, wal, shm] = a_crashed_library("Only in the journal");
+        for end in ["-wal", "-shm", "-journal", ""] {
+            let dir = a_listeners_folder(&format!("cut{end}"));
+            remove_library(&dir.join("library.db"));
+            std::fs::write(dir.join("library.damaged.db"), &first).unwrap();
+            std::fs::write(dir.join("library.damaged.db-wal"), &first_wal).unwrap();
+            std::fs::write(dir.join("library.db"), &main).unwrap();
+            std::fs::write(dir.join("library.db-wal"), &wal).unwrap();
+            std::fs::write(dir.join("library.db-shm"), &shm).unwrap();
+            std::fs::write(dir.join("library.db-journal"), b"").unwrap();
+            // Another program (a virus scanner) holds this one file, so it can't be moved. SQLite
+            // folds an unheld journal into the library when Ongaku first tries to open it, so the
+            // playlist must be found in what's kept either way.
+            let held = std::fs::File::options().read(true).share_mode(3).open(dir.join(format!("library.db{end}"))).unwrap();
+            let (s, said) = Store::open_or_repair(&dir);
+            assert!(s.is_none(), "{end}: {said:?}");
+            drop(held);
+            // The next start.
+            let (s, said) = Store::open_or_repair(&dir);
+            assert!(s.is_some() && said.is_some(), "{end}");
+            drop(s);
+            let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+            for name in &names {
+                if let Some(owner) = ["-wal", "-shm", "-journal"].iter().find_map(|e| name.strip_suffix(e)) {
+                    assert!(names.iter().any(|n| n == owner), "{end}: {name} is apart from its library: {names:?}");
+                }
+            }
+            assert_eq!(read_with_its_journal(&dir, "library.damaged.db"), ["Kept by the first repair"], "{end}");
+            let mut kept: Vec<_> = names.iter().filter(|n| n.starts_with("library.damaged-") && n.ends_with(".db")).collect();
+            assert_eq!(kept.len(), 1, "{end}: {names:?}");
+            assert_eq!(read_with_its_journal(&dir, kept.remove(0)), ["Only in the journal"], "{end}: {names:?}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
