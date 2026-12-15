@@ -14,7 +14,7 @@ path = "src/main.rs"
 ongaku-engine = { path = "../ongaku-engine" }
 ongaku-media = { path = "../ongaku-media" }
 ongaku-problems = { path = "../ongaku-problems" }
-eframe = { version = "0.37.0", default-features = false, features = ["glow"] }
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "clipboard"] }
 egui = "0.37.0"
 resvg = { version = "0.48", default-features = false, features = ["text"] }
 lofty = "0.22.4"

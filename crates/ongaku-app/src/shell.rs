@@ -18,8 +18,8 @@ pub fn start(exe: &Path) -> std::io::Result<()> {
     quietly(|| std::process::Command::new(exe).spawn()).map(drop).inspect_err(|e| note(Problem::UpdateStart, e))
 }
 
-/// Puts text on Windows' clipboard; false if another program holds it. egui's own copying stays
-/// inside Ongaku, as it's built without its clipboard part.
+/// Puts text on Windows' clipboard; false if another program holds it, so a button can say so.
+/// (Copying and pasting in text fields goes through egui's own clipboard part.)
 pub fn copy(text: &str) -> bool {
     use windows::Win32::Foundation::{GlobalFree, HANDLE};
     use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
