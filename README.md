@@ -1,3 +1,5 @@
+![Ongaku, music and audiobooks](docs/banner.svg)
+
 <div align="center">
 
 <img src="crates/ongaku-app/assets/icon/256.png" width="96" alt="Ongaku's icon">
@@ -9,6 +11,8 @@
 Gapless · Bit-perfect · Synced lyrics · Audiobooks · 12 themes · Free and open source (GPLv3)
 
 [**⬇ Download Ongaku**](../../releases/latest)
+
+[Get started](#getting-started) · [Build from source](#building-from-source)
 
 An installer that takes five seconds, or a single portable exe. No account, no ads, no tracking.
 
@@ -26,7 +30,7 @@ it's quick and it looks the part:
 - ⚡ **Fast.** The window is up in about half a second, search answers as you type, and a
   100,000-song library scrolls smoothly. It's native Rust with no web view inside.
 - 🎧 **Your music, played properly.** Playback is gapless, so live albums and DJ mixes never
-  hiccup. Exclusive mode is bit-perfect, and there's a 10-band equalizer and ReplayGain.
+  hiccup. Exclusive mode supports bit-perfect playback, and there's a 10-band equalizer and ReplayGain.
   Crossfade is there if you want it.
 - 🎨 **Twelve themes with real character.** Each one has its own fonts, colours, animated
   background, visualizer and motion. You can also make your own.
@@ -53,6 +57,8 @@ Each theme is more than a colour swap, and the backgrounds move:
 
 Pick your own accent colour, match Windows' light or dark mode automatically, or write a
 theme file and watch it reload as you save.
+
+![Paper Lanterns, an invented album in the Last train theme](docs/images/train-album.jpg)
 
 ## Two layouts
 
@@ -114,7 +120,7 @@ your listening personality, and a picture you can save.
 
 ### Sound
 - **Gapless** playback, sample for sample
-- **WASAPI exclusive mode**: bit-perfect at 100% volume, at each song's own sample rate
+- **WASAPI exclusive mode**: for bit-perfect playback, use a supported source format at its own sample rate, 100% volume and normal speed, with equalizer, ReplayGain and crossfade off
 - **Crossfade** of 2 to 12 seconds. Albums from the same folder still play gaplessly.
 - **Volume boost** to 125%, with a limiter so nothing distorts
 - **10-band equalizer** with presets
