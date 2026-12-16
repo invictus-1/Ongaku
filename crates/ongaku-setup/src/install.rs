@@ -88,6 +88,7 @@ pub struct Installed {
 
 pub fn installed(key: &str) -> Option<Installed> {
     let dir = PathBuf::from(reg::get(key, "InstallLocation")?);
+    if !local(&dir) { return None; }
     let version = reg::get(key, "DisplayVersion").unwrap_or_default();
     dir.join(EXE).is_file().then_some(Installed { dir, version })
 }
@@ -134,10 +135,13 @@ pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Share
     };
     report(job, 0.3, "Copying Ongaku");
     let dir = &places.dir;
+    if !no_links(&dir.join("licenses").join("check")) {
+        return Err("Choose a local program folder without links.".into());
+    }
     std::fs::create_dir_all(dir).map_err(|e| cant_write(dir, &e))?;
     let target = places.exe();
-    let new = dir.join("Ongaku.exe.new");
-    let mut f = std::fs::File::create(&new).map_err(|e| cant_write(dir, &e))?;
+    let new = dir.join(format!("Ongaku-{}.new", std::process::id()));
+    let mut f = std::fs::File::create_new(&new).map_err(|e| cant_write(dir, &e))?;
     // On the disk before it takes the old one's place.
     std::io::Write::write_all(&mut f, &bytes).and_then(|_| f.sync_all()).map_err(|e| cant_write(dir, &e))?;
     drop(f);
@@ -166,7 +170,12 @@ pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Share
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let uninstaller = dir.join(UNINSTALLER);
     if !same_file(&me, &uninstaller) {
-        std::fs::copy(&me, &uninstaller).map_err(|e| cant_write(dir, &e))?;
+        let part = dir.join(format!("Uninstall-{}.new", std::process::id()));
+        let mut src = std::fs::File::open(&me).map_err(|e| cant_write(dir, &e))?;
+        let mut dst = std::fs::File::create_new(&part).map_err(|e| cant_write(dir, &e))?;
+        std::io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all()).map_err(|e| cant_write(dir, &e))?;
+        drop(dst);
+        std::fs::rename(&part, &uninstaller).map_err(|e| cant_write(dir, &e))?;
     }
 
     report(job, 0.72, "Registering with Windows");
@@ -196,6 +205,7 @@ pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Share
     report(job, 0.86, "Adding Ongaku to the Start menu");
     for (on, folder) in [(opts.start_menu, &places.start_menu), (opts.desktop, &places.desktop)] {
         let lnk = folder.join(LINK);
+        if !no_links(&lnk) || is_link(&lnk) { continue; }
         if on {
             let _ = std::fs::create_dir_all(folder);
             // Windows may refuse one (Controlled folder access): Ongaku is installed all the same.
@@ -263,8 +273,8 @@ fn uninstall_as(places: &Places, data: bool, admin: bool, job: &Shared) -> Resul
     report(job, 0.05, "Removing Ongaku");
     let exe = places.exe();
     // Anyone could have put the link there, to lead an administrator's rights to a folder that isn't theirs.
-    if admin && std::fs::symlink_metadata(&places.dir).is_ok() && !no_links(&exe) {
-        return Err(format!("{} leads to another folder through a link, so with administrator rights nothing was removed. Uninstall Ongaku from Windows' settings instead.", places.dir.display()));
+    if !no_links(&exe) {
+        return Err("The program folder could not be checked or leads through a link, so nothing was removed.".into());
     }
     remove_files(&places.dir)?;
 
@@ -272,7 +282,7 @@ fn uninstall_as(places: &Places, data: bool, admin: bool, job: &Shared) -> Resul
     // Only ones that open this Ongaku: a shortcut of the listener's own stays.
     for folder in [&places.start_menu, &places.desktop] {
         let lnk = folder.join(LINK);
-        if shortcut_target(&lnk).is_some_and(|t| same_path(&t, &exe)) {
+        if no_links(&lnk) && !is_link(&lnk) && shortcut_target(&lnk).is_some_and(|t| same_path(&t, &exe)) {
             let _ = std::fs::remove_file(&lnk);
         }
     }
@@ -311,21 +321,31 @@ fn uninstall_as(places: &Places, data: bool, admin: bool, job: &Shared) -> Resul
 }
 
 fn is_link(p: &Path) -> bool {
-    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink())
+    use std::os::windows::fs::MetadataExt;
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & 0x400 != 0)
+}
+
+fn local(p: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    matches!(p.components().next(), Some(Component::Prefix(c)) if matches!(c.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+        && p.is_absolute() && !p.components().any(|c| c == Component::ParentDir)
 }
 
 /// Every folder on the way to `file` is a real one, not a link to somewhere else.
 fn no_links(file: &Path) -> bool {
-    file.ancestors().skip(1).all(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()))
+    use std::os::windows::fs::MetadataExt;
+    local(file) && file.ancestors().skip(1).all(|d| match std::fs::symlink_metadata(d) {
+        Ok(m) => m.is_dir() && m.file_attributes() & 0x400 == 0,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    })
 }
 
 /// Removes the list of problems from Ongaku's data folder: its own three files and the folder, never
-/// whatever else is there. As administrator it doesn't go through a link. Without those rights a linked
-/// data folder is one the listener made, to keep it on another drive. A linked `Problems` is never gone
-/// through: Ongaku writes nothing behind one, so what's there isn't Ongaku's.
-fn forget_problems(data: &Path, admin: bool) -> List {
+/// whatever else is there. A link never gives permission to erase another folder's list.
+fn forget_problems(data: &Path, _admin: bool) -> List {
     let dir = data.join("Problems");
-    if is_link(&dir) && (!admin || no_links(&dir)) {
+    if !no_links(&dir) { return List::There; }
+    if is_link(&dir) {
         return if std::fs::remove_dir(&dir).or_else(|_| std::fs::remove_file(&dir)).is_ok() { List::Link } else { List::There };
     }
     // Another program may be reading one of them, so this is tried for a moment.
@@ -333,11 +353,11 @@ fn forget_problems(data: &Path, admin: bool) -> List {
         std::thread::sleep(std::time::Duration::from_millis(wait));
         for f in LIST {
             // Asked every time: a link could have been put there in between.
-            if !admin || no_links(&dir.join(f)) {
+            if no_links(&dir.join(f)) {
                 let _ = std::fs::remove_file(dir.join(f));
             }
         }
-        if (!admin || no_links(&dir)) && std::fs::remove_dir(&dir).is_ok() || std::fs::symlink_metadata(&dir).is_err() {
+        if no_links(&dir) && std::fs::remove_dir(&dir).is_ok() || std::fs::symlink_metadata(&dir).is_err() {
             return List::Gone;
         }
     }
@@ -363,8 +383,8 @@ enum List {
 /// Says what is still there.
 fn forget(d: &Path, admin: bool) -> Result<String, String> {
     let Ok(about) = std::fs::symlink_metadata(d) else { return Ok(String::new()) };
-    if admin && !no_links(&d.join("x")) {
-        return Ok(format!("{} leads to another folder through a link, so with administrator rights nothing in it was deleted. ", d.display()));
+    if !no_links(d) || (admin || !about.is_symlink()) && !no_links(&d.join("x")) {
+        return Ok(format!("{} could not be checked or leads through a link. Its contents were left alone. ", d.display()));
     }
     let linked = about.is_symlink() || std::fs::read_dir(d).into_iter().flatten().flatten().any(|e| is_link(&e.path()));
     if about.is_symlink() {
@@ -381,6 +401,7 @@ fn forget(d: &Path, admin: bool) -> Result<String, String> {
 /// Ongaku in a folder of their own).
 fn remove_files(dir: &Path) -> Result<(), String> {
     let exe = dir.join(EXE);
+    if !no_links(&exe) { return Err("The folder could not be checked. Nothing was removed.".into()); }
     if exe.exists() {
         std::fs::remove_file(&exe).map_err(|_| "Ongaku is still open. Close it, then try again.".to_string())?;
     }
@@ -641,6 +662,14 @@ mod tests {
     }
 
     #[test]
+    fn only_direct_local_names() {
+        assert!(local(Path::new(r"C:\Demo\Ongaku")));
+        for p in [r"relative", r"C:relative", r"C:\Demo\..\Other", r"\\example\share\Ongaku"] {
+            assert!(!local(Path::new(p)));
+        }
+    }
+
+    #[test]
     fn links_lead_nowhere() {
         let (root, p) = fresh("links");
         let (_, other) = fresh("links-other");
@@ -678,9 +707,9 @@ mod tests {
             assert!(run(&p, data, true).unwrap().contains("couldn't be deleted"));
             assert!(list.exists() && other.data[1].join("library.db").exists());
         }
-        // Without those rights it is the listener's own link: the list goes, the rest stays and it says so.
+        // The link may go. The other folder's list stays.
         assert!(run(&p, true, false).unwrap().contains("still there"));
-        assert!(!list.exists() && other.data[1].join("library.db").exists() && std::fs::symlink_metadata(&local).is_err());
+        assert!(list.exists() && other.data[1].join("library.db").exists() && std::fs::symlink_metadata(&local).is_err());
 
         // One folder further down.
         for admin in [true, false] {

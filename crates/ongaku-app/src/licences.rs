@@ -22,9 +22,17 @@ pub const OLD: &str = "Ongaku (MIT).txt";
 
 /// Writes them all into `dir`.
 pub fn write(dir: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
     std::fs::create_dir_all(dir)?;
+    if std::fs::symlink_metadata(dir)?.file_attributes() & 0x400 != 0 {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
     for (name, text) in LICENCES {
-        std::fs::write(dir.join(name), text)?;
+        let part = dir.join(format!("{name}.{}.part", std::process::id()));
+        let mut f = std::fs::File::create_new(&part)?;
+        std::io::Write::write_all(&mut f, text.as_bytes())?;
+        drop(f);
+        std::fs::rename(part, dir.join(name))?;
     }
     let _ = std::fs::remove_file(dir.join(OLD));
     Ok(())
