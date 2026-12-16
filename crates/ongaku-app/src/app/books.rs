@@ -753,7 +753,8 @@ impl App {
         }
         let focus = pick.filter(|&b| b < n).unwrap_or_else(|| self.focus_book());
         let panel_w = if body.width() < 860.0 { 264.0 } else { 340.0 };
-        let left = Rect::from_min_max(body.min, pos2(body.right() - panel_w - SPACE_5, body.bottom()));
+        let stacked = body.width() < 664.0;
+        let left = if stacked { body } else { Rect::from_min_max(body.min, pos2(body.right() - panel_w - SPACE_5, body.bottom())) };
         let right = Rect::from_min_max(pos2(left.right() + SPACE_5, body.top()), body.max);
         // The player and the shelf scroll together.
         ui.scope_builder(UiBuilder::new().max_rect(left), |ui| {
@@ -768,10 +769,17 @@ impl App {
                     ui.data_mut(|d| d.insert_temp(hid, need));
                     ui.ctx().request_repaint();
                 }
+                if stacked {
+                    ui.add_space(SPACE_5);
+                    let (panel, _) = ui.allocate_exact_size(vec2(ui.available_width(), 360.0), Sense::hover());
+                    self.book_panel(ui, panel, src, focus);
+                }
                 self.shelf(ui, focus);
             });
         });
-        self.book_panel(ui, right, src, focus);
+        if !stacked {
+            self.book_panel(ui, right, src, focus);
+        }
     }
 
     fn books_empty(&mut self, ui: &mut Ui, body: Rect, src: GlassSource) {

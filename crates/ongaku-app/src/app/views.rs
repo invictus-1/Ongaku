@@ -40,7 +40,8 @@ impl App {
         self.nav_mark = None;
         let x = r.left() + 12.0;
         let wdt = r.width() - 24.0;
-        let mut y = r.top() + 16.0;
+        let short = r.height() < 450.0;
+        let mut y = r.top() + if short { 8.0 } else { 16.0 };
         let pitch = nav_pitch(r);
 
         // Brand: the mark, the wordmark in the theme's face, the kanji.
@@ -49,7 +50,7 @@ impl App {
         let word = w::display(&p, &t, "Ongaku", 22.0, x + 8.0 + 26.0 + 8.0, y - 1.0, 140.0, t.p.ink);
         let kanji = w::line(&p, "音楽", w::font(12.0), t.p.ink_muted, 60.0);
         w::put(&p, kanji, word.right() + 8.0, word.center().y + 3.0);
-        y += 28.0 + 24.0;
+        y += 28.0 + if short { 8.0 } else { 24.0 };
 
         let sr = Rect::from_min_size(pos2(x, y), vec2(wdt, 36.0));
         if self.search_field(ui, sr, "Search", "Ctrl K") {
@@ -61,7 +62,7 @@ impl App {
                 self.go(View::Search);
             }
         }
-        y += 36.0 + 24.0;
+        y += 36.0 + if short { 8.0 } else { 24.0 };
 
         w::overline(&p, &t, "Library", x + 8.0, y + 7.0);
         y += 18.0;
@@ -86,7 +87,7 @@ impl App {
             }
             y += pitch;
         }
-        y += 16.0;
+        y += if short { 8.0 } else { 16.0 };
         w::overline(&p, &t, "Audiobooks", x + 8.0, y + 7.0);
         y += 18.0;
         let marks = self.bookmarks.iter().filter(|m| self.lib.books.iter().any(|b| b.id == m.book)).count();
@@ -245,9 +246,8 @@ impl App {
         let e = motion::entrance(ui.ctx(), &format!("{:?}", self.view));
         let (opacity, clip) = (ui.opacity(), ui.clip_rect());
         ui.multiply_opacity(e.opacity);
-        if e.reveal < 1.0 {
-            ui.set_clip_rect(clip.intersect(Rect::from_min_max(r.min, pos2(r.right(), r.top() + r.height() * e.reveal))));
-        }
+        // Lists and their hit targets must stay above the player after the entrance too.
+        ui.set_clip_rect(clip.intersect(Rect::from_min_max(r.min, pos2(r.right(), r.top() + r.height() * e.reveal))));
         self.main_view_at(ui, r.translate(e.offset), src);
         ui.set_opacity(opacity);
         ui.set_clip_rect(clip);
@@ -260,7 +260,7 @@ impl App {
     }
 
     fn main_view_at(&mut self, ui: &mut Ui, r: Rect, src: GlassSource) {
-        let inner = r.shrink(SPACE_5);
+        let inner = r.shrink(if r.height() < 500.0 || r.width() < 670.0 { SPACE_3 } else { SPACE_5 });
         let book_view = matches!(self.view, View::Shelf | View::Book(_) | View::Bookmarks);
         if self.lib.tracks.is_empty() && !matches!(self.view, View::Themes | View::Settings | View::Stats | View::Wrapped(_)) && !(book_view && self.loaded) {
             if self.loaded || self.scanning.is_some() {
@@ -485,10 +485,19 @@ impl App {
     }
 
     /// Play and Shuffle for a list of tracks, then a "more" menu. Returns the right edge.
-    fn actions(&mut self, ui: &mut Ui, id: &str, at: Pos2, tracks: &[usize]) -> f32 {
+    fn actions(&mut self, ui: &mut Ui, id: &str, at: Pos2, tracks: &[usize], compact: bool) -> f32 {
         let t = self.t;
-        let (play, pr) = w::button(ui, &mut self.icons, &t, &format!("{id}-play"), at, "Play", Some("play"), true);
-        let (shuf, sr) = w::button(ui, &mut self.icons, &t, &format!("{id}-shuffle"), pos2(pr.right() + 8.0, at.y), "Shuffle", Some("shuffle"), false);
+        let (play, shuf, sr) = if compact {
+            let pr = Rect::from_min_size(at, vec2(36.0, 36.0));
+            let sr = pr.translate(vec2(44.0, 0.0));
+            let play = w::icon_button(ui, &mut self.icons, &t, &format!("{id}-play"), pr, "play", 20.0, false).on_hover_text("Play");
+            let shuf = w::icon_button(ui, &mut self.icons, &t, &format!("{id}-shuffle"), sr, "shuffle", 18.0, false).on_hover_text("Shuffle");
+            (play, shuf, sr)
+        } else {
+            let (play, pr) = w::button(ui, &mut self.icons, &t, &format!("{id}-play"), at, "Play", Some("play"), true);
+            let (shuf, sr) = w::button(ui, &mut self.icons, &t, &format!("{id}-shuffle"), pos2(pr.right() + 8.0, at.y), "Shuffle", Some("shuffle"), false);
+            (play, shuf, sr)
+        };
         let mr = Rect::from_min_size(pos2(sr.right() + 8.0, at.y), vec2(36.0, 36.0));
         let more = w::icon_button(ui, &mut self.icons, &t, &format!("{id}-more"), mr, "more", 18.0, false);
         if play.clicked() {
@@ -565,7 +574,7 @@ impl App {
         let art = Rect::from_min_size(r.min + vec2(24.0, 24.0), vec2(168.0, 168.0));
         self.paint_art(ui.ctx(), &p, a, art, t.c.corner);
         let x = art.right() + 24.0;
-        let text_w = (r.width() * 0.5).max(260.0);
+        let text_w = (r.width() * 0.5).max(260.0).min(r.right() - x - 12.0);
         let year = year.map(|y| format!(" · {y}")).unwrap_or_default();
         let who = if artist.is_empty() { "Unknown artist".to_string() } else { artist.to_string() };
         let sub = format!("{who}{year} · {} · {}", count(n, "song", "songs"), minutes(dur));
@@ -588,7 +597,7 @@ impl App {
         {
             self.go(View::Artist(ai));
         }
-        let right = self.actions(ui, "hero", pos2(x, actions_y), &tracks);
+        let right = self.actions(ui, "hero", pos2(x, actions_y), &tracks, r.right() - x < 410.0);
         if let Some(&first) = tracks.first() {
             let tr = &self.lib.tracks[first];
             w::badge(&p, &t, tr.codec, tr.detail().as_deref(), right + 12.0, actions_y + 18.0, tr.lossless());
@@ -701,9 +710,11 @@ impl App {
         };
         let sub = format!("{} · {} · {}", count(albums.len(), "album", "albums"), count(tracks.len(), "song", "songs"), minutes(dur));
         let bottom = self.header(ui, inner, "Artist", &name, &sub, false);
-        self.actions(ui, "artist", pos2((inner.right() - 300.0).max(inner.left() + 360.0), inner.top() + 30.0), &tracks);
+        let compact = inner.width() < 670.0;
+        let x = inner.right() - if compact { 124.0 } else { 290.0 };
+        self.actions(ui, "artist", pos2(x, inner.top() + 30.0), &tracks, compact);
         // Their albums in one scrolling row.
-        let tile = 136.0;
+        let tile = (inner.height() - 320.0).clamp(68.0, 136.0);
         let strip = Rect::from_min_size(pos2(inner.left(), bottom + 16.0), vec2(inner.width(), tile + 52.0));
         let mut act: Option<(usize, bool)> = None;
         ui.scope_builder(UiBuilder::new().max_rect(strip), |ui| {
@@ -771,7 +782,9 @@ impl App {
                 self.view = View::Folders(up);
             }
             let all = self.folder_tracks(f.unwrap_or(0));
-            self.actions(ui, "folder", pos2(ur.left() - 12.0 - 230.0, inner.top() + 24.0), &all);
+            let compact = inner.width() < 740.0;
+            let x = ur.left() - 12.0 - if compact { 124.0 } else { 270.0 };
+            self.actions(ui, "folder", pos2(x, inner.top() + 24.0), &all, compact);
         }
         let key = format!("folder:{f:?}");
         let rows = self.rows_for(&key, |s| match f.or(sole) {
@@ -847,7 +860,7 @@ impl App {
         let bottom = if renaming {
             let p = ui.painter().clone();
             w::overline(&p, &t, over, inner.left(), inner.top() + 7.0);
-            let er = Rect::from_min_size(pos2(inner.left(), inner.top() + 16.0), vec2((inner.width() * 0.5).max(300.0), 40.0));
+            let er = Rect::from_min_size(pos2(inner.left(), inner.top() + 16.0), vec2(inner.width() * 0.5, 40.0));
             w::fill(&p, er.expand(4.0), &t, t.c.corner_sm, t.p.surface_sunken);
             let font = egui::FontId::new(30.0, t.display_family());
             let mut text = self.rename.as_ref().map(|r| r.1.clone()).unwrap_or_default();
@@ -872,7 +885,9 @@ impl App {
             Some(i) => self.smart_rules(ui, inner, src, i, bottom + SPACE_5),
             None => bottom,
         };
-        let right = self.actions(ui, "pl", pos2((inner.right() - 380.0).max(inner.left() + 360.0), inner.top() + 24.0), &tracks);
+        let compact = inner.width() < 840.0;
+        let x = inner.right() - if compact { 204.0 } else { 370.0 };
+        let right = self.actions(ui, "pl", pos2(x, inner.top() + 24.0), &tracks, compact);
         if let Some(pid) = id {
             let rr = Rect::from_min_size(pos2(right + 4.0, inner.top() + 24.0), vec2(36.0, 36.0));
             if w::icon_button(ui, &mut self.icons, &t, "pl-rename", rr, "pencil", 18.0, false).on_hover_text("Rename").clicked() {
@@ -939,8 +954,9 @@ impl App {
             w::put(&p, w::line(&p, &format!("Nothing matches “{q}”. Try fewer words."), w::font(14.0), t.p.ink_muted, panel.width() - 48.0), panel.left() + 24.0, panel.center().y);
             return;
         }
+        let short = n_songs > 0 && inner.height() < 510.0;
         if !artists.is_empty() {
-            y += 16.0;
+            y += if short { 4.0 } else { 16.0 };
             w::overline(&p, &t, "Artists", inner.left(), y + 7.0);
             y += 20.0;
             let mut x = inner.left();
@@ -965,10 +981,10 @@ impl App {
             y += 32.0;
         }
         if !albums.is_empty() {
-            y += 16.0;
+            y += if short { 6.0 } else { 16.0 };
             w::overline(&p, &t, "Albums", inner.left(), y + 7.0);
             y += 20.0;
-            let tile = 112.0;
+            let tile = if short { (inner.height() - 335.0).clamp(48.0, 112.0) } else { 112.0 };
             let fit = (((inner.width() + SPACE_3) / (tile + SPACE_3)).floor() as usize).max(1);
             let mut act = None;
             for (k, &a) in albums.iter().take(fit).enumerate() {
@@ -989,7 +1005,8 @@ impl App {
         }
         if n_songs > 0 {
             let rows = self.rows_for(&format!("search:{q}"), |s| s.hits.songs.iter().map(|&i| Row::Track(i)).collect());
-            let panel = Rect::from_min_max(pos2(inner.left(), y + 16.0), inner.max);
+            let gap = if short { 6.0 } else { 16.0 };
+            let panel = Rect::from_min_max(pos2(inner.left(), y + gap), inner.max);
             self.track_panel(ui, panel, Some(src), "search", rows, Source::Library, Columns::MODERN);
         }
     }
@@ -1072,9 +1089,10 @@ impl App {
         let t = self.t;
         let p = ui.painter().clone();
         let inner = Rect::from_min_max(pos2(r.left() + 16.0, r.top()), pos2(r.right() - 16.0, r.bottom()));
-        let gap = 24.0;
+        let compact = inner.width() < 820.0;
+        let gap = if compact { 10.0 } else { 24.0 };
         let unit = (inner.width() - 2.0 * gap) / 4.0;
-        let (lw, cw) = (unit.max(220.0), (2.0 * unit).max(320.0));
+        let (lw, cw) = if compact { (210.0, inner.width() - 2.0 * gap - 420.0) } else { (unit.max(220.0), (2.0 * unit).max(320.0)) };
         let left = Rect::from_min_size(inner.min, vec2(lw, r.height()));
         let center = Rect::from_min_size(pos2(left.right() + gap, r.top()), vec2(cw, r.height()));
         let right = Rect::from_min_max(pos2(center.right() + gap, r.top()), inner.max);
@@ -1151,7 +1169,8 @@ impl App {
         }
 
         // Right: format, queue, output mode, volume.
-        let vol = Rect::from_min_max(pos2(right.right() - 150.0, cy - 16.0), pos2(right.right(), cy + 16.0));
+        let volume_width = (right.width() - 72.0).clamp(88.0, 150.0);
+        let vol = Rect::from_min_max(pos2(right.right() - volume_width, cy - 16.0), pos2(right.right(), cy + 16.0));
         self.volume(ui, vol);
         let ex = Rect::from_min_size(pos2(vol.left() - 4.0 - 32.0, cy - 16.0), vec2(32.0, 32.0));
         self.output_button(ui, ex);
