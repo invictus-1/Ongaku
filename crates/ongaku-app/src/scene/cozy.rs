@@ -290,8 +290,22 @@ pub(super) fn lofi_live(painter: &Painter, rect: Rect, t: &Theme, time: f64, dec
 
 /// Where the lanterns hang: the right part of the top edge.
 fn lanterns(w: f32, h: f32) -> impl Iterator<Item = (f32, f32, f32)> {
-    let s = (h / 900.0).clamp(0.8, 1.25);
+    let s = lantern_size(h);
     [0.6f32, 0.71, 0.82, 0.93].into_iter().map(move |k| (k * w, 30.0 * s + 6.0, s))
+}
+
+fn lantern_size(h: f32) -> f32 {
+    (h / 900.0).clamp(0.8, 1.25)
+}
+
+fn yatai_roof(h: f32) -> f32 {
+    (0.03 * h).max(22.0)
+}
+
+/// How far down the roof and its lanterns reach: the bottom cap of the lowest one.
+pub(super) fn yatai_ceiling(h: f32) -> f32 {
+    let s = lantern_size(h);
+    yatai_roof(h) + 30.0 * s + 6.0 + 25.0 * s + 2.5 * s
 }
 
 pub(super) fn yatai(g: &mut Svg, t: &Theme, w: f32, h: f32, hz: f32) {
@@ -357,7 +371,7 @@ pub(super) fn yatai(g: &mut Svg, t: &Theme, w: f32, h: f32, hz: f32) {
         hex(mix_ok(p.viz_mid, 55.0, p.bg))
     );
     // The stall's roof edge and its lanterns.
-    let roof = (0.03 * h).max(22.0);
+    let roof = yatai_roof(h);
     rect(g, Rect::from_min_size(pos2(0.0, 0.0), vec2(w, roof)), &hex(mix_ok(p.bg, 70.0, rgb(0x3a2214))), "");
     rect(g, Rect::from_min_size(pos2(0.0, roof - 2.0), vec2(w, 2.0)), &hex(p.accent), r#"fill-opacity="0.35""#);
     for (lx, ly, s) in lanterns(w, h) {
@@ -391,7 +405,7 @@ pub(super) fn yatai_live(painter: &Painter, rect: Rect, t: &Theme, time: f64, de
     let (w, h) = (rect.width(), rect.height());
     let hz = horizon(h, deck);
     super::rain(painter, rect, &p, time);
-    let roof = (0.03 * h).max(22.0);
+    let roof = yatai_roof(h);
     for (i, (lx, ly, s)) in lanterns(w, h).enumerate() {
         let f = flicker(time * 0.6 + i as f64 * 1.7);
         soft_spot(painter, rect.min + vec2(lx, roof + ly), vec2(70.0 * s, 70.0 * s), alpha(p.accent, 0.12 * f));
@@ -407,6 +421,12 @@ pub(super) fn yatai_live(painter: &Painter, rect: Rect, t: &Theme, time: f64, de
 }
 
 // ---------- Last train ----------
+
+/// The hand rail's centre, and how far below it a strap's ring hangs (its centre; radius 10).
+const RAIL: f32 = 14.0;
+const STRAP: f32 = 36.0;
+/// The bottom of the straps' rings, their stroke included.
+pub(super) const TRAIN_CEILING: f32 = RAIL + STRAP + 10.0 + 1.5;
 
 /// The window panes along the car, with pillars between them.
 fn train_panes(w: f32, h: f32, hz: f32) -> Vec<Rect> {
@@ -473,8 +493,8 @@ pub(super) fn train(g: &mut Svg, t: &Theme, w: f32, h: f32, hz: f32) {
             hex(p.ink)
         );
     }
-    // The hand rail along the ceiling; its straps hang clear of the page headings.
-    let rail = 14.0;
+    // The hand rail along the ceiling, and its straps (the page headings start below them).
+    let rail = RAIL;
     let metal = hex(mix_ok(p.line_strong, 75.0, p.ink));
     rect(g, Rect::from_min_size(pos2(0.0, rail - 2.0), vec2(w, 4.0)), &metal, r#"fill-opacity="0.8""#);
     let mut sx = 60.0;
@@ -488,7 +508,7 @@ pub(super) fn train(g: &mut Svg, t: &Theme, w: f32, h: f32, hz: f32) {
             r#"<line x1="{sx}" y1="{rail}" x2="{sx}" y2="{}" stroke="{}" stroke-width="5"/><circle cx="{sx}" cy="{}" r="10" fill="none" stroke="{metal}" stroke-width="3"/>"#,
             rail + 26.0,
             hex(mix_ok(p.book, 40.0, p.bg)),
-            rail + 36.0
+            rail + STRAP
         );
         sx += 150.0;
     }

@@ -812,6 +812,18 @@ pub fn set_through(v: Option<(f64, bool, bool)>) {
     THROUGH.with(|c| c.set(v));
 }
 
+/// How far down the theme's top art reaches, in points from the window's top: Cassette's
+/// stripes, the train's rail and straps, the stall's roof and lanterns. Page headings start below
+/// it, so the art never runs through text or a button. `h` is the window's height.
+pub fn ceiling(t: &Theme, h: f32) -> f32 {
+    match t.scene {
+        "cassette" => 18.0,
+        "train" => cozy::TRAIN_CEILING,
+        "yatai" => cozy::yatai_ceiling(h),
+        _ => 0.0,
+    }
+}
+
 /// The moving layers inside glass panel `r`, faint, as if seen through the frost. Rain, beams,
 /// steam and the grid pass; the tape's reels are an object, so they stay behind.
 pub fn paint_through(painter: &Painter, r: Rect, window: Rect, t: &Theme) {

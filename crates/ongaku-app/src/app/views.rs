@@ -261,6 +261,12 @@ impl App {
 
     fn main_view_at(&mut self, ui: &mut Ui, r: Rect, src: GlassSource) {
         let inner = r.shrink(if r.height() < 500.0 || r.width() < 670.0 { SPACE_3 } else { SPACE_5 });
+        // Headings start below the theme's top art, with a gap (the album's glass panel has the
+        // art behind it, so it stays where it is).
+        let screen = ui.ctx().content_rect();
+        let art = crate::scene::ceiling(&self.t, screen.height());
+        let hero = matches!(self.view, View::Album(a) if a < self.lib.albums.len());
+        let inner = if art > 0.0 && !hero { Rect::from_min_max(pos2(inner.left(), inner.top().max(screen.top() + art + 6.0)), inner.max) } else { inner };
         let book_view = matches!(self.view, View::Shelf | View::Book(_) | View::Bookmarks);
         if self.lib.tracks.is_empty() && !matches!(self.view, View::Themes | View::Settings | View::Stats | View::Wrapped(_)) && !(book_view && self.loaded) {
             if self.loaded || self.scanning.is_some() {
