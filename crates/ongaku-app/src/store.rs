@@ -269,6 +269,7 @@ fn final_move_failure_keeps_the_reason_and_the_whole_family() {
     for end in parts {
         assert_eq!(std::fs::read(dir.join(format!("{kept}{end}"))).unwrap(), format!("damaged{end}").as_bytes());
     }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The disk or another program is in the way, and may not be the next time.

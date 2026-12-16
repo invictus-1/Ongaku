@@ -223,6 +223,7 @@ fn keep_checked_bytes_still() {
     assert!(std::fs::File::options().write(true).open(&path).is_ok());
     a.sha256 = crate::net::sha256(b"test").unwrap();
     assert!(checked(&path, &a).is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Puts a downloaded exe in `exe`'s place, keeping the running one as `.exe.old` (Windows lets a
