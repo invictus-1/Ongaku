@@ -292,6 +292,11 @@ pub fn play_button_tone(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, rec
     resp
 }
 
+/// How wide `button` draws `label`, so a row of buttons can be placed from the right.
+pub fn button_width(painter: &Painter, label: &str, icon: bool) -> f32 {
+    16.0 * 2.0 + line(painter, label, font_sb(14.0), Color32::WHITE, 400.0).size().x + if icon { 18.0 + 8.0 } else { 0.0 }
+}
+
 /// `.og-btn`: text button with an optional icon. Returns its response; `primary` fills it.
 pub fn button(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, pos: Pos2, label: &str, icon: Option<&'static str>, primary: bool) -> (Response, Rect) {
     let g = line(ui.painter(), label, font_sb(14.0), if primary { t.p.on_accent } else { t.p.ink }, 400.0);

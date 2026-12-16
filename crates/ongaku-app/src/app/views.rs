@@ -484,22 +484,31 @@ impl App {
         }
     }
 
+    /// How wide `actions` draws: Play always keeps its fill and label; `compact` turns only Shuffle into an icon.
+    fn actions_width(ui: &Ui, compact: bool) -> f32 {
+        let p = ui.painter();
+        let shuffle = if compact { 36.0 } else { w::button_width(p, "Shuffle", true) };
+        w::button_width(p, "Play", true) + 8.0 + shuffle + 8.0 + 36.0
+    }
+
+    /// The header's rect, narrowed so its title (55 % of the width) ends before actions starting at `x`.
+    fn head_room(inner: Rect, x: f32) -> Rect {
+        Rect::from_min_max(inner.min, pos2((inner.left() + (x - 12.0 - inner.left()) / 0.55).min(inner.right()), inner.bottom()))
+    }
+
     /// Play and Shuffle for a list of tracks, then a "more" menu. Returns the right edge.
     fn actions(&mut self, ui: &mut Ui, id: &str, at: Pos2, tracks: &[usize], compact: bool) -> f32 {
         let t = self.t;
-        let (play, shuf, sr) = if compact {
-            let pr = Rect::from_min_size(at, vec2(36.0, 36.0));
-            let sr = pr.translate(vec2(44.0, 0.0));
-            let play = w::icon_button(ui, &mut self.icons, &t, &format!("{id}-play"), pr, "play", 20.0, false).on_hover_text("Play");
-            let shuf = w::icon_button(ui, &mut self.icons, &t, &format!("{id}-shuffle"), sr, "shuffle", 18.0, false).on_hover_text("Shuffle");
-            (play, shuf, sr)
+        // Play is the page's main action: filled and labelled at every size.
+        let (play, pr) = w::button(ui, &mut self.icons, &t, &format!("{id}-play"), at, "Play", Some("play"), true);
+        let (shuf, sr) = if compact {
+            let sr = Rect::from_min_size(pos2(pr.right() + 8.0, at.y), vec2(36.0, 36.0));
+            (w::icon_button(ui, &mut self.icons, &t, &format!("{id}-shuffle"), sr, "shuffle", 18.0, false).on_hover_text("Shuffle"), sr)
         } else {
-            let (play, pr) = w::button(ui, &mut self.icons, &t, &format!("{id}-play"), at, "Play", Some("play"), true);
-            let (shuf, sr) = w::button(ui, &mut self.icons, &t, &format!("{id}-shuffle"), pos2(pr.right() + 8.0, at.y), "Shuffle", Some("shuffle"), false);
-            (play, shuf, sr)
+            w::button(ui, &mut self.icons, &t, &format!("{id}-shuffle"), pos2(pr.right() + 8.0, at.y), "Shuffle", Some("shuffle"), false)
         };
         let mr = Rect::from_min_size(pos2(sr.right() + 8.0, at.y), vec2(36.0, 36.0));
-        let more = w::icon_button(ui, &mut self.icons, &t, &format!("{id}-more"), mr, "more", 18.0, false);
+        let more = w::icon_button(ui, &mut self.icons, &t, &format!("{id}-more"), mr, "more", 18.0, false).on_hover_text("More");
         if play.clicked() {
             self.play_list_keep(tracks.to_vec(), 0);
         }
@@ -709,9 +718,9 @@ impl App {
             (ar.name.clone(), ar.albums.clone(), ar.tracks.clone(), ar.duration)
         };
         let sub = format!("{} · {} · {}", count(albums.len(), "album", "albums"), count(tracks.len(), "song", "songs"), minutes(dur));
-        let bottom = self.header(ui, inner, "Artist", &name, &sub, false);
         let compact = inner.width() < 670.0;
-        let x = inner.right() - if compact { 124.0 } else { 290.0 };
+        let x = inner.right() - if compact { Self::actions_width(ui, true) } else { 290.0 };
+        let bottom = self.header(ui, Self::head_room(inner, x), "Artist", &name, &sub, false);
         self.actions(ui, "artist", pos2(x, inner.top() + 30.0), &tracks, compact);
         // Their albums in one scrolling row.
         let tile = (inner.height() - 320.0).clamp(68.0, 136.0);
@@ -775,15 +784,15 @@ impl App {
                 ("Folders".to_string(), "Library".to_string(), sub, None)
             }
         };
-        let bottom = self.header(ui, inner, &over, &title, &sub, false);
+        let compact = inner.width() < 740.0;
+        let ur = Rect::from_min_size(pos2(inner.right() - 36.0, inner.top() + 24.0), vec2(36.0, 36.0));
+        let x = ur.left() - 12.0 - if compact { Self::actions_width(ui, true) } else { 270.0 };
+        let bottom = self.header(ui, if parent.is_some() { Self::head_room(inner, x) } else { inner }, &over, &title, &sub, false);
         if let Some(up) = parent {
-            let ur = Rect::from_min_size(pos2(inner.right() - 36.0, inner.top() + 24.0), vec2(36.0, 36.0));
             if w::icon_button(ui, &mut self.icons, &t, "folder-up", ur, "prev", 18.0, false).on_hover_text("Up one folder").clicked() {
                 self.view = View::Folders(up);
             }
             let all = self.folder_tracks(f.unwrap_or(0));
-            let compact = inner.width() < 740.0;
-            let x = ur.left() - 12.0 - if compact { 124.0 } else { 270.0 };
             self.actions(ui, "folder", pos2(x, inner.top() + 24.0), &all, compact);
         }
         let key = format!("folder:{f:?}");
@@ -857,10 +866,13 @@ impl App {
         let sub = format!("{} · {}", count(tracks.len(), "song", "songs"), minutes(dur));
         let over = if smart.is_some() { "Smart playlist" } else { "Playlist" };
         let renaming = id.is_some() && self.rename.as_ref().is_some_and(|r| Some(r.0) == id);
+        // Play, Shuffle, more, rename and delete sit at the right; the name stops before them.
+        let compact = inner.width() < 840.0;
+        let x = inner.right() - if compact { Self::actions_width(ui, true) + 80.0 } else { 370.0 };
         let bottom = if renaming {
             let p = ui.painter().clone();
             w::overline(&p, &t, over, inner.left(), inner.top() + 7.0);
-            let er = Rect::from_min_size(pos2(inner.left(), inner.top() + 16.0), vec2(inner.width() * 0.5, 40.0));
+            let er = Rect::from_min_size(pos2(inner.left(), inner.top() + 16.0), vec2((inner.width() * 0.5).min(x - 12.0 - inner.left()), 40.0));
             w::fill(&p, er.expand(4.0), &t, t.c.corner_sm, t.p.surface_sunken);
             let font = egui::FontId::new(30.0, t.display_family());
             let mut text = self.rename.as_ref().map(|r| r.1.clone()).unwrap_or_default();
@@ -878,15 +890,13 @@ impl App {
             w::put(&p, w::line(&p, &sub, w::font(12.0), t.p.ink_muted, 400.0), inner.left(), er.bottom() + 16.0);
             inner.top() + 84.0
         } else {
-            self.header(ui, inner, over, &name, &sub, false)
+            self.header(ui, Self::head_room(inner, x), over, &name, &sub, false)
         };
         // A smart playlist's rules sit between its name and its songs.
         let bottom = match smart {
             Some(i) => self.smart_rules(ui, inner, src, i, bottom + SPACE_5),
             None => bottom,
         };
-        let compact = inner.width() < 840.0;
-        let x = inner.right() - if compact { 204.0 } else { 370.0 };
         let right = self.actions(ui, "pl", pos2(x, inner.top() + 24.0), &tracks, compact);
         if let Some(pid) = id {
             let rr = Rect::from_min_size(pos2(right + 4.0, inner.top() + 24.0), vec2(36.0, 36.0));
