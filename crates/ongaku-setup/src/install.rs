@@ -270,6 +270,9 @@ pub fn uninstall(places: &Places, data: bool, job: &Shared) -> Result<(), String
 }
 
 fn uninstall_as(places: &Places, data: bool, admin: bool, job: &Shared) -> Result<(), String> {
+    if !removal_root(&places.dir.join("licenses")) || places.data.iter().any(|d| !removal_root(&d.join("Problems")) || !removal_root(&d.join("art"))) {
+        return Err("The program or data folder is linked or unreadable, so nothing was removed.".into());
+    }
     report(job, 0.05, "Removing Ongaku");
     let exe = places.exe();
     // Anyone could have put the link there, to lead an administrator's rights to a folder that isn't theirs.
@@ -704,12 +707,12 @@ mod tests {
         for data in [false, true] {
             reset();
             link(&local, &other.data[1]);
-            assert!(run(&p, data, true).unwrap().contains("couldn't be deleted"));
+            assert!(run(&p, data, true).is_err());
             assert!(list.exists() && other.data[1].join("library.db").exists());
         }
-        // The link may go. The other folder's list stays.
-        assert!(run(&p, true, false).unwrap().contains("still there"));
-        assert!(list.exists() && other.data[1].join("library.db").exists() && std::fs::symlink_metadata(&local).is_err());
+        // The link and its target stay in either mode.
+        assert!(run(&p, true, false).is_err());
+        assert!(list.exists() && other.data[1].join("library.db").exists() && std::fs::symlink_metadata(&local).is_ok());
 
         // One folder further down.
         for admin in [true, false] {
@@ -717,24 +720,60 @@ mod tests {
             std::fs::create_dir_all(&local).unwrap();
             link(&local.join("Problems"), list.parent().unwrap());
             link(&local.join("art"), &other.dir);
-            assert!(run(&p, true, admin).unwrap().contains("still there"));
-            assert!(list.exists() && other.exe().exists() && !local.exists());
+            assert!(run(&p, true, admin).is_err());
+            assert!(list.exists() && other.exe().exists() && local.exists());
             // Only the list's folder, with the library kept.
             reset();
             std::fs::create_dir_all(&local).unwrap();
             link(&local.join("Problems"), list.parent().unwrap());
-            assert!(run(&p, false, admin).unwrap().contains("still there"));
-            assert!(list.exists() && local.exists() && !local.join("Problems").exists());
+            assert!(run(&p, false, admin).is_err());
+            assert!(list.exists() && local.exists() && local.join("Problems").exists());
             // The licences.
             reset();
             fill(&p);
             let (lic, theirs) = (p.dir.join("licenses"), other.dir.join(LICENCES[0].0));
             std::fs::write(&theirs, "x").unwrap();
             link(&lic, &other.dir);
-            assert_eq!(run(&p, false, admin).unwrap(), "");
-            assert!(theirs.exists() && !p.dir.exists());
+            assert!(run(&p, false, admin).is_err());
+            assert!(theirs.exists() && p.dir.exists());
         }
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::remove_dir_all(other.dir.ancestors().nth(2).unwrap()).unwrap();
+    }
+}
+
+/// Check before closing the app, changing registration or removing any shortcuts.
+/// A missing leaf is normal. An unreadable or redirected ancestor is not.
+fn removal_root(root: &std::path::Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    removal_chain(root, |p| match std::fs::symlink_metadata(p) {
+        Ok(m) => m.is_dir() && m.file_attributes() & 0x400 == 0,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    })
+}
+fn removal_chain(root: &std::path::Path, check: impl FnMut(&std::path::Path) -> bool) -> bool {
+    use std::path::{Component, Prefix};
+    root.is_absolute() && matches!(root.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+        && root.file_name().is_some()
+        && !root.to_string_lossy().split(['/', '\\']).skip(1).any(|s| s.contains(':') || s.ends_with([' ', '.']))
+        && root.ancestors().collect::<Vec<_>>().into_iter().rev().all(check)
+}
+
+#[test]
+fn both_modes_stop_before_a_linked_root() {
+    use std::path::Path;
+    let root = Path::new(r"Q:\Sample\Books\Local");
+    assert!(removal_chain(root, |_| true));
+    for denied in root.ancestors() {
+        let mut reached = false;
+        assert!(!removal_chain(root, |p| {
+            assert!(!reached);
+            reached = p == denied;
+            !reached
+        }));
+        assert!(reached);
+    }
+    for bad in [r"relative", r"Q:\Sample\..\Local", r"Q:\Sample. \Local", r"Q:\", r"\\server\share\App"] {
+        assert!(!removal_chain(Path::new(bad), |_| true));
     }
 }
