@@ -119,6 +119,13 @@ pub fn destination() -> Result<PathBuf, String> {
     if new.try_exists().unwrap_or(true) {
         return Err("An update file is already there. Restart Ongaku before trying again.".into());
     }
+    // A folder Ongaku can't write to (Program Files) can't take a new exe: say so before downloading.
+    // create_new never truncates or follows an existing name; the empty file goes again at once.
+    if let Err(e) = std::fs::File::create_new(&new) {
+        note(Problem::UpdateSave, &e);
+        return Err(format!("Ongaku can't write to its own folder ({}). Download the new version from GitHub instead.", exe.parent().map(|p| p.display().to_string()).unwrap_or_default()));
+    }
+    let _ = std::fs::remove_file(&new);
     Ok(new)
 }
 
