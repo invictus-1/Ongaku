@@ -66,6 +66,8 @@ pub struct WindowState {
     pub size: Option<[f32; 2]>,
     pub maximized: bool,
     pub fullscreen: bool,
+    /// Closed while minimized: the size and place above are from before. Ongaku still opens
+    /// restored (the suite's rule for a start by hand; it never starts with Windows).
     pub minimized: bool,
 }
 

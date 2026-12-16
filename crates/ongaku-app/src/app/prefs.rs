@@ -813,7 +813,7 @@ impl App {
             ui,
             "remember-window",
             "Remember the window",
-            "Restore the last size and place, including minimized, maximized or full screen (F11).",
+            "Open at the size and place you left it, maximized or full screen (F11) if it was.",
             self.settings.window.remember,
         ) {
             self.settings.window.remember = !self.settings.window.remember;

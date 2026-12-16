@@ -1969,7 +1969,9 @@ impl eframe::App for App {
         self.updates_poll(ctx);
         self.ended_badly_notice();
         self.listen_tick();
-        // There may be no UI frames between minimizing and closing.
+        // There may be no UI frames between minimizing and closing. Kept so the size and place
+        // from before stay, never to reopen minimized: Ongaku is only ever started by hand, and
+        // then it opens restored (or maximized, if it was before it was minimized).
         #[cfg(windows)]
         if !self.testing && self.mini.is_none() && self.hwnd != 0 {
             use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::IsIconic};
@@ -2115,9 +2117,6 @@ impl eframe::App for App {
             self.hwnd = w.hwnd.get();
             crate::single::set_window(self.hwnd);
             ongaku_problems::at_sign_out(self.hwnd);
-            if !self.testing && self.settings.window.remember && self.settings.window.minimized {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-            }
             // The window is still hidden: it shows once this first frame is drawn.
             crate::titlebar::paint(self.hwnd, self.t.p.bg);
         }
