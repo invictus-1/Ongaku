@@ -1699,7 +1699,7 @@ impl App {
             let v = i.viewport();
             (v.inner_rect, v.outer_rect, v.maximized.unwrap_or(false), v.fullscreen.unwrap_or(false), v.minimized.unwrap_or(false))
         });
-        if minimized {
+        if minimized || self.settings.window.minimized {
             return;
         }
         let w = &mut self.settings.window;
@@ -1969,6 +1969,16 @@ impl eframe::App for App {
         self.updates_poll(ctx);
         self.ended_badly_notice();
         self.listen_tick();
+        // There may be no UI frames between minimizing and closing.
+        #[cfg(windows)]
+        if !self.testing && self.mini.is_none() && self.hwnd != 0 {
+            use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::IsIconic};
+            let down = unsafe { IsIconic(HWND(self.hwnd as _)) }.as_bool();
+            if down != self.settings.window.minimized {
+                self.settings.window.minimized = down;
+                self.save_settings();
+            }
+        }
         self.write_settings(false);
         if self.status.state == State::Playing || self.scanning.is_some() {
             ctx.request_repaint_after(Duration::from_secs(1));
@@ -2105,6 +2115,9 @@ impl eframe::App for App {
             self.hwnd = w.hwnd.get();
             crate::single::set_window(self.hwnd);
             ongaku_problems::at_sign_out(self.hwnd);
+            if !self.testing && self.settings.window.remember && self.settings.window.minimized {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
             // The window is still hidden: it shows once this first frame is drawn.
             crate::titlebar::paint(self.hwnd, self.t.p.bg);
         }
@@ -2191,20 +2204,44 @@ pub(crate) fn system_scale() -> f32 {
     unsafe { windows::Win32::UI::HiDpi::GetDpiForSystem() as f32 / 96.0 }.max(0.5)
 }
 
-/// True when a window whose top left is at `p` (points at the main screen's scale) would have its title bar on a screen:
-/// a monitor unplugged since doesn't strand the window off-screen.
-#[cfg(windows)]
-pub fn on_screen(p: [f32; 2]) -> bool {
-    use windows::Win32::Foundation::POINT;
-    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint};
-    let s = system_scale();
-    let pt = POINT { x: (p[0] * s) as i32 + 80, y: (p[1] * s) as i32 + 12 };
-    !unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONULL) }.is_invalid()
+fn fit_reopened(p: [f32; 2], size: [f32; 2], area: [f32; 4], dpi: f32, primary: f32) -> ([f32; 2], [f32; 2]) {
+    let (mut pos, mut inner) = (p, size);
+    for axis in 0..2 {
+        let frame = [20.0, 52.0][axis];
+        let room = (area[axis + 2] - area[axis]) / dpi;
+        inner[axis] = inner[axis].max([960., 640.][axis]).min((room - frame).floor().max(1.));
+        let last = (area[axis + 2] - (inner[axis] + frame) * dpi).max(area[axis]);
+        pos[axis] = (p[axis] * primary).clamp(area[axis], last) / primary;
+    }
+    (pos, inner)
 }
 
-#[cfg(not(windows))]
-pub fn on_screen(_p: [f32; 2]) -> bool {
-    true
+#[test]
+fn fit_reopened_after_display_change() {
+    let old: crate::settings::WindowState = serde_json::from_str(r#"{"maximized":true}"#).unwrap();
+    assert!(!old.minimized && old.maximized && old.remember);
+    assert_eq!(fit_reopened([6000., -1400.], [4000., 2500.], [0., 0., 1920., 1080.], 1.5, 1.5),
+        ([0., 0.], [1260., 668.]));
+    assert_eq!(fit_reopened([-1200., 10.], [1., 1.], [-1920., 0., 0., 1080.], 1., 1.5),
+        ([-1200., 10.], [960., 640.]));
+}
+
+pub fn reopen(pos: Option<[f32; 2]>, size: [f32; 2]) -> (Option<[f32; 2]>, [f32; 2]) {
+    use windows::Win32::{Foundation::POINT, Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint, MONITORINFO, GetMonitorInfoW},
+        UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI}};
+    let s = system_scale();
+    let p = pos.unwrap_or_default();
+    let pt = POINT { x: (p[0] * s) as i32 + 80, y: (p[1] * s) as i32 + 12 };
+    let monitor = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY) };
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return (None, [960., 640.]);
+    }
+    let r = info.rcWork;
+    let (mut x, mut y) = (0, 0);
+    let dpi = if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y) }.is_ok() && x > 0 { x as f32 / 96. } else { s };
+    let (p, size) = fit_reopened(p, size, [r.left as f32, r.top as f32, r.right as f32, r.bottom as f32], dpi, s);
+    (pos.map(|_| p), size)
 }
 
 /// Windows' "Animation effects" (Settings › Accessibility › Visual effects).

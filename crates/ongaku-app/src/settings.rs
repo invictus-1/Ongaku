@@ -66,11 +66,12 @@ pub struct WindowState {
     pub size: Option<[f32; 2]>,
     pub maximized: bool,
     pub fullscreen: bool,
+    pub minimized: bool,
 }
 
 impl Default for WindowState {
     fn default() -> Self {
-        Self { remember: true, pos: None, size: None, maximized: false, fullscreen: false }
+        Self { remember: true, pos: None, size: None, maximized: false, fullscreen: false, minimized: false }
     }
 }
 

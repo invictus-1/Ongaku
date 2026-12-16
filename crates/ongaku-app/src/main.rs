@@ -68,14 +68,16 @@ fn main() -> eframe::Result {
     let saved = if selftest.is_none() { settings::Settings::load().window } else { settings::WindowState::default() };
     // ONGAKU_SIZE=960x640: a self-test in a window of that size.
     let size = std::env::var("ONGAKU_SIZE").ok().filter(|_| selftest.is_some()).and_then(|s| s.split_once('x').and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?])));
+    let wanted = saved.size.filter(|_| saved.remember).or(size).unwrap_or([1280.0, 820.0]);
+    let (pos, inner) = if selftest.is_some() { (None, wanted) } else { app::reopen(saved.pos.filter(|_| saved.remember), wanted) };
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Ongaku")
-        .with_inner_size(saved.size.filter(|_| saved.remember).or(size).unwrap_or([1280.0, 820.0]))
-        .with_min_inner_size([960.0, 640.0])
+        .with_inner_size(inner)
+        .with_min_inner_size([inner[0].min(960.), inner[1].min(640.)])
         .with_drag_and_drop(true)
         .with_icon(app::window_icon());
     if saved.remember {
-        if let Some(p) = saved.pos.filter(|p| app::on_screen(*p)) {
+        if let Some(p) = pos {
             viewport = viewport.with_position(p);
         }
         viewport = viewport.with_maximized(saved.maximized).with_fullscreen(saved.fullscreen);
