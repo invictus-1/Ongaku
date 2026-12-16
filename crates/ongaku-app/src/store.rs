@@ -129,7 +129,7 @@ enum Back {
 /// Clears the library's place (see `Store::from_backup`) and puts the best backup there. An emptied
 /// library still works, so it only makes room for a backup that works too.
 fn put_back(dir: &Path, word: &str) -> std::io::Result<(Back, String)> {
-    let (file, part, bak) = (dir.join("library.db"), dir.join("library.part"), dir.join("library.bak"));
+    let (part, bak) = (dir.join("library.part"), dir.join("library.bak"));
     // If another program has yesterday's for itself, an older one mustn't win.
     if let Err(e) = patiently(|| std::fs::File::open(&bak))
         && matches!(e.raw_os_error(), Some(32 | 33))
@@ -193,26 +193,82 @@ fn put_back(dir: &Path, word: &str) -> std::io::Result<(Back, String)> {
         }
         break;
     }
+    place_library(dir, &kept, (!none).then_some(part.as_path()))?;
+    Ok((back, kept))
+}
+
+// A name that was free a moment ago might now hold another program's file.
+// MoveFileW won't replace it, on the way out or on the way back.
+fn move_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileW(from: *const u16, to: *const u16) -> i32;
+    }
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let (a, b) = (wide(from), wide(to));
+    if unsafe { MoveFileW(a.as_ptr(), b.as_ptr()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn place_library(dir: &Path, kept: &str, replacement: Option<&Path>) -> std::io::Result<()> {
     let mut moved = Vec::new();
-    for end in ["-wal", "-shm", "-journal", ""] {
-        let (from, to) = (dir.join(format!("library.db{end}")), dir.join(format!("{kept}{end}")));
-        match patiently(|| std::fs::rename(&from, &to)) {
-            Ok(()) => moved.push((from, to)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            // Cut off halfway: the files this repair moved go back, so no journal is parted from its
-            // library, and the next start tries again with all of them.
-            Err(e) => {
-                for (from, to) in moved.iter().rev() {
-                    let _ = patiently(|| std::fs::rename(to, from));
-                }
-                return Err(e);
+    let mut place = || {
+        for end in ["-wal", "-shm", "-journal", ""] {
+            let (from, to) = (dir.join(format!("library.db{end}")), dir.join(format!("{kept}{end}")));
+            match patiently(|| move_new(&from, &to)) {
+                Ok(()) => moved.push((from, to)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
             }
         }
+        if let Some(part) = replacement {
+            patiently(|| move_new(part, &dir.join("library.db")))?;
+        }
+        Ok(())
+    };
+    if let Err(e) = place() {
+        // This includes the final move. On retry the original library still tells us
+        // why the repair was needed. A failed rollback must not be reported as success.
+        let mut failure = None;
+        for (from, to) in moved.iter().rev() {
+            if let Err(err) = patiently(|| move_new(to, from)) {
+                // If the main file cannot come back, leave its journals beside it.
+                if from == &dir.join("library.db") { return Err(err); }
+                failure = Some(err);
+            }
+        }
+        return Err(failure.unwrap_or(e));
     }
-    if !none {
-        std::fs::rename(&part, &file)?;
+    Ok(())
+}
+
+#[test]
+fn final_move_failure_keeps_the_reason_and_the_whole_family() {
+    let dir = std::env::temp_dir().join(format!("ongaku-final-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let kept = "library.damaged-2.db";
+    let parts = ["", "-wal", "-shm", "-journal"];
+    std::fs::write(dir.join("library.damaged.db"), b"earlier").unwrap();
+    for end in parts {
+        std::fs::write(dir.join(format!("library.db{end}")), format!("damaged{end}")).unwrap();
     }
-    Ok((back, kept))
+    // No replacement at the final step. The first repair's file must stay untouched.
+    assert!(place_library(&dir, kept, Some(&dir.join("missing.part"))).is_err());
+    for end in parts {
+        assert_eq!(std::fs::read(dir.join(format!("library.db{end}"))).unwrap(), format!("damaged{end}").as_bytes());
+        assert!(!dir.join(format!("{kept}{end}")).exists());
+    }
+    let part = dir.join("library.part");
+    std::fs::write(&part, b"replacement").unwrap();
+    place_library(&dir, kept, Some(&part)).unwrap();
+    assert_eq!(std::fs::read(dir.join("library.db")).unwrap(), b"replacement");
+    assert_eq!(std::fs::read(dir.join("library.damaged.db")).unwrap(), b"earlier");
+    for end in parts {
+        assert_eq!(std::fs::read(dir.join(format!("{kept}{end}"))).unwrap(), format!("damaged{end}").as_bytes());
+    }
 }
 
 /// The disk or another program is in the way, and may not be the next time.
