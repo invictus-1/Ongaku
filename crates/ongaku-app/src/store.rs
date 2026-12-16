@@ -434,11 +434,39 @@ fn path_str(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
+// Only the startup connection may create or repair the library. A scanner or
+// lyrics lookup must never undo a decision to leave a failed repair alone.
+static LIBRARY_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[test]
+fn workers_wait_for_repair() {
+    let file = std::env::temp_dir().join(format!("absent-ongaku-{}.db", std::process::id()));
+    assert!(!file.exists());
+    let session = Store::worker(&file, false).unwrap();
+    assert!(session.tracks().unwrap().is_empty());
+    assert!(session.db.path().unwrap_or_default().is_empty());
+    assert!(Store::worker(&file, true).is_err());
+    assert!(!file.exists());
+}
+
 impl Store {
+    pub fn allow_workers(&self) {
+        LIBRARY_READY.store(true, std::sync::atomic::Ordering::Release);
+    }
+
     pub fn open() -> Result<Self> {
-        let dir = data_dir();
-        std::fs::create_dir_all(&dir)?;
-        Self::open_at(&dir.join("library.db"))
+        Self::worker(&data_dir().join("library.db"), LIBRARY_READY.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    fn worker(file: &Path, ready: bool) -> Result<Self> {
+        if !ready {
+            // The scanner can still display this session's tracks.
+            return Self::open_at(Path::new(":memory:"));
+        }
+        let db = Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
+        db.pragma_update(None, "synchronous", "NORMAL")?;
+        Ok(Self { db })
     }
 
     /// Opens the library at launch. The last daily backup takes its place if the file is no longer a
@@ -533,7 +561,9 @@ impl Store {
 
     /// Once a day, a backup beside the library.
     pub fn daily_backup(&self) {
-        self.daily_backup_in(&data_dir());
+        if self.db.path().is_some_and(|p| !p.is_empty()) {
+            self.daily_backup_in(&data_dir());
+        }
     }
 
     fn daily_backup_in(&self, dir: &Path) {

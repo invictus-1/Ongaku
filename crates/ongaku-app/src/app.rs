@@ -416,6 +416,9 @@ impl App {
         crate::perf::mark("hotkeys set up");
         // Before any other thread opens it: a damaged library is repaired here.
         let (store, trouble) = Store::open_or_repair(&crate::store::data_dir());
+        if let Some(library) = &store {
+            library.allow_workers();
+        }
         if let Some(msg) = trouble {
             crate::settings::note(msg);
         }
