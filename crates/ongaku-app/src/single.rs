@@ -16,7 +16,7 @@ use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW, GetMessageW, GetWindowThreadProcessId, HWND_MESSAGE, IsIconic, MSG, RegisterClassW, SMTO_ABORTIFHUNG, SW_RESTORE,
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowExW, GetMessageW, GetWindowThreadProcessId, HWND_MESSAGE, IsIconic, IsWindowVisible, MSG, RegisterClassW, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW,
     SendMessageTimeoutW, SetForegroundWindow, ShowWindowAsync, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COPYDATA, WNDCLASSW,
 };
 use windows::core::{HSTRING, PCWSTR};
@@ -116,8 +116,13 @@ unsafe extern "system" fn receive(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     let window = HWND(WINDOW.load(Ordering::Relaxed) as _);
     if !window.is_invalid() {
         unsafe {
+            // Minimized comes back; a window not shown yet (or hidden by anything) is shown, so a
+            // second start never leaves a running Ongaku out of sight. Async: this is the inbox's
+            // thread, and the window belongs to the main one.
             if IsIconic(window).as_bool() {
                 let _ = ShowWindowAsync(window, SW_RESTORE);
+            } else if !IsWindowVisible(window).as_bool() {
+                let _ = ShowWindowAsync(window, SW_SHOW);
             }
             let _ = SetForegroundWindow(window);
         }
