@@ -54,6 +54,24 @@ pub struct Scene {
 
 const FADE: f32 = 0.9;
 
+// The first frame after a zoom change can be egui's provisional square,
+// almost 15,000 pixels each way on a 150% screen. Wait for real bounds.
+fn usable_size(w: u32, h: u32, scale: f32) -> bool {
+    let (x, y) = (w as f64 * scale as f64, h as f64 * scale as f64);
+    x > 0.0 && y > 0.0 && x <= 16384.0 && y <= 16384.0 && x * y <= 64.0 * 1024.0 * 1024.0
+}
+
+#[test]
+fn skip_the_provisional_scene() {
+    assert!(!usable_size(7692, 7692, 1.95));
+    assert!(!usable_size(u32::MAX, u32::MAX, 1.0));
+    assert!(usable_size(7680, 4320, 1.0));
+    for size in 90..=130 {
+        let zoom = size as f32 / 100.;
+        assert!(usable_size((960. / zoom) as u32, (640. / zoom) as u32, zoom * 1.5));
+    }
+}
+
 impl Scene {
     pub fn new(ctx: egui::Context) -> Self {
         let (tx, wrx) = crossbeam_channel::unbounded::<Spec>();
@@ -84,6 +102,11 @@ impl Scene {
 
     /// Asks for the scene that fits; the current one stays up until the new one is ready.
     pub fn want(&mut self, ctx: &egui::Context, spec: Spec) {
+        if !usable_size(spec.w, spec.h, spec.scale) {
+            // The first layout needs one more pass even if playback is paused.
+            if self.asked.is_none() && ctx.cumulative_frame_nr() < 2 { ctx.request_repaint(); }
+            return;
+        }
         if self.asked != Some(spec) {
             self.asked = Some(spec);
             let _ = self.tx.send(spec);
