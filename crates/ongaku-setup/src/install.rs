@@ -271,7 +271,7 @@ pub fn uninstall(places: &Places, data: bool, job: &Shared) -> Result<(), String
 
 fn uninstall_as(places: &Places, data: bool, admin: bool, job: &Shared) -> Result<(), String> {
     if !removal_root(&places.dir.join("licenses")) || places.data.iter().any(|d| !removal_root(&d.join("Problems")) || !removal_root(&d.join("art"))) {
-        return Err("The program or data folder is linked or unreadable, so nothing was removed.".into());
+        return Err("Ongaku's program or data folder is a link to another place, or can't be read, so nothing was removed. Move the folder back, or remove the link, then try again.".into());
     }
     report(job, 0.05, "Removing Ongaku");
     let exe = places.exe();
@@ -323,9 +323,16 @@ fn uninstall_as(places: &Places, data: bool, admin: bool, job: &Shared) -> Resul
     Ok(())
 }
 
+/// A symbolic link or a junction. Other reparse points aren't links: a Desktop or Start menu kept
+/// in OneDrive carries one too, and its shortcuts must still be made and removed.
 fn is_link(p: &Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & 0x400 != 0)
+    std::fs::symlink_metadata(p).is_ok_and(|m| linked(&m))
+}
+
+/// Rust's `is_symlink` on Windows: a reparse point whose tag is a "name surrogate", which is what
+/// symbolic links and junctions are, and OneDrive's cloud files aren't.
+fn linked(m: &std::fs::Metadata) -> bool {
+    m.file_type().is_symlink()
 }
 
 fn local(p: &Path) -> bool {
@@ -336,9 +343,8 @@ fn local(p: &Path) -> bool {
 
 /// Every folder on the way to `file` is a real one, not a link to somewhere else.
 fn no_links(file: &Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
     local(file) && file.ancestors().skip(1).all(|d| match std::fs::symlink_metadata(d) {
-        Ok(m) => m.is_dir() && m.file_attributes() & 0x400 == 0,
+        Ok(m) => m.is_dir() && !linked(&m),
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     })
 }
@@ -610,8 +616,18 @@ mod tests {
     use super::*;
 
     fn link(at: &Path, to: &Path) {
-        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output().unwrap();
-        assert!(made.status.success(), "mklink {} -> {}: {}{}", at.display(), to.display(), String::from_utf8_lossy(&made.stdout), String::from_utf8_lossy(&made.stderr));
+        // With every test running at once, mklink now and then fails without a word: a few tries.
+        let mut made = None;
+        for _ in 0..5 {
+            let m = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output().unwrap();
+            if m.status.success() {
+                return;
+            }
+            made = Some(m);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let made = made.unwrap();
+        panic!("mklink {} -> {} ({}): {}{}", at.display(), to.display(), made.status, String::from_utf8_lossy(&made.stdout), String::from_utf8_lossy(&made.stderr));
     }
 
     /// Ongaku's folders as it leaves them.
@@ -681,8 +697,10 @@ mod tests {
         let reset = || {
             // Patiently: a file another program glances at can stay for a moment, and the link
             // made next would then find the last one still there.
-            for _ in 0..50 {
-                if std::fs::remove_dir_all(&root).is_ok() || !root.exists() {
+            // Windows can say a folder is deleted while it's still on its way out: wait until it's gone.
+            for _ in 0..100 {
+                let _ = std::fs::remove_dir_all(&root);
+                if std::fs::symlink_metadata(&root).is_err() {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
@@ -745,9 +763,8 @@ mod tests {
 /// Check before closing the app, changing registration or removing any shortcuts.
 /// A missing leaf is normal. An unreadable or redirected ancestor is not.
 fn removal_root(root: &std::path::Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
     removal_chain(root, |p| match std::fs::symlink_metadata(p) {
-        Ok(m) => m.is_dir() && m.file_attributes() & 0x400 == 0,
+        Ok(m) => m.is_dir() && !linked(&m),
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     })
 }
