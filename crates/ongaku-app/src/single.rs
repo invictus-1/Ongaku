@@ -32,6 +32,8 @@ const MOST: u32 = 256 * 1024;
 static INBOX: OnceLock<(Sender<PathBuf>, egui::Context)> = OnceLock::new();
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static CLOSED: AtomicBool = AtomicBool::new(false);
+/// Held while a start is taken in, and by `close`: once `close` returns, nothing more arrives.
+static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Test runs with their own data folder don't meet the real Ongaku.
 fn name() -> HSTRING {
@@ -96,9 +98,24 @@ pub fn set_window(hwnd: isize) {
     WINDOW.store(hwnd, Ordering::Relaxed);
 }
 
-/// This Ongaku is going: the next one opens its files itself.
+/// This Ongaku is going: the next one opens its files itself. A start being taken in finishes
+/// first, so whatever arrived is in the channel when this returns (see `pass_on`).
 pub fn close() {
+    let _taking = GATE.lock().unwrap_or_else(|e| e.into_inner());
     CLOSED.store(true, Ordering::Relaxed);
+}
+
+/// What arrived while this Ongaku was closing goes to a new one, which waits until this one has
+/// saved and gone (see `handed_over`). Without it a start made just as the window closed was
+/// lost: no Ongaku at all.
+pub fn pass_on(arrived: Vec<PathBuf>) {
+    if arrived.is_empty() {
+        return;
+    }
+    let args: Vec<PathBuf> = arrived.into_iter().filter(|p| p.as_os_str() != SHOW).collect();
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = ongaku_problems::quietly(|| std::process::Command::new(exe).args(args).spawn());
+    }
 }
 
 unsafe extern "system" fn receive(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -108,6 +125,7 @@ unsafe extern "system" fn receive(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     // Windows has copied the sender's data into this process, as long as it says.
     let Some(data) = (unsafe { (l.0 as *const COPYDATASTRUCT).as_ref() }) else { return LRESULT(0) };
     let fits = data.dwData == TAG && !data.lpData.is_null() && data.cbData % 2 == 0 && data.cbData <= MOST;
+    let _taking = GATE.lock().unwrap_or_else(|e| e.into_inner());
     let Some((to, ctx)) = INBOX.get().filter(|_| fits && !CLOSED.load(Ordering::Relaxed)) else { return LRESULT(0) };
     let text = unsafe { std::slice::from_raw_parts(data.lpData as *const u16, data.cbData as usize / 2) };
     for part in text.split(|&c| c == 0).filter(|p| !p.is_empty()) {

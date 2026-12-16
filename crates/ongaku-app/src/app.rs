@@ -1368,6 +1368,11 @@ impl App {
                 }
             }
         }
+        // Closing: no more starts are taken in, and what came is left for on_exit to pass on.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            crate::single::close();
+            return;
+        }
         self.to_open.extend(self.inbox.try_iter());
         if self.loaded && !self.to_open.is_empty() {
             let open = std::mem::take(&mut self.to_open);
@@ -2192,7 +2197,11 @@ impl eframe::App for App {
         // The window's last size and place are in the settings, changed or not.
         self.save_settings();
         crate::single::close();
+        let arrived: Vec<PathBuf> = self.inbox.try_iter().collect();
         self.save_all();
+        if !self.testing {
+            crate::single::pass_on(arrived);
+        }
     }
 }
 
