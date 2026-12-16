@@ -335,7 +335,7 @@ impl App {
         self.save_all();
         let (Ok(start), Some(d)) = (std::env::current_exe(), &mut self.updates.download) else { return };
         // It may have waited a while for the click: still the file that was checked?
-        let placed = if update::unchanged(&file, &d.asset) {
+        let placed = if update::checked(&file, &d.asset).is_some() {
             update::swap(&file, &start)
         } else {
             note(Problem::UpdateDamaged, Detail::None);
@@ -345,6 +345,16 @@ impl App {
             d.done = Some(Err(e));
             return;
         }
+        // A rename needs the first handle released. Recheck the installed path and keep
+        // this second handle until Windows has opened the new program.
+        let Some(_held) = update::checked(&start, &d.asset) else {
+            note(Problem::UpdateDamaged, Detail::None);
+            let restored = std::fs::rename(start.with_extension("exe.old"), &start).is_ok();
+            let why = if restored { "The update could not be verified. The old version is back." }
+                else { "The update could not be verified or rolled back. Leave Ongaku open and reinstall from the release page." };
+            d.done = Some(Err(why.into()));
+            return;
+        };
         // The new one opens its own window instead of handing over to this one.
         crate::single::close();
         match crate::shell::start(&start) {

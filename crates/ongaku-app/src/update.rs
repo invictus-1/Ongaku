@@ -115,11 +115,10 @@ pub fn latest() -> Result<Option<Release>, String> {
 pub fn destination() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let new = exe.with_extension("exe.new");
-    // A folder Ongaku can't write to (Program Files) can't take a new exe.
-    std::fs::write(&new, b"").map_err(|e| {
-        note(Problem::UpdateSave, &e);
-        format!("Ongaku can't write to its own folder ({}). Download the new version from GitHub instead.", exe.parent().map(|p| p.display().to_string()).unwrap_or_default())
-    })?;
+    // Never truncate a previous download or a link while checking the destination.
+    if new.try_exists().unwrap_or(true) {
+        return Err("An update file is already there. Restart Ongaku before trying again.".into());
+    }
     Ok(new)
 }
 
@@ -148,7 +147,7 @@ pub fn download(a: &Asset, version: &str, dest: &Path, progress: &AtomicU64) -> 
         return Err("the download isn't signed by Ongaku's maker, so it was thrown away".into());
     }
     let save = || -> std::io::Result<()> {
-        let mut f = std::fs::File::create(dest)?;
+        let mut f = std::fs::File::create_new(dest)?;
         std::io::Write::write_all(&mut f, &body)?;
         // On the disk before it takes the old one's place.
         f.sync_all()
@@ -185,9 +184,38 @@ fn base64(text: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// The file is still the one that was checked when it was downloaded.
-pub fn unchanged(file: &Path, a: &Asset) -> bool {
-    std::fs::read(file).ok().and_then(|b| crate::net::sha256(&b)).as_ref() == Some(&a.sha256)
+/// Pin the file and containing directory. Read through the held handle, comparing
+/// with the very digest matched by the signed bytes in download().
+pub fn checked(file: &Path, a: &Asset) -> Option<(std::fs::File, std::fs::File)> {
+    use std::io::Read;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const OPEN_REPARSE_POINT: u32 = 0x00200000;
+    const BACKUP_SEMANTICS: u32 = 0x02000000;
+    let dir = std::fs::File::options().access_mode(0).share_mode(3)
+        .custom_flags(OPEN_REPARSE_POINT | BACKUP_SEMANTICS).open(file.parent()?).ok()?;
+    let folder = dir.metadata().ok()?;
+    if !folder.is_dir() || folder.file_attributes() & 0x400 != 0 { return None; }
+    let exe = std::fs::File::options().read(true).share_mode(1).custom_flags(OPEN_REPARSE_POINT).open(file).ok()?;
+    let m = exe.metadata().ok()?;
+    if !m.is_file() || m.file_attributes() & 0x400 != 0 || m.len() != a.size || a.size > MOST { return None; }
+    let mut bytes = Vec::new();
+    (&exe).take(MOST + 1).read_to_end(&mut bytes).ok()?;
+    (crate::net::sha256(&bytes)? == a.sha256).then_some((dir, exe))
+}
+
+#[test]
+fn keep_checked_bytes_still() {
+    let dir = std::env::temp_dir().join(format!("ongaku-checked-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("sample.bin");
+    std::fs::write(&path, b"demo").unwrap();
+    let mut a = Asset { name: String::new(), url: String::new(), size: 4, sha256: crate::net::sha256(b"demo").unwrap() };
+    let held = checked(&path, &a).unwrap();
+    assert!(std::fs::File::options().write(true).open(&path).is_err());
+    drop(held);
+    assert!(std::fs::File::options().write(true).open(&path).is_ok());
+    a.sha256 = crate::net::sha256(b"test").unwrap();
+    assert!(checked(&path, &a).is_none());
 }
 
 /// Puts a downloaded exe in `exe`'s place, keeping the running one as `.exe.old` (Windows lets a
