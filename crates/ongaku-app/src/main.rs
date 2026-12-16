@@ -7,7 +7,8 @@
 //! already running, it does that and this one leaves (see single.rs).
 //!
 //! Environment: ONGAKU_SELFTEST=<dir> renders every theme, writes screenshots and timings to
-//! <dir>, and exits. ONGAKU_THEME=<id> starts in that theme.
+//! <dir>, and exits (ONGAKU_SIZE=<w>x<h> sets its window, ONGAKU_LOOK_SIZE=<90 to 130> its
+//! interface size). ONGAKU_THEME=<id> starts in that theme.
 
 mod app;
 mod art;

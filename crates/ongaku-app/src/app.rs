@@ -369,6 +369,12 @@ impl App {
         {
             settings.book_roots = std::env::split_paths(&b).collect();
         }
+        // And takes its pictures at ONGAKU_LOOK_SIZE percent (90 to 130).
+        if selftest.is_some()
+            && let Some(size) = std::env::var("ONGAKU_LOOK_SIZE").ok().and_then(|s| s.parse::<u32>().ok())
+        {
+            settings.look.size = size.clamp(90, 130);
+        }
         if let Some(id) = std::env::var("ONGAKU_THEME").ok().filter(|_| selftest.is_none()) {
             settings.theme = id;
         }
