@@ -91,7 +91,7 @@ ongaku.exe
 5. **Make it yours**: settings, custom themes, hotkeys, mini-player, EQ.
    *Done* (first pass):
    - **Settings page** (sidebar › Settings, Ctrl+Comma), in six sections:
-     - *Appearance*: the theme (built in or custom), Match Windows with a light and a dark theme, layout, visualizer (any theme's, or off), the Deck strip, glow (on, soft, off), scene (full, still, plain), scene follows the album, glass (clear, frosted, solid), an accent colour, density (compact rows) and interface size (90–130%).
+     - *Appearance*: the theme (built in or custom), Plain background (the twelve main themes without their drawn scenes; the extra themes keep theirs), Match Windows with a light and a dark theme, layout, visualizer (any theme's, or off), the Deck strip, glow (on, soft, off), scene (full, still, plain), scene follows the album, glass (clear, frosted, solid), an accent colour, density (compact rows) and interface size (90–130%).
      - *Playback*: output device, exclusive mode, what is playing now and what stands between it and bit-perfect, ReplayGain (off, track, album) and a pre-amp.
      - *Equalizer*: the design's Equalizer, with presets.
      - *Audiobooks*: back and forward amounts (also used by the media keys), rewind on resume, and the starting speed for new books.

@@ -1080,7 +1080,7 @@ impl App {
                         w::fill(p, r, &th, th.c.corner, th.p.surface);
                         let picture = Rect::from_min_max(r.min + vec2(9.0, 9.0), pos2(r.right() - 9.0, r.top() + 100.0));
                         crate::scene::scene_card(p, picture, &th, hover);
-                        if resp.hovered() && motion::full() && self.settings.look.scene == crate::settings::SceneMode::Full {
+                        if resp.hovered() && motion::full() && self.settings.look.scene_for(&th) == crate::settings::SceneMode::Full {
                             let clip = p.with_clip_rect(p.clip_rect().intersect(picture));
                             crate::scene::paint_live(&clip, picture, &th, self.time, true, false);
                         }

@@ -2034,7 +2034,7 @@ impl eframe::App for App {
         let playing = self.status.state == State::Playing;
         let t = self.t;
         crate::motion::set(crate::motion::Feel::of(t.scene), if self.os_motion { self.settings.look.motion } else { crate::settings::Motion::Off });
-        let mode = self.settings.look.scene;
+        let mode = self.settings.look.scene_for(&t);
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         let live = mode == crate::settings::SceneMode::Full && self.mini.is_none() && scene::has_live(&t) && crate::motion::full() && !minimized;
         // The scene keeps moving with the music paused, on every page, unless motion is turned

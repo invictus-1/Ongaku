@@ -7,6 +7,7 @@ Ongaku is meant to be customized, and every option is cheap. A change applies in
 | Setting | Options | Default |
 | --- | --- | --- |
 | Theme | the eight themes, or *Match Windows* (a light and a dark theme of your choice) | Studio |
+| Plain background | The twelve main themes show only their colours, without the drawn scene. The extra themes keep theirs | Off |
 | Layout | **Modern** (sidebar, view, player bar) or **Deck** (art panel, playlist, playlist tabs, visualizer strip, big transport) | Modern |
 | Visualizer | Theme default, Bars, LED segments, Peaks, Line, Rain, Mirror, Off | Theme default |
 | Visualizer strip | On or off, height 48–120px, above or below the transport | On in Deck |

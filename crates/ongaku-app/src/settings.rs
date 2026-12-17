@@ -185,11 +185,21 @@ pub struct Look {
     /// Interface size, in percent (90 to 130).
     pub size: u32,
     pub motion: Motion,
+    /// The twelve main themes show only their colours, without the drawn scene. The extra
+    /// themes keep theirs.
+    pub plain_background: bool,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { visualizer: VizPick::Theme, strip: true, glow: Glow::On, scene: SceneMode::Full, follow_album: true, glass: Glass::Frosted, accent: None, compact: false, size: 100, motion: Motion::Full }
+        Self { visualizer: VizPick::Theme, strip: true, glow: Glow::On, scene: SceneMode::Full, follow_album: true, glass: Glass::Frosted, accent: None, compact: false, size: 100, motion: Motion::Full, plain_background: false }
+    }
+}
+
+impl Look {
+    /// The scene as theme `t` shows it: plain for a main theme while Plain background is on.
+    pub fn scene_for(&self, t: &crate::theme::Theme) -> SceneMode {
+        if self.plain_background && t.is_main() { SceneMode::Plain } else { self.scene }
     }
 }
 
@@ -666,5 +676,45 @@ mod tests {
         assert_eq!(Settings::load_from(&d), Settings::default());
         assert!(d.join("settings.json.bad").exists(), "a broken file is kept aside, not overwritten");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn plain_background_is_kept_and_off_in_an_older_file() {
+        let d = temp("plain");
+        let mut s = Settings::default();
+        assert!(!s.look.plain_background, "off unless turned on");
+        s.look.plain_background = true;
+        s.save_to(&d);
+        assert!(Settings::load_from(&d).look.plain_background);
+        // A file from before the switch: no such field, in a look that has others.
+        std::fs::write(d.join("settings.json"), r#"{ "theme": "club", "look": { "scene": "still", "glass": "clear" } }"#).unwrap();
+        let old = Settings::load_from(&d);
+        assert_eq!((old.theme.as_str(), old.look.scene, old.look.glass), ("club", SceneMode::Still, Glass::Clear));
+        assert!(!old.look.plain_background);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn plain_background_leaves_the_extra_themes_their_scenes() {
+        use crate::theme::{EXTRA_FROM, THEME_COUNT, Theme};
+        let mut look = Look::default();
+        for t in Theme::all() {
+            assert_eq!(look.scene_for(&t), SceneMode::Full, "{}: off changes nothing", t.id);
+        }
+        look.plain_background = true;
+        for i in 0..EXTRA_FROM {
+            assert_eq!(look.scene_for(&Theme::get(i)), SceneMode::Plain, "{}", Theme::get(i).id);
+        }
+        for i in EXTRA_FROM..THEME_COUNT {
+            assert_eq!(look.scene_for(&Theme::get(i)), SceneMode::Full, "{}", Theme::get(i).id);
+        }
+        // Your own themes go by the scene they paint.
+        let own = |i: usize| Theme { index: THEME_COUNT, ..Theme::get(i) };
+        assert_eq!(look.scene_for(&own(6)), SceneMode::Plain);
+        assert_eq!(look.scene_for(&own(EXTRA_FROM)), SceneMode::Full);
+        // An extra theme still follows the Scene choice.
+        look.scene = SceneMode::Still;
+        assert_eq!(look.scene_for(&Theme::get(EXTRA_FROM)), SceneMode::Still);
+        assert_eq!(look.scene_for(&Theme::get(0)), SceneMode::Plain);
     }
 }

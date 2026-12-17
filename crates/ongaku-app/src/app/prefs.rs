@@ -223,6 +223,9 @@ impl App {
             }
         }
         ui.add_space(SPACE_2);
+        if self.toggle_row(ui, "plain-background", "Plain background", "The twelve main themes show only their colours, without the drawn scene. Extra themes keep theirs.", self.settings.look.plain_background) {
+            self.settings.look.plain_background = !self.settings.look.plain_background;
+        }
         if self.toggle_row(ui, "match-windows", "Match Windows", "Follow Windows' light or dark mode with the two themes below.", self.settings.match_windows) {
             self.settings.match_windows = !self.settings.match_windows;
         }

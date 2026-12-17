@@ -122,6 +122,11 @@ impl Theme {
         (0..THEME_COUNT).map(Self::get)
     }
 
+    /// One of the twelve main themes, or a theme of your own that paints one of their scenes.
+    pub fn is_main(&self) -> bool {
+        THEME_IDS[..EXTRA_FROM].contains(&self.scene)
+    }
+
     /// Light themes need darker shadows, not lighter glows.
     pub fn is_light(&self) -> bool {
         luminance(self.p.bg) > 0.5
