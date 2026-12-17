@@ -20,9 +20,12 @@ impl App {
         let side = Rect::from_min_size(win.min, vec2(SIDEBAR_W, win.height() - PLAYERBAR_H));
         let bar = Rect::from_min_max(pos2(win.left(), win.bottom() - PLAYERBAR_H), win.max);
         let main = Rect::from_min_max(pos2(side.right(), win.top()), pos2(win.right(), bar.top()));
-        w::glass(&painter, src, side, &t, 0.0, false);
+        // Straight corners where they meet the window's edge: cut ones show slivers of the scene.
+        let mut flat = t;
+        flat.c.chamfer = 0.0;
+        w::glass(&painter, src, side, &flat, 0.0, false);
         painter.line_segment([pos2(side.right() - 0.5, side.top()), pos2(side.right() - 0.5, side.bottom())], egui::Stroke::new(1.0, t.p.line));
-        w::glass(&painter, src, bar, &t, 0.0, false);
+        w::glass(&painter, src, bar, &flat, 0.0, false);
         painter.line_segment([pos2(bar.left(), bar.top() + 0.5), pos2(bar.right(), bar.top() + 0.5)], egui::Stroke::new(1.0, t.p.line));
         self.sidebar(ui, side);
         self.main_view(ui, main, src);
@@ -266,6 +269,12 @@ impl App {
         let screen = ui.ctx().content_rect();
         let art = crate::scene::ceiling(&self.t, screen.height());
         let hero = matches!(self.view, View::Album(a) if a < self.lib.albums.len());
+        // Protect headings drawn directly on the scene, including their right-hand tools.
+        if !hero && src.tex.is_some() {
+            let top = Rect::from_min_size(r.min, vec2(r.width(), inner.top() - r.top() + 128.0));
+            let wash = alpha(self.t.p.bg, 0.91);
+            crate::scene::vgradient(ui.painter(), top, &[(0.0, wash), (0.72, wash), (1.0, egui::Color32::TRANSPARENT)]);
+        }
         let inner = if art > 0.0 && !hero { Rect::from_min_max(pos2(inner.left(), inner.top().max(screen.top() + art + 6.0)), inner.max) } else { inner };
         let book_view = matches!(self.view, View::Shelf | View::Book(_) | View::Bookmarks);
         if self.lib.tracks.is_empty() && !matches!(self.view, View::Themes | View::Settings | View::Stats | View::Wrapped(_)) && !(book_view && self.loaded) {
@@ -700,6 +709,8 @@ impl App {
             }
         }
         let al = &self.lib.albums[a];
+        let caption = Rect::from_min_size(pos2(at.x - 4.0, art.bottom() + 4.0), vec2(tile + 8.0, 44.0));
+        w::fill(&p, caption, &t, t.c.corner_sm, alpha(t.p.surface, 0.95));
         let title = w::line(&p, &al.title, w::font_sb(14.0), t.p.ink, tile);
         let full = title.elided;
         w::put(&p, title, at.x, art.bottom() + 8.0 + 10.0);
@@ -973,7 +984,7 @@ impl App {
         let short = n_songs > 0 && inner.height() < 510.0;
         if !artists.is_empty() {
             y += if short { 4.0 } else { 16.0 };
-            w::overline(&p, &t, "Artists", inner.left(), y + 7.0);
+            w::scene_label(&p, &t, "Artists", inner.left(), y + 6.0, 0.0);
             y += 20.0;
             let mut x = inner.left();
             for &a in artists.iter().take(12) {
@@ -998,7 +1009,7 @@ impl App {
         }
         if !albums.is_empty() {
             y += if short { 6.0 } else { 16.0 };
-            w::overline(&p, &t, "Albums", inner.left(), y + 7.0);
+            w::scene_label(&p, &t, "Albums", inner.left(), y + 6.0, 0.0);
             y += 20.0;
             let tile = if short { (inner.height() - 335.0).clamp(48.0, 112.0) } else { 112.0 };
             let fit = (((inner.width() + SPACE_3) / (tile + SPACE_3)).floor() as usize).max(1);
@@ -1046,49 +1057,58 @@ impl App {
         ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
             egui::ScrollArea::vertical().id_salt("themes").auto_shrink(false).show(ui, |ui| {
                 let all = self.themes.clone();
-                let per_row = if inner.width() < 800.0 { 3 } else { 4usize };
-                let ch = 132.0;
-                let rows = all.len().div_ceil(per_row) as f32;
-                let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows * (ch + gap)), Sense::hover());
-                let inner = area.shrink2(vec2(1.0, 0.0));
-                let top = area.top() + 1.0;
-                let cw = (inner.width() - gap * (per_row - 1) as f32) / per_row as f32;
-                for (i, th) in all.into_iter().enumerate() {
-                    let (row, col) = (i / per_row, i % per_row);
-                    let r = Rect::from_min_size(pos2(inner.left() + col as f32 * (cw + gap), top + row as f32 * (ch + gap)), vec2(cw, ch));
-                    let resp = ui.interact(r, ui.scope_id().with(("theme", i)), Sense::click());
-                    w::hover_cursor(ui, &resp);
-                    let p = ui.painter();
-                    // The card in its own shape, with a band of its colours along the top.
-                    let part = |x0: f32, y0: f32, x1: f32, y1: f32, c| {
-                        let clip = Rect::from_min_max(pos2(x0, y0), pos2(x1, y1)).intersect(p.clip_rect());
-                        w::fill(&p.with_clip_rect(clip), r, &th, th.c.corner, c);
-                    };
-                    part(r.left(), r.top() + 6.0, r.right(), r.bottom(), th.p.bg);
-                    let sw = r.width() / 4.0;
-                    for (k, c) in [th.p.accent, th.p.viz_mid, th.p.book, th.p.viz_peak].into_iter().enumerate() {
-                        let x = r.left() + k as f32 * sw;
-                        part(x, r.top(), x + sw, r.top() + 6.0, c);
+                let per_row = ((inner.width() + gap) / (206.0 + gap)).floor().clamp(1.0, 5.0) as usize;
+                // Low enough that the next section's heading shows in a window of the usual size.
+                let ch = 182.0;
+                let cw = (ui.available_width() - 2.0 - gap * (per_row - 1) as f32) / per_row as f32;
+                for (heading, range) in theme::sections(all.len()) {
+                    if !heading.is_empty() {
+                        let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+                        w::scene_label(ui.painter(), &t, heading, hr.left() + 1.0, hr.bottom() - 18.0, 194.0);
                     }
-                    let card = Rect::from_min_max(pos2(r.left() + 12.0, r.top() + 18.0), r.max - vec2(12.0, 12.0));
-                    w::fill(p, card, &th, th.c.corner_sm, th.p.surface);
-                    w::display(p, &th, th.name, 17.0, card.left() + 12.0, card.top() + 10.0, card.width() - 24.0, th.p.ink);
-                    let sub = w::line(p, THEME_NOTES.get(i).copied().unwrap_or("Your theme"), w::font(12.0), th.p.ink_muted, card.width() - 24.0);
-                    w::put(p, sub, card.left() + 12.0, card.top() + 46.0);
-                    let cy = card.bottom() - 22.0;
-                    p.circle_filled(pos2(card.left() + 24.0, cy), 12.0, th.p.accent);
-                    self.icons.paint(ui.ctx(), p, "play", Rect::from_center_size(pos2(card.left() + 25.0, cy), vec2(12.0, 12.0)), 12.0, th.p.on_accent);
-                    let track = Rect::from_min_max(pos2(card.left() + 46.0, cy - 2.0), pos2(card.right() - 12.0, cy + 2.0));
-                    p.rect_filled(track, 2.0, th.p.surface_sunken);
-                    p.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * 0.42, 4.0)), 2.0, th.p.accent);
-                    let edge = if th.index == self.base.index { egui::Stroke::new(2.0, t.p.focus) } else if resp.hovered() { egui::Stroke::new(1.0, t.p.line_strong) } else { egui::Stroke::new(1.0, t.p.line) };
-                    let pts = w::outline(r, th.c.corner, th.c.chamfer);
-                    let mut closed = pts.clone();
-                    closed.push(pts[0]);
-                    p.add(egui::Shape::line(closed, edge));
-                    let resp = if i < 10 { resp.on_hover_text(format!("Ctrl {}", (i + 1) % 10)) } else { resp };
-                    if resp.clicked() {
-                        pick = Some(i);
+                    let rows = range.len().div_ceil(per_row) as f32;
+                    let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows * (ch + gap)), Sense::hover());
+                    for (n, i) in range.enumerate() {
+                        let th = all[i];
+                        let (row, col) = (n / per_row, n % per_row);
+                        let r = Rect::from_min_size(pos2(area.left() + 1.0 + col as f32 * (cw + gap), area.top() + 1.0 + row as f32 * (ch + gap)), vec2(cw, ch));
+                        let resp = ui.interact(r, ui.scope_id().with(("theme", i)), Sense::click());
+                        w::hover_cursor(ui, &resp);
+                        let p = ui.painter();
+                        if !p.clip_rect().intersects(r) { continue; }
+                        let hover = motion::hover(ui.ctx(), resp.id.with("art"), resp.hovered());
+                        w::fill(p, r, &th, th.c.corner, th.p.surface);
+                        let picture = Rect::from_min_max(r.min + vec2(9.0, 9.0), pos2(r.right() - 9.0, r.top() + 100.0));
+                        crate::scene::scene_card(p, picture, &th, hover);
+                        if resp.hovered() && motion::full() && self.settings.look.scene == crate::settings::SceneMode::Full {
+                            let clip = p.with_clip_rect(p.clip_rect().intersect(picture));
+                            crate::scene::paint_live(&clip, picture, &th, self.time, true, false);
+                        }
+                        let x = r.left() + 14.0;
+                        let y = picture.bottom() + 8.0;
+                        w::display(p, &th, th.name, 17.0, x, y, r.width() - 58.0, th.p.ink);
+                        let sub = w::line(p, THEME_NOTES.get(i).copied().unwrap_or("Your theme"), w::font(12.0), th.p.ink_muted, r.width() - 28.0);
+                        w::put(p, sub, x, y + 34.0);
+                        // The mini transport keeps both media colours visible. Its progress follows hover.
+                        let cy = r.bottom() - 17.0;
+                        p.circle_filled(pos2(x + 8.0, cy), 8.0, th.p.accent);
+                        self.icons.paint(ui.ctx(), p, "play", Rect::from_center_size(pos2(x + 8.5, cy), vec2(9.0, 9.0)), 9.0, th.p.on_accent);
+                        let track = Rect::from_min_max(pos2(x + 24.0, cy - 2.0), pos2(r.right() - 36.0, cy + 2.0));
+                        p.rect_filled(track, 2.0, th.p.line);
+                        p.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * (0.36 + 0.32 * hover), 4.0)), 2.0, th.p.accent);
+                        p.circle_filled(pos2(r.right() - 20.0, cy), 4.0, th.p.book);
+                        if th.index == self.base.index {
+                            self.icons.paint(ui.ctx(), p, "check", Rect::from_center_size(pos2(r.right() - 22.0, y + 11.0), vec2(16.0, 16.0)), 16.0, th.p.accent_ink);
+                        }
+                        let edge = if th.index == self.base.index { egui::Stroke::new(2.0, t.p.focus) } else if resp.hovered() { egui::Stroke::new(1.0, t.p.line_strong) } else { egui::Stroke::new(1.0, t.p.line) };
+                        let pts = w::outline(r, th.c.corner, th.c.chamfer);
+                        let mut closed = pts.clone();
+                        closed.push(pts[0]);
+                        p.add(egui::Shape::line(closed, edge));
+                        let resp = if i < 10 { resp.on_hover_text(format!("Ctrl {}", (i + 1) % 10)) } else { resp };
+                        if resp.clicked() {
+                            pick = Some(i);
+                        }
                     }
                 }
             });
@@ -1431,18 +1451,24 @@ fn outline_box(p: &egui::Painter, r: Rect, t: &Theme) {
 }
 
 pub(crate) const THEME_NOTES: [&str; theme::THEME_COUNT] = [
-    "Dark and quiet, for long sessions",
-    "Paper, ink and ruled lines",
-    "A hi-fi front panel, phosphor green",
-    "Warm tape, cream and orange",
-    "Black, white and a laser",
-    "Coffee house, lamplight, wood",
-    "A city at night in the rain",
-    "Sunset grid, neon and chrome",
-    "A cabin fire on a snowy night",
-    "A late-night room over a rainy city",
-    "A ramen stall under the neon",
-    "The city passing the last train home",
+    "Signal lights after midnight",
+    "Ink, paper and an indigo LP",
+    "A phosphor display warming up",
+    "A sunlit strip of analogue tape",
+    "Lasers in a concrete hall",
+    "Coffee and a jazz record",
+    "Rain below the red signal",
+    "A drive along the neon coast",
+    "Snow outside, firelight within",
+    "A cat asleep above the city",
+    "A lantern-lit ramen counter",
+    "Passing lights on the way home",
+    "Pixel lanterns over the canal",
+    "A pixel summer in rural Japan",
+    "Pixel rooftops at 1 AM",
+    "A pixel station above the rings",
+    "Foam, sails and a red sun",
+    "Morning among the camellias",
 ];
 
 /// `.og-hero` glass: solid on the left, fading out over the right half.

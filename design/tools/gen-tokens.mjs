@@ -15,63 +15,68 @@ const themes = [
   { id: 'kissa', name: 'Kissa' },
   { id: 'netrunner', name: 'Netrunner' },
   { id: 'synthwave', name: 'Synthwave' },
-  // Cozy: a cabin fire; a late-night room over a rainy city; a ramen stall under neon; the last train home.
   { id: 'hearth', name: 'Hearth' },
   { id: 'lofi', name: 'Lo-fi' },
   { id: 'yatai', name: 'Yatai' },
   { id: 'train', name: 'Last train' },
+  { id: 'canal', name: 'Jiangnan' },
+  { id: 'satoyama', name: 'Satoyama' },
+  { id: 'metro', name: 'Night Shift' },
+  { id: 'orbit', name: 'Orbital' },
+  { id: 'tide', name: 'Sea of Ink' },
+  { id: 'garden', name: 'Glasshouse' },
 ];
 
 // name: [usage, {theme: value}]
 const P = {
   bg:               ['App background behind every view; the ground for the library grid and lists.',
-    { studio: '#0e0f12', liner: '#f3efe6', hifi: '#060809', cassette: '#eee3cc', club: '#050505', kissa: '#1a120d', netrunner: '#08121a', synthwave: '#110a22', hearth: '#1b100c', lofi: '#15132a', yatai: '#0c0d18', train: '#0a1020' }],
+    { studio: '#101215', liner: '#f6efe3', hifi: '#070e10', cassette: '#f5e7cf', club: '#080909', kissa: '#1b100b', netrunner: '#090e1b', synthwave: '#130a25', hearth: '#1c100e', lofi: '#16142c', yatai: '#100d20', train: '#091223', canal: '#061423', satoyama: '#eef5e6', metro: '#0e0b27', orbit: '#0e1029', tide: '#f0f2ee', garden: '#ecf3e9' }],
   surface:          ['Sidebar, player bar and side panels: one step off `bg`.',
-    { studio: '#15171b', liner: '#faf7f0', hifi: '#0d1112', cassette: '#f6eddb', club: '#0e0e0f', kissa: '#22180f', netrunner: '#0d1a24', synthwave: '#190f30', hearth: '#23150f', lofi: '#1c1934', yatai: '#121423', train: '#0f172b' }],
+    { studio: '#191c20', liner: '#fcf7ef', hifi: '#0e1718', cassette: '#fdf2dd', club: '#111212', kissa: '#241811', netrunner: '#101928', synthwave: '#1c1031', hearth: '#261712', lofi: '#1f1b38', yatai: '#181528', train: '#101c31', canal: '#0c1f30', satoyama: '#f7fbee', metro: '#171332', orbit: '#171933', tide: '#f9faf4', garden: '#f8faf2' }],
   'surface-raised': ['Cards, menus, popovers, the now-playing art frame. Never nest raised in raised.',
-    { studio: '#1e2127', liner: '#ffffff', hifi: '#151b1d', cassette: '#fffaef', club: '#18181a', kissa: '#2d2117', netrunner: '#142636', synthwave: '#241743', hearth: '#2e1c14', lofi: '#262245', yatai: '#1b1d31', train: '#172238' }],
+    { studio: '#22262c', liner: '#fffdfa', hifi: '#142125', cassette: '#fffbf2', club: '#1b1c1e', kissa: '#302117', netrunner: '#192536', synthwave: '#281943', hearth: '#302018', lofi: '#2a2446', yatai: '#211e36', train: '#192741', canal: '#152c40', satoyama: '#fffff8', metro: '#231e46', orbit: '#212443', tide: '#fffff9', garden: '#fffffb' }],
   'surface-sunken': ['Seek and volume tracks, input wells, the EQ field.',
-    { studio: '#08090b', liner: '#e6dfd1', hifi: '#020303', cassette: '#e8dcc3', club: '#000000', kissa: '#110b07', netrunner: '#050b10', synthwave: '#0a0617', hearth: '#120a07', lofi: '#0d0b1c', yatai: '#06070e', train: '#050912' }],
+    { studio: '#090b0e', liner: '#ece3d3', hifi: '#030707', cassette: '#efe1c6', club: '#030405', kissa: '#100905', netrunner: '#050a11', synthwave: '#0b0519', hearth: '#130b09', lofi: '#0e0c21', yatai: '#080612', train: '#060b16', canal: '#030d18', satoyama: '#e2eddc', metro: '#07061a', orbit: '#07091c', tide: '#e0e9e4', garden: '#e2ebdc' }],
   line:             ['Hairlines between rows and panels. Decorative only: never the sole edge of a control.',
-    { studio: '#272a31', liner: '#ddd5c5', hifi: '#1f2a2d', cassette: '#d6c6a4', club: '#262629', kissa: '#3e2f23', netrunner: '#1c3445', synthwave: '#33235a', hearth: '#432a1e', lofi: '#312b55', yatai: '#262944', train: '#1f2c47' }],
+    { studio: '#35373b', liner: '#e1dcd5', hifi: '#2b3334', cassette: '#e1d8c5', club: '#2e2f2f', kissa: '#3e342e', netrunner: '#2d3542', synthwave: '#372d4a', hearth: '#40332f', lofi: '#3a3750', yatai: '#343142', train: '#2d374a', canal: '#293a49', satoyama: '#dce0d4', metro: '#33304b', orbit: '#33354c', tide: '#dedfd9', garden: '#dddfd8' }],
   'line-strong':    ['Control edges (inputs, switch tracks, unchecked boxes): at least 3:1 on `surface` and `surface-raised`.',
-    { studio: '#6b7280', liner: '#8c8273', hifi: '#4f7c78', cassette: '#87704f', club: '#6e6e74', kissa: '#8a7058', netrunner: '#4a7d9b', synthwave: '#7d68b8', hearth: '#9a7660', lofi: '#7f76b6', yatai: '#71749f', train: '#6580ad' }],
+    { studio: '#858688', liner: '#7a7773', hifi: '#7c8181', cassette: '#787369', club: '#7c7c7c', kissa: '#89827f', netrunner: '#7e838b', synthwave: '#837d8f', hearth: '#8a827f', lofi: '#898796', yatai: '#817f89', train: '#808692', canal: '#7e8891', satoyama: '#777973', metro: '#828090', orbit: '#828391', tide: '#787976', garden: '#787975' }],
   ink:              ['Primary text and icons on `bg`, `surface`, `surface-raised`, `accent-soft` and `book-soft`.',
-    { studio: '#eef0f3', liner: '#1c1915', hifi: '#d6f7f1', cassette: '#2a1c11', club: '#f6f6f1', kissa: '#f2e5d1', netrunner: '#e4f6ff', synthwave: '#fbefff', hearth: '#f7e8da', lofi: '#f1edff', yatai: '#fff3e6', train: '#eef4ff' }],
+    { studio: '#f7f7f7', liner: '#201f1e', hifi: '#f7f7f7', cassette: '#201e1c', club: '#f7f7f7', kissa: '#f7f7f7', netrunner: '#f7f7f7', synthwave: '#f7f7f8', hearth: '#f7f7f7', lofi: '#f7f7f8', yatai: '#f7f7f7', train: '#f7f7f8', canal: '#f6f7f8', satoyama: '#1f1f1e', metro: '#f7f7f8', orbit: '#f7f7f8', tide: '#1f1f1f', garden: '#1f1f1e' }],
   'ink-muted':      ['Artist and album lines, secondary labels. Readable on every surface and on the soft tints.',
-    { studio: '#a6acb7', liner: '#58514a', hifi: '#86bdb5', cassette: '#5f4a37', club: '#b5b5ae', kissa: '#c7b096', netrunner: '#8db4c9', synthwave: '#c5abe2', hearth: '#d4b8a0', lofi: '#bfb6e2', yatai: '#c7bfd2', train: '#acbedb' }],
+    { studio: '#c4c5c6', liner: '#454441', hifi: '#bec1c1', cassette: '#46423d', club: '#bebebe', kissa: '#c6c3c1', netrunner: '#c1c3c6', synthwave: '#c3bfc8', hearth: '#c6c3c1', lofi: '#c7c6cd', yatai: '#c1c1c6', train: '#c2c5cb', canal: '#c2c6cb', satoyama: '#454542', metro: '#c3c1c9', orbit: '#c3c4ca', tide: '#454544', garden: '#454543' }],
   'ink-faint':      ['Track numbers, durations at rest, disabled labels. Still 4.5:1 on `bg`, `surface` and `surface-raised`.',
-    { studio: '#868d99', liner: '#6c6459', hifi: '#669a93', cassette: '#715a45', club: '#919189', kissa: '#a68e75', netrunner: '#6f94a9', synthwave: '#a18bc6', hearth: '#b2937b', lofi: '#9d94c8', yatai: '#a19bb3', train: '#8699bb' }],
+    { studio: '#a4a5a7', liner: '#5d5b58', hifi: '#9a9e9e', cassette: '#5e5952', club: '#9a9a9a', kissa: '#a7a29f', netrunner: '#9ea1a7', synthwave: '#a19caa', hearth: '#a6a19e', lofi: '#a9a7b2', yatai: '#9f9ea6', train: '#a0a5ae', canal: '#a0a7ae', satoyama: '#5d5e59', metro: '#a19eab', orbit: '#a2a3ad', tide: '#5d5e5c', garden: '#5d5e5b' }],
   accent:           ['Music accent: the play button fill, seek progress, the playing row marker, active nav item. At most one large accent fill per view.',
-    { studio: '#ff6b57', liner: '#c9361e', hifi: '#3ef2d0', cassette: '#b84714', club: '#c6ff2e', kissa: '#e6b45c', netrunner: '#ff4f6d', synthwave: '#ff3ea5', hearth: '#ff7a3d', lofi: '#ff8466', yatai: '#ff9a3c', train: '#ffc857' }],
+    { studio: '#ff775e', liner: '#b73823', hifi: '#51f4cf', cassette: '#b34610', club: '#d0ff42', kissa: '#f2c173', netrunner: '#ff546d', synthwave: '#ff4da9', hearth: '#ff8247', lofi: '#ff8c77', yatai: '#ffa046', train: '#ffd071', canal: '#ff745f', satoyama: '#166b48', metro: '#54efff', orbit: '#ffc777', tide: '#b03628', garden: '#226344' }],
   'accent-ink':     ['Accent used as text (playing track title, links, active tab label) on `bg`, `surface`, `surface-raised` and `accent-soft`.',
-    { studio: '#ff8676', liner: '#ad2c16', hifi: '#56f4d8', cassette: '#a83c0c', club: '#d2ff5a', kissa: '#ebbd6d', netrunner: '#ff728a', synthwave: '#ff6cbc', hearth: '#ff9160', lofi: '#ff9c84', yatai: '#ffac5e', train: '#ffd27a' }],
+    { studio: '#ff8169', liner: '#a73320', hifi: '#51f4cf', cassette: '#9a3c0e', club: '#d0ff42', kissa: '#f2c173', netrunner: '#ff768a', synthwave: '#ff68b6', hearth: '#ff8247', lofi: '#ff8c77', yatai: '#ffa046', train: '#ffd071', canal: '#ff826f', satoyama: '#166a47', metro: '#54efff', orbit: '#ffc777', tide: '#a93426', garden: '#226344' }],
   'accent-soft':    ['Tint behind the playing row, selected items and accent chips.',
-    { studio: '#33201d', liner: '#f6dfd5', hifi: '#0e2a25', cassette: '#f5d5bd', club: '#202b0a', kissa: '#3a2a15', netrunner: '#3a1421', synthwave: '#3d1139', hearth: '#3d1e10', lofi: '#3a1f2c', yatai: '#3a2212', train: '#33280f' }],
+    { studio: '#382828', liner: '#f4e0d7', hifi: '#173531', cassette: '#f4ddc4', club: '#2b3218', kissa: '#402f1e', netrunner: '#302131', synthwave: '#3b1841', hearth: '#432519', lofi: '#3d2a41', yatai: '#37282c', train: '#30343a', canal: '#2d2a36', satoyama: '#dceada', metro: '#1f314e', orbit: '#36303c', tide: '#f0e2dc', garden: '#dee8dd' }],
   'on-accent':      ['Text and icons on an `accent` fill (the play button glyph).',
-    { studio: '#1c0c09', liner: '#ffffff', hifi: '#03140f', cassette: '#ffffff', club: '#0a0f00', kissa: '#1f1405', netrunner: '#1c0309', synthwave: '#210011', hearth: '#210a00', lofi: '#240a04', yatai: '#1f0d00', train: '#1f1600' }],
+    { studio: '#000000', liner: '#ffffff', hifi: '#000000', cassette: '#ffffff', club: '#000000', kissa: '#000000', netrunner: '#000000', synthwave: '#000000', hearth: '#000000', lofi: '#000000', yatai: '#000000', train: '#000000', canal: '#000000', satoyama: '#ffffff', metro: '#000000', orbit: '#000000', tide: '#ffffff', garden: '#ffffff' }],
   book:             ['Audiobook accent: the resume button, book progress, bookmark markers on the seek bar, the Audiobooks nav group. Lighter or darker than `accent` in every theme, never hue alone.',
-    { studio: '#7fd4bb', liner: '#2c4a8c', hifi: '#f2962a', cassette: '#134f52', club: '#ff4fa3', kissa: '#d4714d', netrunner: '#2de2e6', synthwave: '#ffb84d', hearth: '#b9e0b0', lofi: '#a8f0dc', yatai: '#8a63ff', train: '#4ea8ff' }],
+    { studio: '#86e5cc', liner: '#203971', hifi: '#ff992c', cassette: '#08474a', club: '#ff579e', kissa: '#e17c58', netrunner: '#40e8f2', synthwave: '#ffbf58', hearth: '#c2e6ba', lofi: '#aaf5e6', yatai: '#9975ff', train: '#56a6ff', canal: '#ffd785', satoyama: '#103666', metro: '#ff65b7', orbit: '#a18aff', tide: '#083761', garden: '#651e38' }],
   'book-ink':       ['Book accent as text (current chapter, bookmark time) on `bg`, `surface`, `surface-raised` and `book-soft`.',
-    { studio: '#8fdcc5', liner: '#2c4a8c', hifi: '#ffc46e', cassette: '#134f52', club: '#ff7dbb', kissa: '#e08a68', netrunner: '#5beaee', synthwave: '#ffc46e', hearth: '#b9e0b0', lofi: '#a8f0dc', yatai: '#b7a0ff', train: '#72baff' }],
+    { studio: '#86e5cc', liner: '#203971', hifi: '#ff992c', cassette: '#08474a', club: '#ff61a4', kissa: '#e58d6e', netrunner: '#40e8f2', synthwave: '#ffbf58', hearth: '#c2e6ba', lofi: '#aaf5e6', yatai: '#ab8eff', train: '#5ba9ff', canal: '#ffd785', satoyama: '#103666', metro: '#ff6ab9', orbit: '#a995ff', tide: '#083761', garden: '#651e38' }],
   'book-soft':      ['Tint behind the current chapter, bookmark chips and book badges.',
-    { studio: '#17302a', liner: '#dfe5f2', hifi: '#2c210e', cassette: '#cfe5df', club: '#3a0f25', kissa: '#3c2219', netrunner: '#0a3036', synthwave: '#3a2414', hearth: '#1f2e1d', lofi: '#173030', yatai: '#241a45', train: '#0f2a47' }],
+    { studio: '#283737', liner: '#e2e0e0', hifi: '#2f291b', cassette: '#e0ddcb', club: '#311b25', kissa: '#3e261b', netrunner: '#163543', synthwave: '#3b2836', hearth: '#3b3329', lofi: '#32384f', yatai: '#292245', train: '#192f4d', canal: '#2d383b', satoyama: '#dbe3de', metro: '#361e44', orbit: '#2a284f', tide: '#dce3e2', garden: '#e6e0dc' }],
   'on-book':        ['Text and icons on a `book` fill.',
-    { studio: '#0a1f19', liner: '#ffffff', hifi: '#1c1000', cassette: '#ffffff', club: '#1a0010', kissa: '#1c0b05', netrunner: '#02191b', synthwave: '#241200', hearth: '#0e1d0c', lofi: '#0a2420', yatai: '#0f0626', train: '#001326' }],
+    { studio: '#000000', liner: '#ffffff', hifi: '#000000', cassette: '#ffffff', club: '#000000', kissa: '#000000', netrunner: '#000000', synthwave: '#000000', hearth: '#000000', lofi: '#000000', yatai: '#000000', train: '#000000', canal: '#000000', satoyama: '#ffffff', metro: '#000000', orbit: '#000000', tide: '#ffffff', garden: '#ffffff' }],
   'viz-low':        ['Visualizer and level meter, quiet range. 3:1 on `bg` and `surface-sunken`.',
-    { studio: '{accent}', liner: '{accent}', hifi: '{accent}', cassette: '{book}', club: '{accent}', kissa: '{accent}', netrunner: '{book}', synthwave: '{accent}', hearth: '{accent}', lofi: '{accent}', yatai: '{accent}', train: '{accent}' }],
+    { studio: '{accent}', liner: '{accent}', hifi: '{accent}', cassette: '{book}', club: '{accent}', kissa: '{accent}', netrunner: '{book}', synthwave: '{accent}', hearth: '{accent}', lofi: '{accent}', yatai: '{accent}', train: '{accent}', canal: '{accent}', satoyama: '{accent}', metro: '{accent}', orbit: '{accent}', tide: '{accent}', garden: '{accent}' }],
   'viz-mid':        ['Visualizer, middle range.',
-    { studio: '#ffb36b', liner: '#b25a12', hifi: '#b8f25e', cassette: '#9a6608', club: '#ff4fa3', kissa: '#f0d39a', netrunner: '#f7f36a', synthwave: '#ff8a3d', hearth: '#ffc06b', lofi: '#ffc6a8', yatai: '#ffd36e', train: '#ff8f6b' }],
+    { studio: '#ffb879', liner: '#995321', hifi: '#a0f683', cassette: '#946000', club: '#ff64b6', kissa: '#f8d9a8', netrunner: '#f7eb75', synthwave: '#ff9658', hearth: '#ffc978', lofi: '#ffc2aa', yatai: '#ffd579', train: '#ff9876', canal: '#ffa461', satoyama: '#906109', metro: '#a58aff', orbit: '#f59aca', tide: '#166e76', garden: '#826000' }],
   'viz-peak':       ['Visualizer peaks and clip lights only.',
-    { studio: '#fff0d8', liner: '#1c1915', hifi: '#ff5c3a', cassette: '#a83c0c', club: '#ffffff', kissa: '#fff6e6', netrunner: '#ff4f6d', synthwave: '#ffe66d', hearth: '#fff1dc', lofi: '#fff4ec', yatai: '#fff3e0', train: '#fff6dd' }],
+    { studio: '#fff0dc', liner: '#372920', hifi: '#ff7c56', cassette: '#713322', club: '#fffeff', kissa: '#fff5e5', netrunner: '#ff6684', synthwave: '#ffe880', hearth: '#fff3db', lofi: '#fff7ec', yatai: '#fff4dd', train: '#fff6e3', canal: '#fff5c8', satoyama: '#204535', metro: '#ffe4f7', orbit: '#e6e6ff', tide: '#0e3356', garden: '#473c28' }],
   focus:            ['Keyboard focus ring: 2px solid, 2px offset. 3:1 on every surface.',
-    { studio: '#ffd479', liner: '#1c1915', hifi: '#ffffff', cassette: '#2a1c11', club: '#ffffff', kissa: '#fff1d6', netrunner: '#f7f36a', synthwave: '#7af6ff', hearth: '#ffd9a8', lofi: '#ffe08a', yatai: '#7cf2ff', train: '#ffffff' }],
+    { studio: '#ffd479', liner: '#201f1e', hifi: '#ffffff', cassette: '#201e1c', club: '#fffeff', kissa: '#fff5e5', netrunner: '#f7f36a', synthwave: '#ffe880', hearth: '#ffd9a8', lofi: '#ffe08a', yatai: '#fff4dd', train: '#fff6e3', canal: '#fff5c8', satoyama: '#1f1f1e', metro: '#ffe4f7', orbit: '#e6e6ff', tide: '#1f1f1f', garden: '#1f1f1e' }],
   danger:           ['Errors and destructive actions, always with a word or icon. Text on `bg`, `surface`, `surface-raised`.',
-    { studio: '#ff7b93', liner: '#b0241c', hifi: '#ff7a5c', cassette: '#a8261a', club: '#ff6b6b', kissa: '#ff8f7a', netrunner: '#ff6b6b', synthwave: '#ff7a7a', hearth: '#ff8a7a', lofi: '#ff8aa0', yatai: '#ff6b6b', train: '#ff7b7b' }],
+    { studio: '#ff8990', liner: '#a6272a', hifi: '#ff8990', cassette: '#a6272a', club: '#ff8990', kissa: '#ff8990', netrunner: '#ff8990', synthwave: '#ff8990', hearth: '#ff8990', lofi: '#ff8990', yatai: '#ff8990', train: '#ff8990', canal: '#ff8990', satoyama: '#a6272a', metro: '#ff8990', orbit: '#ff8990', tide: '#a6272a', garden: '#a6272a' }],
   ok:               ['Success, “lossless”, scan finished. Always with a word or icon. Text on `bg`, `surface`, `surface-raised`.',
-    { studio: '#79e0ad', liner: '#2a6e46', hifi: '#a6f27a', cassette: '#356b26', club: '#5cffb0', kissa: '#a9c98a', netrunner: '#7dffb0', synthwave: '#72f2b0', hearth: '#a9d98f', lofi: '#8fe8b8', yatai: '#7dffb0', train: '#7fe0a8' }],
+    { studio: '#8fe4af', liner: '#215e46', hifi: '#8fe4af', cassette: '#215e46', club: '#8fe4af', kissa: '#8fe4af', netrunner: '#8fe4af', synthwave: '#8fe4af', hearth: '#8fe4af', lofi: '#8fe4af', yatai: '#8fe4af', train: '#8fe4af', canal: '#8fe4af', satoyama: '#215e46', metro: '#8fe4af', orbit: '#8fe4af', tide: '#215e46', garden: '#215e46' }],
   scrim:            ['Overlay behind dialogs and the full-screen now-playing view.',
-    { studio: 'rgba(4, 5, 7, 0.72)', liner: 'rgba(28, 25, 21, 0.45)', hifi: 'rgba(0, 0, 0, 0.78)', cassette: 'rgba(42, 28, 17, 0.5)', club: 'rgba(0, 0, 0, 0.8)', kissa: 'rgba(10, 6, 3, 0.7)', netrunner: 'rgba(2, 8, 12, 0.78)', synthwave: 'rgba(8, 4, 18, 0.78)', hearth: 'rgba(12, 6, 3, 0.72)', lofi: 'rgba(8, 6, 20, 0.74)', yatai: 'rgba(4, 4, 10, 0.78)', train: 'rgba(3, 6, 14, 0.78)' }],
+    { studio: 'rgba(9, 11, 14, 0.76)', liner: 'rgba(236, 227, 211, 0.52)', hifi: 'rgba(3, 7, 7, 0.76)', cassette: 'rgba(239, 225, 198, 0.52)', club: 'rgba(3, 4, 5, 0.76)', kissa: 'rgba(16, 9, 5, 0.76)', netrunner: 'rgba(5, 10, 17, 0.76)', synthwave: 'rgba(11, 5, 25, 0.76)', hearth: 'rgba(19, 11, 9, 0.76)', lofi: 'rgba(14, 12, 33, 0.76)', yatai: 'rgba(8, 6, 18, 0.76)', train: 'rgba(6, 11, 22, 0.76)', canal: 'rgba(3, 13, 24, 0.76)', satoyama: 'rgba(226, 237, 220, 0.52)', metro: 'rgba(7, 6, 26, 0.76)', orbit: 'rgba(7, 9, 28, 0.76)', tide: 'rgba(224, 233, 228, 0.52)', garden: 'rgba(226, 235, 220, 0.52)' }],
 };
 
 // ---------- contrast check ----------
@@ -108,32 +113,16 @@ for (const t of themes.map((x) => x.id)) {
   const lr = ratio(hex(P.accent[1][t], t), hex(P.book[1][t], t));
   console.log(`${t}: accent/book lightness ratio ${lr.toFixed(2)}`); if (lr < 1.5) { fails++; console.log('FAIL lightness'); }
 }
-// Text sits on glass (surface at GLASS %) over the scene. Check it over the brightest scene colours,
-// and over ink (Kissa's watermark is ink at 4.5%, well under the 16% the worst glass lets through).
-const GLASS = { studio: 86, liner: 90, hifi: 86, cassette: 90, club: 92, kissa: 86, netrunner: 87, synthwave: 88, hearth: 87, lofi: 86, yatai: 87, train: 87 };
+// The painted scenes limit the blurred channels to 127 (dark) or at least 128 (light).
+// 89% frosted, 75% clear, 100% solid. Test the extreme samples for each.
 const mixHex = (a, b, wa) => '#' + [0, 2, 4].map((i) => Math.round(parseInt(a.slice(1 + i, 3 + i), 16) * wa + parseInt(b.slice(1 + i, 3 + i), 16) * (1 - wa)).toString(16).padStart(2, '0')).join('');
 for (const t of themes.map((x) => x.id)) {
   const surf = hex(P.surface[1][t], t);
-  const bg = hex(P.bg[1][t], t), c = (k) => hex(P[k][1][t], t);
-  // What each scene can put behind glass, at the strength it is drawn (see tools/scene.mjs).
-  const UNDER = {
-    studio: [mixHex(c('accent'), bg, 0.24), mixHex(c('book'), bg, 0.14)],
-    liner: [mixHex(c('accent'), bg, 0.12), c('line')],
-    hifi: [mixHex(c('accent'), bg, 0.18), mixHex(c('book'), bg, 0.12)],
-    cassette: [c('accent'), c('viz-mid'), c('book')],
-    club: [mixHex(c('accent'), bg, 0.9), mixHex(c('book'), bg, 0.8)],
-    kissa: [mixHex(c('viz-mid'), bg, 0.24), mixHex(c('book'), bg, 0.1)],
-    netrunner: [mixHex(c('accent'), bg, 0.48), mixHex('#7a2a8c', bg, 0.34), mixHex(c('accent'), bg, 0.55), mixHex(c('book'), bg, 0.55)], // horizon smog; neon signs as the glass blur averages them
-    synthwave: [c('viz-peak'), c('viz-mid'), c('accent')],
-    // The scenes of the cozy four are drawn in the app (crates/ongaku-app/src/scene.rs).
-    hearth: [mixHex(c('accent'), bg, 0.42), mixHex(c('viz-mid'), bg, 0.3), mixHex('#6f93c9', bg, 0.45)], // firelight; the snowy window
-    lofi: [mixHex(c('accent'), bg, 0.3), mixHex(c('viz-mid'), bg, 0.45), mixHex(c('book'), bg, 0.22)], // lamp; city lights in the window
-    yatai: [mixHex(c('accent'), bg, 0.55), mixHex(c('book'), bg, 0.5), mixHex(c('viz-mid'), bg, 0.35)], // lanterns; neon
-    train: [mixHex(c('accent'), bg, 0.5), mixHex(c('book'), bg, 0.35), mixHex(c('viz-mid'), bg, 0.3)], // passing lights
-  }[t];
-  for (const under of [bg, ...UNDER]) {
-    const glass = mixHex(surf, under, GLASS[t] / 100);
-    for (const [f, min] of [['ink', 4.5], ['ink-muted', 4.5], ['ink-faint', 4.5], ['accent-ink', 4.5], ['book-ink', 4.5]]) {
+  const bg = hex(P.bg[1][t], t);
+  for (const weight of [0.75, 0.89, 1]) {
+    const under = lum(bg) > 0.5 ? '#808080' : '#7f7f7f';
+    const glass = mixHex(surf, under, weight);
+    for (const [f, min] of [['ink', 4.5], ['ink-muted', 4.5], ['ink-faint', 4.5], ['accent-ink', 4.5], ['book-ink', 4.5], ['line-strong', 3], ['focus', 3], ['accent', 3], ['book', 3]]) {
       const r = ratio(hex(P[f][1][t], t), glass);
       if (r < min) { fails++; console.log(`FAIL ${t}: ${f} on glass over ${under} = ${r.toFixed(2)}`); }
     }
@@ -141,12 +130,14 @@ for (const t of themes.map((x) => x.id)) {
 }
 console.log(fails ? `${fails} failing pairs` : 'all pairs pass');
 
+if (fails) throw new Error('Fix contrast before exporting tokens');
+
 // ---------- write ----------
 const tokens = {
   name: 'Ongaku',
   version: 1,
   color: {
-    note: 'Twelve themes, one token set. `accent` belongs to music, `book` to audiobooks; every theme keeps that split.',
+    note: 'Eighteen themes, one token set. `accent` belongs to music, `book` to audiobooks; every theme keeps that split.',
     themes,
     tokens: Object.entries(P).map(([name, [usage, value]]) => ({ name, value, usage })),
   },
@@ -210,7 +201,7 @@ const tokens = {
     { name: 'hit-min', value: '32px', usage: 'Smallest click target for any control.' },
   ] },
   shadow: { tokens: [
-    { name: 'shadow-pop', value: { studio: '0 12px 32px rgba(0, 0, 0, 0.5)', liner: '0 8px 24px rgba(28, 25, 21, 0.14)', hifi: '0 0 0 1px rgba(62, 242, 208, 0.18), 0 12px 32px rgba(0, 0, 0, 0.6)', cassette: '0 6px 0 rgba(42, 28, 17, 0.14)', club: '0 0 0 1px rgba(255, 255, 255, 0.14)', kissa: '0 14px 36px rgba(0, 0, 0, 0.55)', netrunner: '0 0 0 1px rgba(45, 226, 230, 0.35), 0 0 18px rgba(45, 226, 230, 0.18)', synthwave: '0 0 0 1px rgba(255, 62, 165, 0.35), 0 0 24px rgba(255, 62, 165, 0.22)', hearth: '0 14px 36px rgba(0, 0, 0, 0.55)', lofi: '0 12px 32px rgba(4, 2, 16, 0.55)', yatai: '0 0 0 1px rgba(157, 123, 255, 0.3), 0 12px 32px rgba(0, 0, 0, 0.6)', train: '0 12px 32px rgba(0, 0, 0, 0.6)' }, usage: 'Menus and popovers only. Panels separate by surface step, not shadow.' },
+    { name: 'shadow-pop', value: { studio: '0 12px 32px rgba(0, 0, 0, 0.5)', liner: '0 8px 24px rgba(28, 25, 21, 0.14)', hifi: '0 0 0 1px rgba(62, 242, 208, 0.18), 0 12px 32px rgba(0, 0, 0, 0.6)', cassette: '0 6px 0 rgba(42, 28, 17, 0.14)', club: '0 0 0 1px rgba(255, 255, 255, 0.14)', kissa: '0 14px 36px rgba(0, 0, 0, 0.55)', netrunner: '0 0 0 1px rgba(45, 226, 230, 0.35), 0 0 18px rgba(45, 226, 230, 0.18)', synthwave: '0 0 0 1px rgba(255, 62, 165, 0.35), 0 0 24px rgba(255, 62, 165, 0.22)', hearth: '0 14px 36px rgba(0, 0, 0, 0.55)', lofi: '0 12px 32px rgba(4, 2, 16, 0.55)', yatai: '0 0 0 1px rgba(157, 123, 255, 0.3), 0 12px 32px rgba(0, 0, 0, 0.6)', train: '0 12px 32px rgba(0, 0, 0, 0.6)', canal: '0 12px 32px rgba(0, 0, 0, 0.55)', satoyama: '0 12px 32px rgba(0, 0, 0, 0.16)', metro: '0 12px 32px rgba(0, 0, 0, 0.55)', orbit: '0 12px 32px rgba(0, 0, 0, 0.55)', tide: '0 12px 32px rgba(0, 0, 0, 0.16)', garden: '0 12px 32px rgba(0, 0, 0, 0.16)' }, usage: 'Menus and popovers only. Panels separate by surface step, not shadow.' },
   ] },
 };
 writeFileSync(join(here, '..', 'project', 'tokens.json'), JSON.stringify(tokens, null, 2) + '\n');

@@ -8,7 +8,7 @@
 
 **A fast, good-looking music and audiobook player for Windows 11.**
 
-Gapless · Bit-perfect · Synced lyrics · Audiobooks · 12 themes · Free and open source (GPLv3)
+Gapless · Bit-perfect · Synced lyrics · Audiobooks · 18 themes · Free and open source (GPLv3)
 
 [**⬇ Download Ongaku**](../../releases/latest)
 
@@ -32,33 +32,45 @@ it's quick and it looks the part:
 - 🎧 **Your music, played properly.** Playback is gapless, so live albums and DJ mixes never
   hiccup. Exclusive mode supports bit-perfect playback, and there's a 10-band equalizer and ReplayGain.
   Crossfade is there if you want it.
-- 🎨 **Twelve themes with real character.** Each one has its own fonts, colours, animated
-  background, visualizer and motion. You can also make your own.
+- 🎨 **Eighteen themes with real character.** Each one has its own drawn and animated scene,
+  fonts, colours, visualizer and motion. You can also make your own.
 - 📚 **Audiobooks done right.** A separate shelf remembers your place in every book. It has
   chapters, bookmarks with notes, speed control that keeps the pitch, and a sleep timer.
 - 🔒 **Everything stays on your PC.** There's no account and no cloud.
 
-## Twelve themes
+## Eighteen themes
 
 Studio · Liner notes · Hi-Fi · Cassette · Club · Kissa · Netrunner · Synthwave · Hearth ·
 Lo-fi · Yatai · Last train
 
-![All twelve themes](docs/images/themes.png)
+**Extra themes:** Jiangnan · Satoyama · Night Shift · Orbital · Sea of Ink · Glasshouse
 
-Each theme is more than a colour swap, and the backgrounds move:
-- Synthwave has a sunset over a rolling neon grid
-- Netrunner has a rain-soaked city
-- Club has swinging lasers
+![All eighteen themes](docs/images/themes.png)
+
+Each theme is more than a colour swap. It's a hand-drawn place, and it moves:
+- Studio's level meters dance on a mixing desk at night
+- Synthwave has a roadster on a neon coast road
+- Netrunner has rain in front of a turning red sign
 - Cassette has tape reels that turn
-- Kissa has steam rising from a coffee cup
-- Hearth has a fire in the corner
-- Yatai has paper lanterns
-- Last train has city lights rushing past
+- Kissa has a record spinning beside a steaming coffee
+- Hearth has a fire in the stove and snow outside
+- Lo-fi has a cat asleep above the city
+- Last train has another train rushing past the window
+
+And the extra ones, four of them in pixel art:
+- Jiangnan has lanterns and koi on an old canal
+- Satoyama has carp streamers over summer rice fields
+- Night Shift has the night trains above the rooftops
+- Orbital has a small ship passing a ringed planet
+- Sea of Ink has a great wave with flying spray
+- Glasshouse has butterflies among the plants
+
+Rather have it quiet? Settings › Look holds the scene still, or turns it off.
 
 Pick your own accent colour, match Windows' light or dark mode automatically, or write a
 theme file and watch it reload as you save.
 
-![Paper Lanterns, an invented album in the Last train theme](docs/images/train-album.jpg)
+![Glass Weather, an invented album in the Last train theme](docs/images/train-album.jpg)
 
 ## Two layouts
 

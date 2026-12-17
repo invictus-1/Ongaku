@@ -369,6 +369,12 @@ impl App {
         {
             settings.book_roots = std::env::split_paths(&b).collect();
         }
+        // ONGAKU_LOOK: the Look settings as JSON, like {"scene":"still","glass":"clear"}.
+        if selftest.is_some()
+            && let Some(look) = std::env::var("ONGAKU_LOOK").ok().and_then(|s| serde_json::from_str(&s).ok())
+        {
+            settings.look = look;
+        }
         // And takes its pictures at ONGAKU_LOOK_SIZE percent (90 to 130).
         if selftest.is_some()
             && let Some(size) = std::env::var("ONGAKU_LOOK_SIZE").ok().and_then(|s| s.parse::<u32>().ok())
@@ -383,6 +389,7 @@ impl App {
             Some(d) => theme::load_custom(&d),
             None => (Vec::new(), Vec::new()),
         };
+        settings.keep_custom_themes(&customs);
         let themes: Vec<Theme> = Theme::all().chain(customs.iter().map(|c| c.theme)).collect();
         let base = themes.iter().find(|t| t.id == settings.theme).copied().unwrap_or_else(|| Theme::get(0));
         let t = base.with_look(&settings.look);
@@ -2029,11 +2036,11 @@ impl eframe::App for App {
         crate::motion::set(crate::motion::Feel::of(t.scene), if self.os_motion { self.settings.look.motion } else { crate::settings::Motion::Off });
         let mode = self.settings.look.scene;
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-        let live = mode == crate::settings::SceneMode::Full && self.mini.is_none() && scene::has_live(&t);
+        let live = mode == crate::settings::SceneMode::Full && self.mini.is_none() && scene::has_live(&t) && crate::motion::full() && !minimized;
         // The scene keeps moving with the music paused, on every page, unless motion is turned
         // off (in Ongaku or in Windows). Minimized, nothing is drawn, so it rests.
         let ambient = live && !playing && !minimized;
-        let moving = (playing || ambient) && crate::motion::on();
+        let moving = !minimized && (playing || ambient) && crate::motion::on();
         if moving {
             self.time += dt as f64;
         }
@@ -2067,7 +2074,7 @@ impl eframe::App for App {
             let spec = Spec { theme: t, w: win.width().round() as u32, h: win.height().round() as u32, scale: ctx.pixels_per_point(), tint, deck: deck && self.mini.is_none() };
             self.scene.want(&ctx, spec);
             self.scene.paint(&painter, win, t.p.bg);
-            if live {
+            if live && self.scene.shows_wanted() {
                 scene::paint_live(&painter, win, &t, self.time, moving, deck);
             }
             GlassSource { tex: self.scene.glass_source(), window: win }
@@ -2100,7 +2107,9 @@ impl eframe::App for App {
         let shown = t.c.viz != crate::theme::Viz::Off && self.mini.is_none() && (!deck || self.settings.look.strip);
         if minimized {
         } else if (moving && live) || (lively && shown) {
-            ctx.request_repaint_after(LIVE_FRAME);
+            // With the music paused only the scene moves, so it gets by on fewer frames
+            // (the pixel scenes step twelve times a second anyway).
+            ctx.request_repaint_after(if playing { LIVE_FRAME } else { Duration::from_millis(if scene::stepped(&t) { 83 } else { 33 }) });
         } else if self.spectrum.settling() || (deck && self.settings.look.strip && self.strip.settling()) || self.scene.fading() || self.mini.as_ref().is_some_and(|m| m.moving()) {
             ctx.request_repaint_after(Duration::from_millis(16));
         } else if self.scanning.is_some() || !self.loaded {
@@ -2526,7 +2535,8 @@ Name=Rainy evening
 
     /// `ONGAKU_SELFTEST=<dir>`: screenshots every theme on an album page, then every view and the
     /// Deck in three themes, with timings; `ONGAKU_SELFTEST_SOAK=<s>` adds a playing and a paused
-    /// phase. The library store lives in `<dir>/data` so a run never touches yours.
+    /// phase; `ONGAKU_SELFTEST_THEMES=1` takes the main pages in every theme instead, and
+    /// `ONGAKU_LOOK=<json>` sets the look they're taken in. The library store lives in `<dir>/data` so a run never touches yours.
     fn selftest(&mut self, ctx: &egui::Context) {
         let Some(mut st) = self.selftest.take() else { return };
         st.frames += 1;
@@ -2589,7 +2599,11 @@ Name=Rainy evening
         let find = |s: &App, prefix: &str| s.lib.books.iter().position(|b| b.title.starts_with(prefix));
         let salt = find(self, "Salt").unwrap_or(0);
         let smart = self.playlists.iter().find(|p| p.rules.is_some()).map_or(0, |p| p.id);
-        let views: [(&str, View, bool, Option<usize>); 42] = [
+        // ONGAKU_SELFTEST_THEMES: the main pages, both layouts and the mini player in every theme.
+        let every = std::env::var_os("ONGAKU_SELFTEST_THEMES").is_some();
+        let pages = [("all-albums", View::Albums, false), ("all-shelf", View::Shelf, false), ("all-themes", View::Themes, false), ("all-settings", View::Settings, false), ("all-deck", View::Songs, true), ("all-mini", View::Songs, false)];
+        let each = || pages.iter().flat_map(|&(name, v, deck)| (0..n).map(move |i| (name, v, deck, Some(i)))).collect::<Vec<_>>();
+        let views: Vec<(&str, View, bool, Option<usize>)> = if every { each() } else { vec![
             ("songs", View::Songs, false, None),
             ("albums", View::Albums, false, None),
             ("artists", View::Artists, false, Some(11)),
@@ -2644,7 +2658,7 @@ Name=Rainy evening
             // The card that offers it, over the songs.
             ("update-card", View::Songs, false, Some(4)),
             ("mini", View::Songs, false, Some(0)),
-        ];
+        ] };
         let total = n + views.len();
         let shots_done = st.shots.load(std::sync::atomic::Ordering::Relaxed);
         // Mid-motion shots are taken a few frames after the change instead of once it settles.
@@ -2677,7 +2691,7 @@ Name=Rainy evening
                     _ => 0,
                 };
                 let look = name == "look" && self.settings.look.accent.is_none();
-                let mini = (name == "mini") != self.mini.is_some();
+                let mini = name.ends_with("mini") != self.mini.is_some();
                 if self.view != v || self.settings.deck != deck || th.is_some_and(|i| self.t.index != i) || self.search != want_search || (v == View::Settings && self.prefs.section != section) || look || mini {
                     // A page caught arriving: its theme first, and the page once the scene settles.
                     if let Some(i) = th.filter(|&i| name.starts_with("mid-") && name != "mid-switch" && self.t.index != i) {
@@ -2794,7 +2808,7 @@ Name=Rainy evening
                     ctx.request_repaint();
                     return;
                 }
-                format!("view-{name}.png")
+                if every { format!("{name}-{}.png", self.t.id) } else { format!("view-{name}.png") }
             };
             st.log += &format!("{name}: scene rendered in {:.1} ms\n", self.scene.last_render_ms);
             let (dir, shots) = (st.dir.clone(), st.shots.clone());

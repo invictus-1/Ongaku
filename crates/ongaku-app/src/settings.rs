@@ -37,6 +37,8 @@ pub struct Settings {
     pub watch_folders: bool,
     pub mini: MiniPrefs,
     pub window: WindowState,
+    /// The six extra themes are known here (false in a file from before 0.7.0).
+    pub extra_themes: bool,
 }
 
 /// The mini player (Ctrl+M).
@@ -97,6 +99,7 @@ impl Default for Settings {
             watch_folders: true,
             mini: MiniPrefs::default(),
             window: WindowState::default(),
+            extra_themes: false,
         }
     }
 }
@@ -457,6 +460,20 @@ pub fn dir() -> Option<PathBuf> {
 }
 
 impl Settings {
+    /// A theme file that was there before an extra theme took its name keeps being chosen.
+    /// Once only: afterwards the plain name means the built-in one.
+    pub fn keep_custom_themes(&mut self, customs: &[crate::theme::Custom]) {
+        if std::mem::replace(&mut self.extra_themes, true) {
+            return;
+        }
+        for id in [&mut self.theme, &mut self.light_theme, &mut self.dark_theme] {
+            let own = format!("{id}-custom");
+            if crate::theme::THEME_IDS[crate::theme::EXTRA_FROM..].contains(&id.as_str()) && customs.iter().any(|c| c.theme.id == own) {
+                *id = own;
+            }
+        }
+    }
+
     pub fn load() -> Self {
         dir().map_or_else(Self::default, |d| Self::load_from(&d))
     }

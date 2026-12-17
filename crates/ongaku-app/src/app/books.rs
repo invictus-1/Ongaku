@@ -975,7 +975,9 @@ impl App {
             let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), SPACE_5 + 20.0), Sense::hover());
             let p = ui.painter().clone();
             let cy = hr.bottom() - 10.0;
-            let o = w::overline(&p, &t, name, hr.left(), cy);
+            let band = Rect::from_min_size(pos2(hr.left(), cy - 12.0), vec2(hr.width().min(194.0), 24.0));
+            w::fill(&p, band, &t, t.c.corner_sm, alpha(t.p.surface, 0.95));
+            let o = w::overline(&p, &t, name, hr.left() + 9.0, cy);
             if fold {
                 let label = format!("{}", list.len());
                 let g = w::line(&p, &label, w::mono(11.0), t.p.ink_faint, 40.0);

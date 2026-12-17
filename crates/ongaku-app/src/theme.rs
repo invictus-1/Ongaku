@@ -50,30 +50,51 @@ const fn glow(r: u8, g: u8, b: u8, a: f32) -> Option<Color32> {
 
 pub const CHARACTERS: [Character; THEME_COUNT] = [
     // studio
-    Character { corner: RADIUS_MD, corner_sm: RADIUS_SM, display: "display", track: -0.02, upper: false, chamfer: 0.0, glow: None, viz: Viz::Bars, glass: 0.86, blur: 24.0, kanji: '音', mark_opacity: 0.035 },
+    Character { corner: 10.0, corner_sm: 4.0, display: "display", track: -0.02, upper: false, chamfer: 0.0, glow: None, viz: Viz::Bars, glass: 0.89, blur: 7.0, kanji: '音', mark_opacity: 0.035 },
     // liner
-    Character { corner: RADIUS_SM, corner_sm: RADIUS_XS, display: "display-condensed", track: -0.01, upper: false, chamfer: 0.0, glow: None, viz: Viz::Line, glass: 0.90, blur: 16.0, kanji: '紙', mark_opacity: 0.05 },
+    Character { corner: 4.0, corner_sm: 2.0, display: "display-condensed", track: -0.01, upper: false, chamfer: 0.0, glow: None, viz: Viz::Line, glass: 0.89, blur: 5.0, kanji: '紙', mark_opacity: 0.05 },
     // hifi
-    Character { corner: RADIUS_XS, corner_sm: 2.0, display: "dot", track: 0.02, upper: false, chamfer: 0.0, glow: None, viz: Viz::Segments, glass: 0.86, blur: 20.0, kanji: '光', mark_opacity: 0.04 },
+    Character { corner: 3.0, corner_sm: 1.0, display: "dot", track: 0.02, upper: false, chamfer: 0.0, glow: glow(81, 244, 207, 0.36), viz: Viz::Segments, glass: 0.89, blur: 4.0, kanji: '光', mark_opacity: 0.04 },
     // cassette
-    Character { corner: RADIUS_LG, corner_sm: RADIUS_MD, display: "display-heavy", track: -0.02, upper: false, chamfer: 0.0, glow: None, viz: Viz::Bars, glass: 0.90, blur: 16.0, kanji: '巻', mark_opacity: 0.0 },
+    Character { corner: 15.0, corner_sm: 8.0, display: "display-heavy", track: -0.02, upper: false, chamfer: 0.0, glow: None, viz: Viz::Bars, glass: 0.89, blur: 6.0, kanji: '巻', mark_opacity: 0.0 },
     // club
-    Character { corner: 0.0, corner_sm: 0.0, display: "display-heavy", track: -0.045, upper: false, chamfer: 0.0, glow: None, viz: Viz::Peaks, glass: 0.92, blur: 0.0, kanji: '夜', mark_opacity: 0.0 },
+    Character { corner: 0.0, corner_sm: 0.0, display: "display-heavy", track: -0.04, upper: false, chamfer: 0.0, glow: None, viz: Viz::Peaks, glass: 0.89, blur: 5.0, kanji: '夜', mark_opacity: 0.0 },
     // kissa
-    Character { corner: RADIUS_MD, corner_sm: RADIUS_SM, display: "serif-italic", track: -0.01, upper: false, chamfer: 0.0, glow: None, viz: Viz::Line, glass: 0.86, blur: 22.0, kanji: '珈', mark_opacity: 0.045 },
+    Character { corner: 10.0, corner_sm: 5.0, display: "serif-italic", track: -0.01, upper: false, chamfer: 0.0, glow: None, viz: Viz::Line, glass: 0.89, blur: 7.0, kanji: '珈', mark_opacity: 0.045 },
     // netrunner
-    Character { corner: 0.0, corner_sm: 0.0, display: "tech", track: 0.04, upper: true, chamfer: 14.0, glow: glow(255, 79, 109, 0.55), viz: Viz::Rain, glass: 0.87, blur: 18.0, kanji: '電', mark_opacity: 0.0 },
+    Character { corner: 0.0, corner_sm: 0.0, display: "tech", track: 0.04, upper: true, chamfer: 14.0, glow: glow(255, 84, 109, 0.36), viz: Viz::Rain, glass: 0.89, blur: 5.0, kanji: '電', mark_opacity: 0.0 },
     // synthwave
-    Character { corner: RADIUS_SM, corner_sm: RADIUS_XS, display: "retro", track: 0.02, upper: false, chamfer: 0.0, glow: glow(255, 62, 165, 0.6), viz: Viz::Mirror, glass: 0.88, blur: 18.0, kanji: '夕', mark_opacity: 0.0 },
-    // hearth: soft corners, an upright book face, embers glowing
-    Character { corner: 14.0, corner_sm: 8.0, display: "serif-display", track: -0.01, upper: false, chamfer: 0.0, glow: glow(255, 122, 61, 0.35), viz: Viz::Bars, glass: 0.87, blur: 24.0, kanji: '暖', mark_opacity: 0.03 },
-    // lofi: the roundest theme, a light face, a line that breathes
-    Character { corner: RADIUS_LG, corner_sm: RADIUS_MD, display: "display-soft", track: -0.02, upper: false, chamfer: 0.0, glow: None, viz: Viz::Line, glass: 0.86, blur: 26.0, kanji: '窓', mark_opacity: 0.0 },
-    // yatai: a touch of Netrunner's cut corners, lantern glow, peak meters
-    Character { corner: RADIUS_SM, corner_sm: RADIUS_XS, display: "tech", track: 0.03, upper: false, chamfer: 6.0, glow: glow(255, 154, 60, 0.45), viz: Viz::Peaks, glass: 0.87, blur: 18.0, kanji: '麺', mark_opacity: 0.0 },
-    // train: station-sign mono, plain bars
-    Character { corner: RADIUS_MD, corner_sm: RADIUS_SM, display: "mono-display", track: 0.0, upper: false, chamfer: 0.0, glow: None, viz: Viz::Bars, glass: 0.87, blur: 20.0, kanji: '駅', mark_opacity: 0.0 },
+    Character { corner: 5.0, corner_sm: 2.0, display: "retro", track: 0.02, upper: false, chamfer: 0.0, glow: glow(255, 77, 169, 0.36), viz: Viz::Mirror, glass: 0.89, blur: 6.0, kanji: '夕', mark_opacity: 0.0 },
+    // hearth
+    Character { corner: 14.0, corner_sm: 8.0, display: "serif-display", track: -0.01, upper: false, chamfer: 0.0, glow: glow(255, 130, 71, 0.36), viz: Viz::Bars, glass: 0.89, blur: 8.0, kanji: '暖', mark_opacity: 0.03 },
+    // lofi
+    Character { corner: 18.0, corner_sm: 10.0, display: "display-soft", track: -0.02, upper: false, chamfer: 0.0, glow: None, viz: Viz::Line, glass: 0.89, blur: 8.0, kanji: '窓', mark_opacity: 0.0 },
+    // yatai
+    Character { corner: 6.0, corner_sm: 3.0, display: "tech", track: 0.03, upper: false, chamfer: 6.0, glow: glow(255, 160, 70, 0.36), viz: Viz::Peaks, glass: 0.89, blur: 6.0, kanji: '麺', mark_opacity: 0.0 },
+    // train
+    Character { corner: 9.0, corner_sm: 4.0, display: "mono-display", track: 0.0, upper: false, chamfer: 0.0, glow: None, viz: Viz::Bars, glass: 0.89, blur: 6.0, kanji: '駅', mark_opacity: 0.0 },
+    // canal
+    Character { corner: 3.0, corner_sm: 1.0, display: "dot", track: 0.01, upper: false, chamfer: 0.0, glow: glow(255, 116, 95, 0.36), viz: Viz::Segments, glass: 0.89, blur: 3.0, kanji: '灯', mark_opacity: 0.0 },
+    // satoyama
+    Character { corner: 4.0, corner_sm: 2.0, display: "dot", track: 0.01, upper: false, chamfer: 0.0, glow: None, viz: Viz::Segments, glass: 0.89, blur: 3.0, kanji: '里', mark_opacity: 0.0 },
+    // metro
+    Character { corner: 0.0, corner_sm: 0.0, display: "mono-display", track: 0.015, upper: true, chamfer: 8.0, glow: glow(84, 239, 255, 0.36), viz: Viz::Peaks, glass: 0.89, blur: 3.0, kanji: '街', mark_opacity: 0.0 },
+    // orbit
+    Character { corner: 2.0, corner_sm: 0.0, display: "dot", track: 0.03, upper: false, chamfer: 0.0, glow: glow(255, 199, 119, 0.36), viz: Viz::Mirror, glass: 0.89, blur: 3.0, kanji: '星', mark_opacity: 0.0 },
+    // tide
+    Character { corner: 7.0, corner_sm: 4.0, display: "serif-display", track: -0.01, upper: false, chamfer: 0.0, glow: None, viz: Viz::Line, glass: 0.89, blur: 5.0, kanji: '波', mark_opacity: 0.0 },
+    // garden
+    Character { corner: 17.0, corner_sm: 9.0, display: "serif-italic", track: -0.01, upper: false, chamfer: 0.0, glow: None, viz: Viz::Bars, glass: 0.89, blur: 7.0, kanji: '葉', mark_opacity: 0.0 },
 ];
+
+/// The built-in themes from this one on are the extra ones. The pickers list them in a section of
+/// their own; their places in the tables never change.
+pub const EXTRA_FROM: usize = 12;
+
+/// The pickers' sections for a list of `count` themes (built in, then custom): heading and range.
+pub fn sections(count: usize) -> impl Iterator<Item = (&'static str, std::ops::Range<usize>)> {
+    [("", 0..EXTRA_FROM), ("Extra themes", EXTRA_FROM..THEME_COUNT), ("Your themes", THEME_COUNT..count)].into_iter().filter(|(_, r)| !r.is_empty())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
@@ -101,7 +122,7 @@ impl Theme {
         (0..THEME_COUNT).map(Self::get)
     }
 
-    /// Light themes (paper and cassette) need darker shadows, not lighter glows.
+    /// Light themes need darker shadows, not lighter glows.
     pub fn is_light(&self) -> bool {
         luminance(self.p.bg) > 0.5
     }

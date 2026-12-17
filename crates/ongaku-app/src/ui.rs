@@ -156,6 +156,15 @@ pub fn overline(painter: &Painter, t: &Theme, text: &str, x: f32, cy: f32) -> Re
     put(painter, g, x, cy)
 }
 
+/// An overline standing on the scene itself, on a strip of the theme's surface so the art behind
+/// never runs through it.
+pub fn scene_label(painter: &Painter, t: &Theme, text: &str, x: f32, cy: f32, min_w: f32) -> Rect {
+    let g = spaced(painter, &text.to_uppercase(), font_sb(11.0), t.p.ink_muted, 11.0 * 0.08, 400.0);
+    let band = Rect::from_min_size(pos2(x, cy - 12.0), vec2((g.size().x + 18.0).max(min_w), 24.0));
+    fill(painter, band, t, t.c.corner_sm, alpha(t.p.surface, 0.95));
+    put(painter, g, x + 9.0, cy)
+}
+
 /// Display type in the theme's face, with its tracking, case and glow.
 /// Bricolage Grotesque's ascent and ascent + descent, in em: the reference for display text.
 const DISPLAY_ASCENT: f32 = 0.93;
@@ -338,7 +347,7 @@ pub fn badge(painter: &Painter, t: &Theme, codec: &str, detail: Option<&str>, x:
     let fmt = TextFormat { font_id: FontId::new(10.5, FontFamily::Monospace), color, extra_letter_spacing: 0.2, ..Default::default() };
     job.append(codec, 0.0, fmt.clone());
     if let Some(d) = detail {
-        job.append(d, 4.0, TextFormat { color: alpha(color, 0.8), ..fmt });
+        job.append(d, 4.0, fmt);
     }
     let g = painter.layout_job(job);
     let r = Rect::from_min_size(pos2(x, cy - 10.0), vec2(g.size().x + 12.0, 20.0));
@@ -360,7 +369,7 @@ pub fn slider(ui: &mut Ui, t: &Theme, id: &str, rect: Rect, value: f32, accent_a
     let p = ui.painter();
     let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0));
     p.rect_filled(track, 2.0, t.p.surface_sunken);
-    p.rect_stroke(track, 2.0, Stroke::new(1.0, t.p.line), StrokeKind::Inside);
+    p.rect_stroke(track, 2.0, Stroke::new(1.0, t.p.line_strong), StrokeKind::Inside);
     let active = resp.hovered() || resp.dragged();
     let a = motion::hover(ui.ctx(), wid.with("h"), active);
     let v = value.clamp(0.0, 1.0);

@@ -1,11 +1,7 @@
 //! The scene: one continuous background behind the whole window, different for every theme.
 //!
-//! The still part (sky, glows, city, sun, patterns) is an SVG built from the theme's colours and
-//! rendered on a worker thread with resvg, together with a blurred copy that the glass panels
-//! show through. It is redrawn only when the theme, the window size or the cover tint changes.
-//! The moving part (rain, the grid floor, beams, reels, steam, the refresh sweep) is drawn with
-//! the egui painter each frame, and only moves while music plays, so an idle window costs nothing.
-//! Port of the `@scene` block in design/project/components/bundle.css.
+//! Illustrated scenes use embedded artwork and a painter layer. The old vector renderer
+//! stays available as a fallback. Neither path decodes a wallpaper on the UI thread.
 
 use std::fmt::Write;
 use std::sync::Arc;
@@ -18,6 +14,8 @@ use resvg::{tiny_skia, usvg};
 use crate::theme::{Theme, alpha, hex, mix_ok, rgb};
 
 mod cozy;
+mod illustrated;
+pub(crate) use illustrated::card as scene_card;
 
 /// The player bar height: the scene's horizon sits on it.
 const HORIZON_INSET: f32 = crate::theme::PLAYERBAR_H;
@@ -47,8 +45,8 @@ pub struct Scene {
     rx: Receiver<Rendered>,
     asked: Option<Spec>,
     cur: Option<(Spec, TextureHandle, TextureHandle)>,
-    /// The scene being faded out after a theme change.
-    old: Option<(TextureHandle, Instant)>,
+    /// The scene being faded out, and whether it is another picture (not just another tint).
+    old: Option<(TextureHandle, Instant, bool)>,
     pub last_render_ms: f32,
 }
 
@@ -85,10 +83,7 @@ impl Scene {
                         spec = s;
                     }
                     let t0 = Instant::now();
-                    // The kanji fonts are 20 MB: loaded for a render, not kept between them.
-                    let fonts = Arc::new(font_db());
-                    let (sharp, blurred) = render(&spec, &fonts);
-                    drop(fonts);
+                    let (sharp, blurred) = render(&spec);
                     let ms = t0.elapsed().as_secs_f32() * 1000.0;
                     if wtx.send(Rendered { spec, sharp, blurred, ms }).is_err() {
                         break;
@@ -114,13 +109,15 @@ impl Scene {
         while let Ok(r) = self.rx.try_recv() {
             self.last_render_ms = r.ms;
             let opts = TextureOptions::LINEAR;
-            let sharp = ctx.load_texture("scene", r.sharp, opts);
+            // Never another theme's picture. One of an older size is still better than what is up.
+            if self.asked.is_none_or(|a| a.theme != r.spec.theme || a.deck != r.spec.deck) { continue; }
+            let sharp = ctx.load_texture("scene", r.sharp, if illustrated::pixel(r.spec.theme.scene) { TextureOptions::NEAREST } else { opts });
             let blurred = ctx.load_texture("scene-blur", r.blurred, opts);
             if let Some((old_spec, old_sharp, _)) = self.cur.take()
                 && (old_spec.theme != r.spec.theme || old_spec.tint != r.spec.tint)
                 && crate::motion::on()
             {
-                self.old = Some((old_sharp, Instant::now()));
+                self.old = Some((old_sharp, Instant::now(), old_spec.theme.scene != r.spec.theme.scene || old_spec.deck != r.spec.deck));
             }
             self.cur = Some((r.spec, sharp, blurred));
         }
@@ -131,9 +128,16 @@ impl Scene {
         self.cur.as_ref().map(|c| c.0) == self.asked && !self.fading()
     }
 
+    /// The picture on screen is the wanted one in the wanted shape, so motion drawn over it fits.
+    /// Unlike `settled`, a new tint (the next album) doesn't count.
+    pub fn shows_wanted(&self) -> bool {
+        let same = |a: &Spec, b: &Spec| a.theme.scene == b.theme.scene && (a.w, a.h, a.scale, a.deck) == (b.w, b.h, b.scale, b.deck);
+        self.cur.as_ref().zip(self.asked.as_ref()).is_some_and(|((c, ..), a)| same(c, a)) && !(self.fading() && self.old.as_ref().is_some_and(|o| o.2))
+    }
+
     /// True while a cross-fade runs (keep repainting).
     pub fn fading(&self) -> bool {
-        self.old.as_ref().is_some_and(|(_, t)| t.elapsed().as_secs_f32() < FADE)
+        self.old.as_ref().is_some_and(|(_, t, _)| t.elapsed().as_secs_f32() < FADE)
     }
 
     /// Paints the still scene over `rect` (the whole window).
@@ -143,7 +147,7 @@ impl Scene {
         if let Some((_, sharp, _)) = &self.cur {
             painter.image(sharp.id(), rect, uv, Color32::WHITE);
         }
-        if let Some((tex, t)) = &self.old {
+        if let Some((tex, t, _)) = &self.old {
             let k = (t.elapsed().as_secs_f32() / FADE).min(1.0);
             if k >= 1.0 {
                 self.old = None;
@@ -156,7 +160,9 @@ impl Scene {
 
     /// The texture glass shows through, and the window rect it was made for.
     pub fn glass_source(&self) -> Option<(egui::TextureId, Vec2)> {
-        self.cur.as_ref().map(|(s, _, b)| (b.id(), vec2(s.w as f32, s.h as f32)))
+        // Stretched with the scene until one of the new size is ready.
+        let size = self.asked.as_ref()?;
+        self.cur.as_ref().map(|(_, _, b)| (b.id(), vec2(size.w as f32, size.h as f32)))
     }
 }
 
@@ -603,7 +609,9 @@ fn city(g: &mut Svg, t: &Theme, w: f32, hz: f32) {
     g.s.push_str("</svg>");
 }
 
-fn render(spec: &Spec, fonts: &Arc<usvg::fontdb::Database>) -> (ColorImage, ColorImage) {
+fn render(spec: &Spec) -> (ColorImage, ColorImage) {
+    if let Some(images) = illustrated::render(spec) { return images; }
+    let fonts = Arc::new(font_db());
     let svg = build_svg(spec);
     let pw = ((spec.w as f32 * spec.scale).round() as u32).max(1);
     let ph = ((spec.h as f32 * spec.scale).round() as u32).max(1);
@@ -766,6 +774,10 @@ fn box_pass(src: &[[f32; 4]], dst: &mut [[f32; 4]], w: usize, h: usize, r: usize
 /// Moving parts of the scene. `time` is seconds the scene has run (frozen only when motion is
 /// off or the window is minimized), `rect` the window.
 pub fn paint_live(painter: &Painter, rect: Rect, t: &Theme, time: f64, playing: bool, deck: bool) {
+    if illustrated::known(t.scene) {
+        if playing { illustrated::live(painter, rect, t, time, deck); }
+        return;
+    }
     let p = t.p;
     let (w, h) = (rect.width(), rect.height());
     let hz = rect.top() + horizon(h, deck);
@@ -816,6 +828,7 @@ pub fn set_through(v: Option<(f64, bool, bool)>) {
 /// stripes, the train's rail and straps, the stall's roof and lanterns. Page headings start below
 /// it, so the art never runs through text or a button. `h` is the window's height.
 pub fn ceiling(t: &Theme, h: f32) -> f32 {
+    if illustrated::known(t.scene) { return 0.0; }
     match t.scene {
         "cassette" => 18.0,
         "train" => cozy::TRAIN_CEILING,
@@ -828,7 +841,8 @@ pub fn ceiling(t: &Theme, h: f32) -> f32 {
 /// steam and the grid pass; the tape's reels are an object, so they stay behind.
 pub fn paint_through(painter: &Painter, r: Rect, window: Rect, t: &Theme) {
     let Some((time, moving, deck)) = THROUGH.with(|c| c.get()) else { return };
-    if t.scene == "cassette" {
+    // Keep illustrated motion out of text surfaces and avoid repainting particles per panel.
+    if illustrated::known(t.scene) || t.scene == "cassette" {
         return;
     }
     let mut p = painter.with_clip_rect(r.intersect(painter.clip_rect()));
@@ -843,7 +857,12 @@ pub fn paint_through(painter: &Painter, r: Rect, window: Rect, t: &Theme) {
 
 /// True if the theme has anything that moves.
 pub fn has_live(t: &Theme) -> bool {
-    matches!(t.scene, "synthwave" | "netrunner" | "club" | "cassette" | "kissa" | "hifi" | "hearth" | "lofi" | "yatai" | "train")
+    illustrated::known(t.scene) || matches!(t.scene, "synthwave" | "netrunner" | "club" | "cassette" | "kissa" | "hifi" | "hearth" | "lofi" | "yatai" | "train")
+}
+
+/// True if its motion goes in steps, like the pixel art it is.
+pub fn stepped(t: &Theme) -> bool {
+    illustrated::pixel(t.scene)
 }
 
 pub fn vgradient(painter: &Painter, r: Rect, stops: &[(f32, Color32)]) {
@@ -1085,7 +1104,9 @@ mod debug_render {
             let draw = t0.elapsed() - parse;
             let b = super::glass_blur(&pix, 24.0);
             println!("{}: parse {:?} draw {:?} blur {:?} ({} bytes svg, {} px)", t.id, parse, draw, t0.elapsed() - parse - draw, svg.len(), b.pixels.len());
-            let (img, _) = super::render(&spec, &fonts);
+            let t0 = std::time::Instant::now();
+            let (img, _) = super::render(&spec);
+            println!("{}: whole scene in {:?}", t.id, t0.elapsed());
             let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
             image::RgbaImage::from_raw(1920, 1230, rgba).unwrap().save(dir.join(format!("scene-{}.png", t.id))).unwrap();
         }

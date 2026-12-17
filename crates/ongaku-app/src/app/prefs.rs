@@ -193,29 +193,36 @@ impl App {
         // Every theme as a small card in its own colours.
         let themes: Vec<Theme> = self.themes.clone();
         let cols = ((ui.available_width() + SPACE_2) / (176.0 + SPACE_2)).floor().max(1.0) as usize;
-        let rows = themes.len().div_ceil(cols);
-        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows as f32 * (52.0 + SPACE_2) + SPACE_2), Sense::hover());
-        for (i, th) in themes.iter().enumerate() {
-            let r = Rect::from_min_size(pos2(area.left() + (i % cols) as f32 * (176.0 + SPACE_2), area.top() + (i / cols) as f32 * (52.0 + SPACE_2)), vec2(176.0, 52.0));
-            let resp = ui.interact(r, ui.scope_id().with(("theme-card", th.id)), Sense::click());
-            w::hover_cursor(ui, &resp);
-            let p = ui.painter();
-            p.rect_filled(r, t.c.corner_sm, th.p.surface);
-            p.rect_filled(Rect::from_min_size(r.min + vec2(10.0, 12.0), vec2(4.0, 28.0)), 2.0, th.p.accent);
-            p.rect_filled(Rect::from_min_size(r.min + vec2(16.0, 12.0), vec2(4.0, 28.0)), 2.0, th.p.book);
-            let name = w::line(p, th.name, w::font_sb(13.0), th.p.ink, 120.0);
-            w::put(p, name, r.left() + 30.0, r.center().y - 7.0);
-            let sub = if th.index >= theme::THEME_COUNT { "Custom" } else if th.is_light() { "Light" } else { "Dark" };
-            w::put(p, w::line(p, sub, w::font(11.0), th.p.ink_muted, 120.0), r.left() + 30.0, r.center().y + 9.0);
-            w::put_right(p, w::line(p, &th.c.kanji.to_string(), w::font(18.0), alpha(th.p.ink, 0.5), 30.0), r.right() - 12.0, r.center().y);
-            let current = th.index == self.base.index;
-            let edge = if current { Stroke::new(2.0, t.p.focus) } else if resp.hovered() { Stroke::new(1.0, t.p.line_strong) } else { Stroke::new(1.0, th.p.line) };
-            p.rect_stroke(r, t.c.corner_sm, edge, egui::StrokeKind::Inside);
-            if resp.clicked() && !current {
-                self.settings.match_windows = false;
-                self.set_theme(&ctx, th.index);
+        for (heading, range) in theme::sections(themes.len()) {
+            if !heading.is_empty() {
+                self.section_title(ui, heading);
+            }
+            let rows = range.len().div_ceil(cols);
+            let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows as f32 * (52.0 + SPACE_2)), Sense::hover());
+            for (n, i) in range.enumerate() {
+                let th = &themes[i];
+                let r = Rect::from_min_size(pos2(area.left() + (n % cols) as f32 * (176.0 + SPACE_2), area.top() + (n / cols) as f32 * (52.0 + SPACE_2)), vec2(176.0, 52.0));
+                let resp = ui.interact(r, ui.scope_id().with(("theme-card", th.id)), Sense::click());
+                w::hover_cursor(ui, &resp);
+                let p = ui.painter();
+                p.rect_filled(r, t.c.corner_sm, th.p.surface);
+                p.rect_filled(Rect::from_min_size(r.min + vec2(10.0, 12.0), vec2(4.0, 28.0)), 2.0, th.p.accent);
+                p.rect_filled(Rect::from_min_size(r.min + vec2(16.0, 12.0), vec2(4.0, 28.0)), 2.0, th.p.book);
+                let name = w::line(p, th.name, w::font_sb(13.0), th.p.ink, 120.0);
+                w::put(p, name, r.left() + 30.0, r.center().y - 7.0);
+                let sub = if th.index >= theme::THEME_COUNT { "Custom" } else if th.is_light() { "Light" } else { "Dark" };
+                w::put(p, w::line(p, sub, w::font(11.0), th.p.ink_muted, 120.0), r.left() + 30.0, r.center().y + 9.0);
+                w::put_right(p, w::line(p, &th.c.kanji.to_string(), w::font(18.0), alpha(th.p.ink, 0.5), 30.0), r.right() - 12.0, r.center().y);
+                let current = th.index == self.base.index;
+                let edge = if current { Stroke::new(2.0, t.p.focus) } else if resp.hovered() { Stroke::new(1.0, t.p.line_strong) } else { Stroke::new(1.0, th.p.line) };
+                p.rect_stroke(r, t.c.corner_sm, edge, egui::StrokeKind::Inside);
+                if resp.clicked() && !current {
+                    self.settings.match_windows = false;
+                    self.set_theme(&ctx, th.index);
+                }
             }
         }
+        ui.add_space(SPACE_2);
         if self.toggle_row(ui, "match-windows", "Match Windows", "Follow Windows' light or dark mode with the two themes below.", self.settings.match_windows) {
             self.settings.match_windows = !self.settings.match_windows;
         }
@@ -253,7 +260,7 @@ impl App {
         }
         use crate::settings::Motion;
         let mi = [Motion::Full, Motion::Calm, Motion::Off].iter().position(|m| *m == self.settings.look.motion).unwrap_or(0);
-        let note = if self.os_motion { "Full: each theme's own hovers, presses, page entrances and theme reveals. Calm: only fades and glides. Off: everything appears at once." } else { "Windows' animation effects are off, so Ongaku stays still too." };
+        let note = if self.os_motion { "Full: each theme's own hovers, presses, page entrances and theme reveals. Calm: only fades and glides, over a still scene. Off: everything appears at once." } else { "Windows' animation effects are off, so Ongaku stays still too." };
         if let Some(i) = self.seg_row(ui, "motion", "Motion", note, &["Full", "Calm", "Off"], mi, 72.0) {
             self.settings.look.motion = [Motion::Full, Motion::Calm, Motion::Off][i];
         }

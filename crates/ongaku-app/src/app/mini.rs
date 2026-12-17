@@ -170,7 +170,9 @@ impl App {
         self.see_through(&ctx);
         let t = self.t;
         let p = ui.painter().clone();
-        w::glass(&p, src, win, &t, 0.0, false);
+        let mut flat = t;
+        flat.c.chamfer = 0.0;
+        w::glass(&p, src, win, &flat, 0.0, false);
         // Dragging anywhere that isn't a control moves the window.
         let bg = ui.interact(win, ui.scope_id().with("mini-drag"), Sense::click_and_drag());
         if bg.drag_started() {

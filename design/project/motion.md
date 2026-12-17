@@ -59,9 +59,9 @@ The moments above have one shape per theme, so a theme feels the same from the f
 
 ## In the app
 
-The native app (`crates/ongaku-app/src/motion.rs`) follows the same curves and durations. Each theme maps to one of eight feels (Studio, Lo-fi and Last train move like Studio; Kissa and Hearth like Kissa; Synthwave and Yatai like Synthwave). Everything runs from egui's clock on the UI thread and asks for frames only while something moves.
+The native app (`crates/ongaku-app/src/motion.rs`) follows the same curves and durations. Each theme maps to one of eight feels (Lo-fi, Last train and Satoyama move like Studio; Sea of Ink like Liner notes; Orbital like Hi-Fi; Hearth, Jiangnan and Glasshouse like Kissa; Yatai and Night Shift like Synthwave). Everything runs from egui's clock on the UI thread and asks for frames only while something moves.
 
-- **Settings › Look › Motion**: *Full* (everything), *Calm* (hovers fade and selections glide; no entrances, pops, glitches or theme reveals) or *Off*. Windows' *Animation effects* off means Off.
+- **Settings › Look › Motion**: *Full* (everything), *Calm* (hovers fade and selections glide over a still scene; no entrances, pops, glitches or theme reveals) or *Off*. Windows' *Animation effects* off means Off.
 - **Built**: hover fades, presses, the sidebar and segmented selections that glide, the play / pause swap with its ring, heart pops with a burst, album tiles that lift, zoom and glow, the seek thumb growing in, page entrances with staggered rows and tiles, the track swap in the player bar and the Deck (with Netrunner's decrypt and Hi-Fi's typed title), and the theme reveal.
 - **The theme reveal** paints the old theme's background colour over the new frame and takes it away the new theme's way (circle, wipe, scan, slices or fade). Hi-Fi fades once instead of flickering: a whole window that blinks is unpleasant, and unsafe for some people. It is not a still of the old frame, so it costs nothing to start.
 - **Not yet**: panels sliding in, per-theme hover details beyond the fades (RGB split, underline, sticker wobble), and the ambient extras listed above that the scenes don't already do.

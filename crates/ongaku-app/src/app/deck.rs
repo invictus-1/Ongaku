@@ -37,6 +37,10 @@ impl App {
         self.deck_tabs(ui, tabs, src);
         let t = self.t;
         if self.settings.look.strip {
+            // A soft dark (or light) band, so the bars show over busy pictures.
+            let band = Rect::from_min_max(pos2(win.left(), strip.top() - SPACE_4), pos2(win.right(), strip.bottom() + SPACE_4));
+            let c = alpha(t.p.bg, 0.6);
+            crate::scene::vgradient(ui.painter(), band, &[(0.0, alpha(t.p.bg, 0.0)), (0.4, c), (0.85, c), (1.0, alpha(t.p.bg, 0.0))]);
             self.strip.paint(ui.painter(), strip, &t);
         }
         self.deck_transport(ui, transport, src);
@@ -324,6 +328,8 @@ impl App {
         let resp = ui.interact(nr, ui.scope_id().with("deck-new"), Sense::click());
         w::hover_cursor(ui, &resp);
         let p = ui.painter();
+        // On glass like the tabs, or the scene would run through its words.
+        w::glass(p, src, nr, &t, t.c.corner_sm, false);
         if resp.hovered() {
             w::fill(p, nr, &t, t.c.corner_sm, alpha(t.p.ink, 0.06));
         }
@@ -375,12 +381,22 @@ impl App {
         let mut settings = false;
         egui::Popup::menu(&resp).show(|ui| {
             ui.set_min_width(200.0);
-            for th in self.themes.clone() {
-                let label = if th.index == self.base.index { format!("✓  {}", th.name) } else { format!("    {}", th.name) };
-                if ui.button(label).clicked() {
-                    pick = Some(th.index);
+            // The list scrolls when the window is too low for it.
+            let room = (ui.ctx().content_rect().height() - 260.0).max(160.0);
+            egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
+                for (heading, range) in crate::theme::sections(self.themes.len()) {
+                    if !heading.is_empty() {
+                        ui.separator();
+                        ui.label(egui::RichText::new(heading).font(w::font_sb(11.0)).color(t.p.ink_muted));
+                    }
+                    for th in &self.themes[range] {
+                        let label = if th.index == self.base.index { format!("✓  {}", th.name) } else { format!("    {}", th.name) };
+                        if ui.button(label).clicked() {
+                            pick = Some(th.index);
+                        }
+                    }
                 }
-            }
+            });
             ui.separator();
             if ui.button("Modern layout").clicked() {
                 modern = true;

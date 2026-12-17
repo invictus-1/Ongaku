@@ -36,13 +36,13 @@ pub enum Feel {
 impl Feel {
     pub fn of(scene: &str) -> Feel {
         match scene {
-            "liner" => Feel::Ink,
-            "hifi" => Feel::Phosphor,
+            "liner" | "tide" => Feel::Ink,
+            "hifi" | "orbit" => Feel::Phosphor,
             "cassette" => Feel::Bouncy,
             "club" => Feel::Snap,
-            "kissa" | "hearth" => Feel::Slow,
+            "kissa" | "hearth" | "canal" | "garden" => Feel::Slow,
             "netrunner" => Feel::Glitch,
-            "synthwave" | "yatai" => Feel::Neon,
+            "synthwave" | "yatai" | "metro" => Feel::Neon,
             _ => Feel::Smooth,
         }
     }
