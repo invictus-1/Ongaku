@@ -1,4 +1,4 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 //! Ongaku: a music and audiobook player for Windows.
 //!
 //!     ongaku [--settings] [folder or file]...

@@ -1,4 +1,4 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 //! Ongaku's setup: one window that installs Ongaku for the current user (no admin), adds its
 //! shortcuts and registers it with Windows, and, run as `Uninstall Ongaku.exe` (or with
 //! `--uninstall`), removes it again.
