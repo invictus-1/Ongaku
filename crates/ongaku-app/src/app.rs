@@ -1,5 +1,6 @@
 //! The window: the Modern layout (sidebar, view, player bar) or the Deck, over the theme's scene.
 
+mod backups;
 mod books;
 mod deck;
 mod importer;
@@ -133,6 +134,8 @@ enum Undo {
     Seek(f64),
     /// Not an undo: shows the library a repair set aside in Explorer.
     ShowOld(PathBuf),
+    /// Nor this: opens the backups page.
+    Backups,
 }
 
 struct Toast {
@@ -1328,6 +1331,9 @@ impl App {
     }
 
     fn undo(&mut self, u: Undo) {
+        if let Undo::Backups = &u {
+            return self.show_backups();
+        }
         if let Undo::ShowOld(old) = &u {
             crate::shell::open(format!("/select,{}", old.display()));
             return;
@@ -1335,7 +1341,7 @@ impl App {
         let _unplaced = ongaku_problems::unplaced();
         self.rev += 1;
         match u {
-            Undo::ShowOld(_) => {}
+            Undo::ShowOld(_) | Undo::Backups => {}
             Undo::Playlist(mut p, pos) => {
                 // Its number may have gone to a playlist made since.
                 if self.playlists.iter().any(|o| o.id == p.id) {
@@ -1997,7 +2003,7 @@ impl App {
         let life = match toast.undo {
             Some(Undo::Seek(_)) => 10,
             // Long enough to read the repair and choose to look.
-            Some(Undo::ShowOld(_)) => 20,
+            Some(Undo::ShowOld(_) | Undo::Backups) => 20,
             Some(_) => 8,
             // Longer messages stay long enough to read.
             None => 4 + toast.msg.chars().count() as u64 / 20,
@@ -2009,6 +2015,7 @@ impl App {
         let p = ui.painter().clone();
         let label = match &toast.undo {
             Some(Undo::Seek(to)) => format!("Back to {}", crate::library::clock(*to)),
+            Some(Undo::Backups) => "Show backups".to_string(),
             Some(Undo::ShowOld(_)) => "Show the old library".to_string(),
             Some(_) => "Undo".to_string(),
             None => String::new(),
@@ -2739,6 +2746,9 @@ Name=Rainy evening
             ("settings-keys", View::Settings, false, Some(7)),
             // Folders, start-up and the Default apps button.
             ("settings-library", View::Settings, false, Some(0)),
+            // The backups in it, with made-up ones beside the self-test's library, and the question.
+            ("settings-backups", View::Settings, false, Some(0)),
+            ("settings-backups-ask", View::Settings, false, Some(1)),
             // Updates, with a made-up newer release in place of GitHub's answer.
             ("settings-updates", View::Settings, false, Some(3)),
             ("settings-problems", View::Settings, false, Some(4)),
@@ -2772,7 +2782,7 @@ Name=Rainy evening
                     "settings-eq" => 2,
                     "settings-books" => 3,
                     "settings-keys" => 4,
-                    "settings-library" => 5,
+                    "settings-library" | "settings-backups" | "settings-backups-ask" => 5,
                     "settings-updates" => 6,
                     "settings-problems" => 7,
                     _ => 0,
@@ -2830,6 +2840,13 @@ Name=Rainy evening
                         self.stats_scroll = Some(f32::MAX);
                     }
                     self.smart_edit = (name == "smart-edit").then_some(smart);
+                    if name.starts_with("settings-backups") {
+                        if let Some(s) = &self.store {
+                            s.seed_demo_backups(&crate::store::data_dir());
+                        }
+                        self.show_backups();
+                        self.prefs.backups.ask_first = name.ends_with("ask");
+                    }
                     if name == "settings-updates" || name == "update-card" {
                         self.fake_update();
                     }

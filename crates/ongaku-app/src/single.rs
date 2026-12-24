@@ -105,6 +105,12 @@ pub fn close() {
     CLOSED.store(true, Ordering::Relaxed);
 }
 
+/// It stays after all, as the one that was to follow couldn't start: files come here again.
+pub fn open_again() {
+    let _taking = GATE.lock().unwrap_or_else(|e| e.into_inner());
+    CLOSED.store(false, Ordering::Relaxed);
+}
+
 /// What arrived while this Ongaku was closing goes to a new one, which waits until this one has
 /// saved and gone (see `handed_over`). Without it a start made just as the window closed was
 /// lost: no Ongaku at all.

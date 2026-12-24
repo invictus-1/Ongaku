@@ -118,6 +118,151 @@ pub fn damage_news() -> bool {
     DAMAGE_SEEN.load(Relaxed) && !DAMAGE_TOLD.swap(true, Relaxed)
 }
 
+// ---------- the backups, for a person to choose from ----------
+
+/// Which library or backup a file is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Now,
+    Daily,
+    Older,
+    /// The one that was in use until the listener went back to a backup.
+    Before,
+    /// One a repair took out of use, as it had lost its listening.
+    Emptied,
+}
+
+/// One line of the backups page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shelf {
+    pub name: String,
+    pub kind: Kind,
+    /// When it was last written (Unix seconds).
+    pub at: i64,
+    /// None if it can't be read.
+    pub holds: Option<Holds>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Holds {
+    pub songs: usize,
+    pub plays: usize,
+    pub likes: usize,
+    pub playlists: usize,
+}
+
+/// Only these exact names, never a path: the choice is read back from a file.
+fn kind_of(name: &str) -> Option<Kind> {
+    if name == "library.bak" {
+        return Some(Kind::Daily);
+    }
+    [("library.older", ".bak", Kind::Older), ("library.before", ".db", Kind::Before), ("library.emptied", ".db", Kind::Emptied)].into_iter().find_map(|(start, end, kind)| {
+        let n = name.strip_prefix(start)?.strip_suffix(end)?;
+        let numbered = n.strip_prefix('-').is_some_and(|d| !d.is_empty() && d.len() < 7 && d.bytes().all(|b| b.is_ascii_digit()));
+        (n.is_empty() || numbered).then_some(kind)
+    })
+}
+
+/// The library in use, then everything that could take its place, newest first. Changes nothing.
+pub fn shelf(dir: &Path) -> Vec<Shelf> {
+    let look = |name: &str, kind| {
+        let file = dir.join(name);
+        let at = std::fs::metadata(&file).ok().filter(|m| m.is_file() && m.len() > 0)?.modified().ok()?;
+        let holds = Connection::open_with_flags(&file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok().and_then(|db| {
+            let sql = "SELECT (SELECT COUNT(*) FROM tracks), (SELECT COALESCE(SUM(count), 0) FROM plays), (SELECT COUNT(*) FROM liked), (SELECT COUNT(*) FROM playlists)";
+            db.query_row(sql, [], |r| Ok(Holds { songs: r.get::<_, i64>(0)? as usize, plays: r.get::<_, i64>(1)? as usize, likes: r.get::<_, i64>(2)? as usize, playlists: r.get::<_, i64>(3)? as usize })).ok()
+        });
+        Some(Shelf { name: name.into(), kind, at: at.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64), holds })
+    };
+    let names = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|f| f.file_name().into_string().ok());
+    let mut all: Vec<Shelf> = names.filter_map(|n| look(&n, kind_of(&n)?)).collect();
+    all.sort_by_key(|s| std::cmp::Reverse(s.at));
+    look("library.db", Kind::Now).into_iter().chain(all).collect()
+}
+
+const CHOICE: &str = "library.choice";
+/// In the library: which choice brought it here, and how much listening the fullest had then.
+const CHOSEN: &str = "chosen";
+const CHOSEN_OVER: &str = "chosen-over";
+
+/// Notes that this backup is to take the library's place at the next start, before anything has the
+/// library open.
+pub fn choose(dir: &Path, name: &str) -> std::io::Result<()> {
+    if kind_of(name).is_none() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let stamp = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
+    let tmp = dir.join("library.choice.tmp");
+    std::fs::write(&tmp, format!("{name}\n{stamp}"))?;
+    std::fs::rename(tmp, dir.join(CHOICE))
+}
+
+/// Takes the choice back.
+pub fn unchoose(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(CHOICE));
+}
+
+/// Puts the backup the listener chose in the library's place, and keeps the one that was there as
+/// `library.before.db`. Says what became of it; None if nothing was chosen.
+fn take_chosen(dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(dir.join(CHOICE)).ok()?;
+    let (name, stamp) = text.split_once('\n').unwrap_or((&text, ""));
+    let done = |kept: Option<String>| {
+        let kept = kept.map_or(String::new(), |k| format!(" The one before it is kept as {k}, under Settings › Library › Backups."));
+        format!("Ongaku uses the library you chose.{kept}")
+    };
+    let file = dir.join("library.db");
+    // A start that was cut off just before the choice was crossed off.
+    let there = || Connection::open_with_flags(&file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?.query_row("SELECT value FROM state WHERE key = ?1", [CHOSEN], |r| r.get::<_, String>(0)).ok();
+    let said = if file.is_file() && !stamp.is_empty() && there().as_deref() == Some(stamp) {
+        done(None)
+    } else {
+        match put_chosen(dir, name, stamp) {
+            Ok(kept) => done(kept),
+            Err(e) => {
+                log::warn!("the chosen backup: {e:#}");
+                remove_library(&dir.join("library.part"));
+                "The library you chose couldn't be used, so nothing was changed.".into()
+            }
+        }
+    };
+    unchoose(dir);
+    Some(said)
+}
+
+fn put_chosen(dir: &Path, name: &str, stamp: &str) -> Result<Option<String>> {
+    anyhow::ensure!(kind_of(name).is_some(), "not one of the backups");
+    let (file, part, from) = (dir.join("library.db"), dir.join("library.part"), dir.join(name));
+    let fullest = backups(dir).iter().chain([&file, &from]).filter_map(|f| Kept::of(f)).map(|k| k.heard).max().unwrap_or(0);
+    // A copy beside the library, tried whole, before anything is moved.
+    remove_library(&part);
+    patiently(|| std::fs::copy(&from, &part))?;
+    match patiently(|| std::fs::copy(dir.join(format!("{name}-wal")), dir.join("library.part-wal"))) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    let mut rights = std::fs::metadata(&part)?.permissions();
+    if rights.readonly() {
+        #[expect(clippy::permissions_set_readonly_false, reason = "Ongaku is for Windows only")]
+        rights.set_readonly(false);
+        std::fs::set_permissions(&part, rights)?;
+    }
+    let s = Store::open_at(&part)?;
+    let well: String = s.db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+    anyhow::ensure!(well == "ok" && s.kept().is_some(), "it is damaged");
+    s.write_down(&Change::State(CHOSEN.into(), stamp.into()))?;
+    s.write_down(&Change::State(CHOSEN_OVER.into(), fullest.to_string()))?;
+    s.db.close().map_err(|(_, e)| e)?;
+    anyhow::ensure!(!dir.join("library.part-wal").exists(), "its journal is still beside it");
+    // The library that goes takes its journal in first, so one file is all of it.
+    if file.is_file() {
+        drop(Store::open_at(&file));
+    }
+    let kept = free_name(dir, "before")?;
+    place_library(dir, &kept, Some(&part))?;
+    Ok(dir.join(&kept).is_file().then_some(kept))
+}
+
 /// Which backup took the library's place.
 enum Back {
     Yesterdays,
@@ -653,25 +798,35 @@ impl Store {
     /// Opens the library at launch. The last daily backup takes its place if the file is no longer a
     /// library (a power cut, a bad disk), if it's gone, or if it has lost all its listening; the text
     /// says what happened.
+    /// Before that, a backup the listener chose takes its place.
     pub fn open_or_repair(dir: &Path) -> (Option<Self>, Option<String>) {
+        let chosen = take_chosen(dir);
+        let (store, said) = Self::open_checked(dir);
+        (store, [chosen, said].into_iter().flatten().reduce(|a, b| format!("{a}\n{b}")))
+    }
+
+    fn open_checked(dir: &Path) -> (Option<Self>, Option<String>) {
         let (file, bak) = (dir.join("library.db"), dir.join("library.bak"));
         let gone = match std::fs::metadata(&file) {
             Ok(m) => m.is_file() && m.len() == 0,
             Err(e) => e.kind() == std::io::ErrorKind::NotFound,
         };
         if gone && !backups(dir).is_empty() {
-            return Self::from_backup(dir, "gone", "The library file was gone");
+            // A repair that was cut off had moved it away already.
+            let moved = std::fs::read_dir(dir).into_iter().flatten().flatten().any(|f| f.file_name().to_string_lossy().starts_with("library.damaged"));
+            return Self::from_backup(dir, "gone", if moved { "The library file was damaged" } else { "The library file was gone" });
         }
         let opened = std::fs::create_dir_all(dir).map_err(anyhow::Error::from).and_then(|_| Self::open_at(&file));
         let e = match opened {
-            Ok(s) => match s.kept().map(|k| k.heard) {
+            // Fuller backups the listener chose this one over are no sign of a loss.
+            Ok(s) => match (s.chosen_over(), s.kept().map(|k| k.heard)) {
                 // An Ongaku before 0.5.0 began anew here, or a repair didn't work the last time.
-                Some(0) if backups(dir).first().and_then(|b| Kept::of(b)).is_some_and(|b| b.heard > 0) => {
+                (known, Some(0)) if backups(dir).first().and_then(|b| Kept::of(b)).is_some_and(|b| b.heard > known.max(0)) => {
                     drop(s);
                     return Self::from_backup(dir, "emptied", "The library had lost its listening history");
                 }
                 // The same, and it was used since. Both have something, so a person has to look.
-                Some(heard) if heard > 0 && Kept::of(&bak).is_some_and(|b| b.heard > heard) => {
+                (known, Some(heard)) if heard > 0 && Kept::of(&bak).is_some_and(|b| b.heard > known.max(heard)) => {
                     let Ok(name) = set_aside(dir) else { return (Some(s), None) };
                     note(Problem::LibraryLess, Detail::None);
                     return (Some(s), Some(format!("The library holds less than its last backup, so something may have been lost. That backup is kept beside it as {name}.")));
@@ -721,6 +876,11 @@ impl Store {
         (Some(store), Some(format!("{why}, so {what}.{kept}")))
     }
 
+    /// How much listening the fullest library had when the listener chose this one; -1 if nobody did.
+    fn chosen_over(&self) -> i64 {
+        self.get(CHOSEN_OVER).and_then(|v| v.parse().ok()).unwrap_or(-1)
+    }
+
     /// What can't be found again by reading the music; None if this file can't be asked.
     fn kept(&self) -> Option<Kept> {
         Kept::ask(&self.db)
@@ -763,6 +923,7 @@ impl Store {
         let (now, before) = (self.kept(), Kept::of(&to));
         let nothing = Kept { heard: 0, made: 0 };
         if let (Some(now), Some(before)) = (now, before)
+            && before.heard > self.chosen_over()
             && (now == nothing && before != nothing || now.heard == 0 && before.heard > 0)
         {
             return Ok(());
@@ -1251,6 +1412,24 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// The self-test's made-up backups: one of yesterday, a fuller one of last month and one that
+    /// can't be read.
+    pub fn seed_demo_backups(&self, dir: &Path) {
+        let day = std::time::Duration::from_secs(86_400);
+        for (name, age, less) in [("library.bak", 1, "DELETE FROM liked WHERE rowid % 3 = 0"), ("library.older.bak", 34, "DELETE FROM playlists; DELETE FROM play_events; UPDATE plays SET count = count * 2")] {
+            let to = dir.join(name);
+            if to.exists() || self.copy_beside(&to).and_then(|tmp| Ok(std::fs::rename(tmp, &to)?)).is_err() {
+                continue;
+            }
+            let _ = Connection::open(&to).and_then(|db| db.execute_batch(less));
+            let _ = std::fs::File::options().write(true).open(&to).and_then(|f| f.set_modified(std::time::SystemTime::now() - day * age));
+        }
+        let bad = dir.join("library.older-2.bak");
+        if std::fs::write(&bad, [7u8; 9000]).is_ok() {
+            let _ = std::fs::File::options().write(true).open(&bad).and_then(|f| f.set_modified(std::time::SystemTime::now() - day * 90));
+        }
     }
 
     /// Seconds of listening to `path` from `started` (seconds since 1970).
@@ -1883,6 +2062,137 @@ mod tests {
         // Worse later on: the way back is still there.
         std::fs::write(&file, vec![7u8; 9000]).unwrap();
         assert_eq!(Store::open_or_repair(&dir).0.unwrap().kept(), Some(FULL));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The names of the libraries and backups in a folder.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).filter(|n| !n.ends_with("-shm")).collect();
+        names.sort();
+        names
+    }
+
+    /// A folder whose library has listened on since its backup.
+    fn listened_on(name: &str) -> PathBuf {
+        let dir = a_listeners_folder(name);
+        let s = Store::open_at(&dir.join("library.db")).unwrap();
+        for _ in 0..3 {
+            s.add_play(Path::new("b"));
+        }
+        s.set_liked(Path::new("b"), true);
+        dir
+    }
+
+    const MORE: Kept = Kept { heard: 13, made: 3 };
+
+    /// Fewer plays, or none at all: what the person chose stays, start after start and backup after backup.
+    #[test]
+    fn a_chosen_backup_stays() {
+        let dir = listened_on("chosen");
+        // One without any listening, and a fuller one beside it.
+        let empty = dir.join("library.older-2.bak");
+        Store::open_at(&empty).unwrap().set_liked(Path::new("old"), true);
+        for (name, holds, kept) in [("library.bak", FULL, "library.before.db"), ("library.older-2.bak", Kept { heard: 0, made: 1 }, "library.before-2.db")] {
+            choose(&dir, name).unwrap();
+            let (s, said) = Store::open_or_repair(&dir);
+            assert_eq!(s.unwrap().kept(), Some(holds));
+            assert_eq!(said.unwrap(), format!("Ongaku uses the library you chose. The one before it is kept as {kept}, under Settings › Library › Backups."));
+            for _ in 0..3 {
+                let (s, said) = Store::open_or_repair(&dir);
+                assert_eq!((s.as_ref().unwrap().kept(), said), (Some(holds), None));
+                age(&dir.join("library.bak"));
+                s.unwrap().daily_backup_in(&dir);
+            }
+            assert!(Kept::of(&dir.join(name)).is_some(), "the backup is still there");
+        }
+        assert_eq!(Kept::of(&dir.join("library.before.db")), Some(MORE));
+        // And back again.
+        choose(&dir, "library.before.db").unwrap();
+        assert_eq!(Store::open_or_repair(&dir).0.unwrap().kept(), Some(MORE));
+        // A loss after that is still found.
+        remove_library(&dir.join("library.db"));
+        Store::open_at(&dir.join("library.db")).unwrap().set_liked(Path::new("new"), true);
+        assert!(Store::open_or_repair(&dir).1.unwrap().contains("had lost its listening"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_damaged_or_foreign_choice_changes_nothing() {
+        let dir = listened_on("badchoice");
+        std::fs::write(dir.join("library.older.bak"), vec![7u8; 9000]).unwrap();
+        damage(&dir.join("library.bak"), "liked", 0);
+        std::fs::write(dir.join("other.db"), "x").unwrap();
+        let before = names(&dir);
+        for name in ["library.older.bak", "library.bak", "library.older-3.bak"] {
+            choose(&dir, name).unwrap();
+            let (s, said) = Store::open_or_repair(&dir);
+            assert_eq!(s.unwrap().kept(), Some(MORE), "{name}");
+            assert_eq!(said.unwrap(), "The library you chose couldn't be used, so nothing was changed.");
+            assert_eq!(names(&dir), before);
+        }
+        for name in ["other.db", "library.db", "..\\library.bak", "C:/x/library.bak", "library.older-..bak", "library.older/../library.bak", ""] {
+            assert!(choose(&dir, name).is_err(), "{name}");
+            // Written by something else.
+            std::fs::write(dir.join(CHOICE), format!("{name}\n1")).unwrap();
+            assert_eq!(Store::open_or_repair(&dir).0.unwrap().kept(), Some(MORE), "{name}");
+            assert_eq!(names(&dir), before);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Ongaku ends at any point on the way (a power cut): the next start finishes, and no library is lost.
+    #[test]
+    fn a_choice_cut_off_anywhere_is_finished() {
+        for cut in 0..4 {
+            let dir = listened_on(&format!("choicecut{cut}"));
+            choose(&dir, "library.bak").unwrap();
+            let choice = std::fs::read(dir.join(CHOICE)).unwrap();
+            match cut {
+                0 => {}
+                // Half a copy.
+                1 => std::fs::write(dir.join("library.part"), vec![7u8; 5000]).unwrap(),
+                // The old one moved, the new one not yet in.
+                2 => {
+                    std::fs::copy(dir.join("library.bak"), dir.join("library.part")).unwrap();
+                    std::fs::rename(dir.join("library.db"), dir.join("library.before.db")).unwrap();
+                }
+                // All done but crossing it off.
+                _ => {
+                    drop(Store::open_or_repair(&dir));
+                    std::fs::write(dir.join(CHOICE), choice).unwrap();
+                }
+            }
+            for start in 0..2 {
+                let (s, said) = Store::open_or_repair(&dir);
+                assert_eq!(s.unwrap().kept(), Some(FULL), "{cut}");
+                assert_eq!(said.is_some(), start == 0, "{cut}");
+            }
+            assert_eq!(names(&dir), ["library.bak", "library.before.db", "library.db"], "{cut}");
+            assert_eq!(Kept::of(&dir.join("library.before.db")), Some(MORE), "{cut}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn the_backups_are_listed_with_what_they_hold() {
+        let dir = listened_on("listed");
+        age(&dir.join("library.bak"));
+        std::fs::write(dir.join("library.older.bak"), vec![7u8; 9000]).unwrap();
+        std::fs::write(dir.join("library.damaged.db"), vec![7u8; 9000]).unwrap();
+        let all = shelf(&dir);
+        assert_eq!(all.iter().map(|s| (s.name.as_str(), s.kind)).collect::<Vec<_>>(), [("library.db", Kind::Now), ("library.older.bak", Kind::Older), ("library.bak", Kind::Daily)]);
+        assert_eq!(all[0].holds, Some(Holds { songs: 0, plays: 8, likes: 2, playlists: 1 }));
+        assert_eq!(all[1].holds, None);
+        assert_eq!(all[2].holds, Some(Holds { songs: 0, plays: 5, likes: 1, playlists: 1 }));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A repair that was cut off after it moved the damaged library away.
+    #[test]
+    fn a_repair_cut_off_says_what_it_was_about() {
+        let dir = a_listeners_folder("words");
+        std::fs::rename(dir.join("library.db"), dir.join("library.damaged.db")).unwrap();
+        assert_eq!(Store::open_or_repair(&dir).1.unwrap(), "The library file was damaged, so the last daily backup is back in place.");
         let _ = std::fs::remove_dir_all(dir);
     }
 

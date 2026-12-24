@@ -92,7 +92,7 @@ fn when(at: i64) -> String {
 }
 
 /// Seconds this PC's clock is ahead of UTC.
-fn local_offset() -> i64 {
+pub(super) fn local_offset() -> i64 {
     use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
     let mut z = TIME_ZONE_INFORMATION::default();
     let summer = unsafe { GetTimeZoneInformation(&mut z) } == 2;

@@ -99,12 +99,12 @@ impl App {
         if self.perf.frames > 30 && self.loaded && self.toast.is_none() && self.unread.any() {
             let words = std::mem::take(&mut self.unread).words();
             crate::store::damage_news();
-            self.toast(&words, None);
+            self.toast(&words, Some(super::Undo::Backups));
         }
         // Damage SQLite found later, deeper inside a library that opened: once, when nothing else is
         // being said.
         if self.perf.frames > 30 && !self.testing && self.toast.is_none() && !self.unread.any() && crate::store::damage_news() {
-            self.toast(DEEPER, None);
+            self.toast(DEEPER, Some(super::Undo::Backups));
         }
         // At start, then every ten minutes: a quiet check once the last is twelve hours old, so
         // an Ongaku left open for days still hears of a new release.

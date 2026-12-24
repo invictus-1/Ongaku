@@ -41,6 +41,7 @@ pub(crate) struct Prefs {
     /// AIMP's playlists as last read, and when (read again every few seconds, not every frame).
     pub aimp: Option<(std::time::Instant, Vec<crate::import::Found>)>,
     pub problems: super::problem_page::ProblemPage,
+    pub backups: super::backups::Backups,
 }
 
 /// Row heights.
@@ -809,6 +810,7 @@ impl App {
         }
 
         self.prefs_import(ui);
+        self.prefs_backups(ui);
 
         self.section_title(ui, "Start-up");
         let si = STARTS.iter().position(|s| s.0 == self.settings.startup.view).unwrap_or(0);
