@@ -309,6 +309,12 @@ fn run_in(mut store: Store, dir: &Path, roots: Vec<PathBuf>, spec: BookSpec, tx:
         ctx.request_repaint();
     }
 
+    // The day's backup first: looking through the folders can take long (a drive waking up, a big
+    // library on a network), or never end while Ongaku is open.
+    if had {
+        store.daily_backup(dir);
+    }
+
     // Rescan: stat every file, read tags only where the size or time changed.
     let t0 = Instant::now();
     let seen = store.seen()?;
@@ -1208,6 +1214,16 @@ mod tests {
         std::fs::rename(dir.join("away"), &music).unwrap();
         let (lib, _) = scan(&dir, &music, false, false);
         assert_eq!(lib.expect("a library to show").tracks.len(), 300, "the scan finds the others again");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_backup_does_not_wait_for_new_songs() {
+        let (dir, music) = scanned("backup");
+        let bak = dir.join("library.bak");
+        std::fs::remove_file(&bak).unwrap();
+        scan(&dir, &music, true, false);
+        assert!(bak.is_file(), "a quiet look that found nothing new");
         let _ = std::fs::remove_dir_all(dir);
     }
 

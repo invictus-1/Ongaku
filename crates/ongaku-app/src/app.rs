@@ -181,6 +181,8 @@ pub struct App {
     /// The settings couldn't be written the last time, and whether the listener knows.
     settings_stuck: std::cell::Cell<bool>,
     settings_told: bool,
+    /// When it was last seen whether a backup is due.
+    backup_looked: Instant,
     /// When what the library couldn't take was last tried again.
     tried: Option<Instant>,
     /// The queue as last saved, and when the place in the song was.
@@ -489,6 +491,7 @@ impl App {
             unsaved: Default::default(),
             settings_stuck: Default::default(),
             settings_told: false,
+            backup_looked: Instant::now(),
             tried: None,
             saved_queue: None,
             place_saved: Instant::now(),
@@ -788,6 +791,26 @@ impl App {
         } else {
             self.ctx.request_repaint_after(rest - at.elapsed().min(rest));
         }
+    }
+
+    /// Ongaku can stay open for weeks without a folder changing: every hour, on a thread of its own,
+    /// the library is backed up if the last backup is a day old.
+    fn backup_when_due(&mut self) {
+        const LOOK: Duration = Duration::from_secs(3600);
+        if self.testing || self.store.is_none() {
+            return;
+        }
+        let since = self.backup_looked.elapsed();
+        if since < LOOK {
+            self.ctx.request_repaint_after(LOOK - since);
+            return;
+        }
+        self.backup_looked = Instant::now();
+        let _ = std::thread::Builder::new().name("ongaku-backup".into()).spawn(|| {
+            if let Ok(s) = Store::open() {
+                s.daily_backup(&crate::store::data_dir());
+            }
+        });
     }
 
     /// Tries what couldn't be saved again by itself, and says so once, where the listener is.
@@ -2063,6 +2086,7 @@ impl eframe::App for App {
         }
         self.write_settings(false);
         self.save_waiting();
+        self.backup_when_due();
         if self.status.state == State::Playing || self.scanning.is_some() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
