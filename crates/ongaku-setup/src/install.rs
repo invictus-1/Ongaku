@@ -126,6 +126,45 @@ pub fn payload() -> Result<Vec<u8>, String> {
     }
 }
 
+/// A file on its way in. If it doesn't get there (a full disk), it doesn't stay behind.
+struct Part(PathBuf);
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// `start`, a number, `end`: the names of files that only a setup or uninstaller of Ongaku makes.
+fn numbered(name: &str, start: &str, end: &str) -> bool {
+    name.strip_prefix(start).and_then(|n| n.strip_suffix(end)).is_some_and(|n| !n.is_empty() && n.len() < 40 && n.split('-').all(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())))
+}
+
+/// What uninstallers before left in the folder for temporary files: their own file, which can't be
+/// deleted while it runs, and its folder. A folder goes only if it is empty.
+/// Nothing younger than `older`: another uninstaller may be running.
+pub fn sweep(temp: &Path, older: std::time::Duration) {
+    for e in std::fs::read_dir(temp).into_iter().flatten().flatten() {
+        if !e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a >= older)) {
+            continue;
+        }
+        let (Ok(name), Ok(kind)) = (e.file_name().into_string(), e.file_type()) else { continue };
+        if kind.is_file() && numbered(&name, "ongaku-uninstalled-", ".tmp") {
+            let _ = std::fs::remove_file(e.path());
+        } else if kind.is_dir() && numbered(&name, "ongaku-uninstall-", "") {
+            let _ = std::fs::remove_dir(e.path());
+        }
+    }
+}
+
+/// Removes an empty folder. For two seconds, as Windows or an antivirus may still be in it.
+pub fn remove_empty(dir: &Path) {
+    let _ = patient(|| match std::fs::remove_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    });
+}
+
 /// Installs (or updates) Ongaku. `exe` is Ongaku's exe as bytes, or None to unpack it here.
 pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Shared) -> Result<(), String> {
     report(job, 0.02, "Unpacking Ongaku");
@@ -140,8 +179,9 @@ pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Share
     }
     std::fs::create_dir_all(dir).map_err(|e| cant_write(dir, &e))?;
     let target = places.exe();
-    let new = dir.join(format!("Ongaku-{}.new", std::process::id()));
-    let mut f = std::fs::File::create_new(&new).map_err(|e| cant_write(dir, &e))?;
+    let new = Part(dir.join(format!("Ongaku-{}.new", std::process::id())));
+    let new = &new.0;
+    let mut f = std::fs::File::create_new(new).map_err(|e| cant_write(dir, &e))?;
     // On the disk before it takes the old one's place.
     std::io::Write::write_all(&mut f, &bytes).and_then(|_| f.sync_all()).map_err(|e| cant_write(dir, &e))?;
     drop(f);
@@ -152,7 +192,7 @@ pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Share
     if had {
         patient(|| std::fs::rename(&target, &old)).map_err(|e| format!("The Ongaku that's there couldn't be replaced ({e}). Close it, then try again."))?;
     }
-    if let Err(e) = patient(|| std::fs::rename(&new, &target)) {
+    if let Err(e) = patient(|| std::fs::rename(new, &target)) {
         if had {
             let _ = patient(|| std::fs::rename(&old, &target));
         }
@@ -170,12 +210,13 @@ pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Share
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let uninstaller = dir.join(UNINSTALLER);
     if !same_file(&me, &uninstaller) {
-        let part = dir.join(format!("Uninstall-{}.new", std::process::id()));
+        let part = Part(dir.join(format!("Uninstall-{}.new", std::process::id())));
+        let part = &part.0;
         let mut src = std::fs::File::open(&me).map_err(|e| cant_write(dir, &e))?;
-        let mut dst = std::fs::File::create_new(&part).map_err(|e| cant_write(dir, &e))?;
+        let mut dst = std::fs::File::create_new(part).map_err(|e| cant_write(dir, &e))?;
         std::io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all()).map_err(|e| cant_write(dir, &e))?;
         drop(dst);
-        std::fs::rename(&part, &uninstaller).map_err(|e| cant_write(dir, &e))?;
+        std::fs::rename(part, &uninstaller).map_err(|e| cant_write(dir, &e))?;
     }
 
     report(job, 0.72, "Registering with Windows");
@@ -416,6 +457,14 @@ fn remove_files(dir: &Path) -> Result<(), String> {
     }
     for f in ["Ongaku.exe.old", "Ongaku.exe.new", UNINSTALLER] {
         let _ = std::fs::remove_file(dir.join(f));
+    }
+    // From a setup that was cut off.
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if (numbered(&name, "Ongaku-", ".new") || numbered(&name, "Uninstall-", ".new")) && e.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(e.path());
+        }
     }
     let lic = dir.join("licenses");
     // If it's a link, only that goes.
@@ -677,6 +726,61 @@ mod tests {
         let held = std::fs::File::options().read(true).share_mode(1).open(local.join(r"Problems\problems.txt")).unwrap();
         assert!(run(&p, false, false).unwrap().contains("problems.txt"));
         drop(held);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_setup_that_fails_leaves_nothing_half_done() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (root, p) = fresh("failed");
+        fill(&p);
+        // Open in another program, so the new one can't take its place.
+        let held = std::fs::File::options().read(true).share_mode(1).open(p.exe()).unwrap();
+        assert!(install(&p, Options { start_menu: false, desktop: false }, Some(b"new".to_vec()), &Shared::default()).is_err());
+        drop(held);
+        let mut there: Vec<_> = std::fs::read_dir(&p.dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        there.sort();
+        assert_eq!(there, [EXE, UNINSTALLER]);
+        // One that was cut off (a power cut) can't clean up: the uninstaller does, and only that.
+        std::fs::write(p.dir.join("Ongaku-4711.new"), "x").unwrap();
+        std::fs::write(p.dir.join("Uninstall-4711.new"), "x").unwrap();
+        assert_eq!(run(&p, false, false).unwrap(), "");
+        assert!(!p.dir.exists());
+        fill(&p);
+        std::fs::write(p.dir.join("Ongaku-mine.new"), "x").unwrap();
+        run(&p, false, false).unwrap();
+        assert!(p.dir.join("Ongaku-mine.new").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn leftovers_of_uninstallers_go_and_nothing_else() {
+        let (root, _) = fresh("sweep");
+        for d in ["ongaku-uninstall-12-1797964545", "ongaku-uninstall-13-1797964545", "ongaku-uninstall-mine"] {
+            std::fs::create_dir(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("ongaku-uninstall-13-1797964545").join("theirs.txt"), "x").unwrap();
+        for f in ["ongaku-uninstalled-12.tmp", "ongaku-uninstalled-x.tmp", "ongaku-uninstalled-12.txt"] {
+            std::fs::write(root.join(f), "x").unwrap();
+        }
+        sweep(&root, std::time::Duration::from_secs(600));
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 6, "too young");
+        sweep(&root, std::time::Duration::ZERO);
+        let mut there: Vec<_> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        there.sort();
+        assert_eq!(there, ["ongaku-uninstall-13-1797964545", "ongaku-uninstall-mine", "ongaku-uninstalled-12.txt", "ongaku-uninstalled-x.tmp"]);
+        // A folder something is still in for a moment goes too.
+        let dir = root.join("held");
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("x");
+        std::fs::write(&file, "x").unwrap();
+        let later = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            std::fs::remove_file(file).unwrap();
+        });
+        remove_empty(&dir);
+        later.join().unwrap();
+        assert!(!dir.exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

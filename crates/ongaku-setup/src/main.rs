@@ -61,6 +61,9 @@ fn main() -> eframe::Result {
         }
     }
 
+    if selftest.is_none() {
+        install::sweep(&std::env::temp_dir(), std::time::Duration::from_secs(600));
+    }
     let places = match &selftest {
         Some(dir) => install::Places::test(dir),
         None => install::Places::real(),
@@ -119,7 +122,7 @@ fn step_aside(on: bool, folder: bool) {
     if let Some(exe) = std::env::current_exe().ok().filter(|_| on) {
         let _ = std::fs::rename(&exe, std::env::temp_dir().join(format!("ongaku-uninstalled-{}.tmp", std::process::id())));
         if let Some(dir) = exe.parent().filter(|_| folder) {
-            let _ = std::fs::remove_dir(dir);
+            install::remove_empty(dir);
         }
     }
 }
