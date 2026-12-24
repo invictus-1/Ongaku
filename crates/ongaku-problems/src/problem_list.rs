@@ -10,8 +10,8 @@ pub const APP: &str = "Ongaku";
 /// with the folders in `SOURCES`. Those in `TELLING` never get that far.
 #[rustfmt::skip]
 pub const FILES: &[&str] = &[
-    "app.rs", "art.rs", "books.rs", "chapters.rs", "cozy.rs", "deck.rs", "dlls.rs", "dsp.rs", "icons.rs", "illustrated.rs", "import.rs", "importer.rs",
-    "keys.rs", "lib.rs", "library.rs", "licences.rs", "lists.rs", "lyrics.rs", "main.rs", "mini.rs", "motion.rs", "net.rs",
+    "app.rs", "art.rs", "backups.rs", "books.rs", "chapters.rs", "cozy.rs", "deck.rs", "dlls.rs", "dsp.rs", "icons.rs", "illustrated.rs", "import.rs", "importer.rs",
+    "keys.rs", "lib.rs", "library.rs", "licences.rs", "lists.rs", "lyrics.rs", "main.rs", "mini.rs", "motion.rs", "moved.rs", "net.rs",
     "output.rs", "perf.rs", "player.rs", "prefs.rs", "problem_list.rs", "problem_page.rs", "problems.rs", "problems_test.rs",
     "sampler.rs", "scene.rs", "settings.rs", "shell.rs", "single.rs", "smart.rs", "source.rs", "stats.rs", "store.rs",
     "stretch.rs", "taskbar.rs", "theme.rs", "titlebar.rs", "ui.rs", "update.rs", "updates.rs", "views.rs", "viz.rs",
