@@ -5,7 +5,8 @@
 //!
 //!     ongaku-setup [--uninstall] [--quiet]
 //!
-//! `--quiet` installs, updates or removes without a window; the exit code is 0 when it worked.
+//! `--quiet` installs, updates or removes without a window; the exit code is 0 when it worked, and 1
+//! with "Run as administrator", which none of Ongaku's programs goes on with.
 //!
 //! ONGAKU_SETUP_SELFTEST=<dir> installs into <dir> (a registry key of its own, nothing real
 //! touched), checks every file, shortcut and key, removes it all again, saves screenshots of
@@ -27,6 +28,9 @@ fn main() -> eframe::Result {
     dlls::from_system();
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let has = |a: &str| args.iter().any(|x| x == a);
+    if let Some(code) = ongaku_problems::refused(has("--quiet")) {
+        std::process::exit(code);
+    }
     let selftest = std::env::var_os("ONGAKU_SETUP_SELFTEST").map(PathBuf::from);
     let exe = std::env::current_exe().ok();
     let named_uninstall = exe.as_ref().and_then(|e| e.file_stem()).is_some_and(|s| s.to_string_lossy().to_lowercase().starts_with("uninstall"));

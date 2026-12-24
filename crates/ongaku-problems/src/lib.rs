@@ -350,6 +350,58 @@ pub fn at_sign_out(hwnd: isize, last: fn()) {
     unsafe { SetWindowSubclass(hwnd as *mut c_void, heard, 0x4F70, last as usize) };
 }
 
+/// Ongaku, its setup and its uninstaller work with files, shortcuts and settings that any program of
+/// this person can change, so none of them goes on with "Run as administrator". The code to end with
+/// right away, or None to go on. Ask before anything is read, written or handed over.
+pub fn refused(quiet: bool) -> Option<i32> {
+    let (say, code) = refusal(quiet, raised())?;
+    if say {
+        normal_start();
+    }
+    Some(code)
+}
+
+/// Whether to show the message, and the exit code. The quiet setup has no window: it only fails, and
+/// has changed nothing.
+fn refusal(quiet: bool, raised: bool) -> Option<(bool, i32)> {
+    raised.then_some(if quiet { (false, 1) } else { (true, 0) })
+}
+
+#[test]
+fn nothing_of_ongaku_runs_as_administrator() {
+    for quiet in [false, true] {
+        assert_eq!(refusal(quiet, false), None);
+    }
+    assert_eq!(refusal(false, true), Some((true, 0)));
+    assert_eq!(refusal(true, true), Some((false, 1)));
+}
+
+/// One message, also when Explorer starts one Ongaku for each selected song.
+fn normal_start() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(owner: *mut c_void, text: *const u16, title: *const u16, kind: u32) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(security: *const c_void, owned: i32, name: *const u16) -> *mut c_void;
+        fn GetLastError() -> u32;
+    }
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    const INFORMATION: u32 = 0x40;
+    const FOREGROUND: u32 = 0x10000;
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (name, title) = (wide("Local\\Ongaku normal start"), wide("Ongaku"));
+    let text = wide("Close this window and open Ongaku normally, without Run as administrator. This also applies to setup and removal.");
+    // Windows takes the mutex back when the program ends.
+    unsafe {
+        let _shown = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if GetLastError() != ERROR_ALREADY_EXISTS {
+            MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), INFORMATION | FOREGROUND);
+        }
+    }
+}
+
 /// Whether someone chose "Run as administrator". Not where Windows gives every program those rights.
 pub fn raised() -> bool {
     #[link(name = "advapi32")]

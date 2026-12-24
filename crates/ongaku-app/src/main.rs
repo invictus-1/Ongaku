@@ -48,6 +48,10 @@ use std::time::Instant;
 fn main() -> eframe::Result {
     let t0 = Instant::now();
     dlls::from_system();
+    // Before anything is read or written, and before an Ongaku already running is looked for.
+    if let Some(code) = ongaku_problems::refused(false) {
+        std::process::exit(code);
+    }
     perf::start(t0);
     // Whole paths: an Ongaku already running has another current folder.
     let whole = |a: std::ffi::OsString| if a.to_string_lossy().starts_with("--") { a } else { std::path::absolute(&a).map_or(a, |p| p.into_os_string()) };
