@@ -283,7 +283,7 @@ fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMs
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_in(mut store: Store, dir: &Path, roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMsg>, ctx: &egui::Context, stop: &AtomicBool, scanned: &AtomicBool, quiet: bool, forget: bool) -> anyhow::Result<()> {
+fn run_in(mut store: Store, dir: &Path, roots: Vec<PathBuf>, mut spec: BookSpec, tx: &crossbeam_channel::Sender<LibMsg>, ctx: &egui::Context, stop: &AtomicBool, scanned: &AtomicBool, quiet: bool, forget: bool) -> anyhow::Result<()> {
     // What a damaged part of the library holds is left out, never the rest with it.
     let mut unread = crate::store::Unread::default();
     let mut plays: HashMap<PathBuf, (u32, i64)> = unread.take("play count", "play counts", store.plays_left()).into_iter().map(|(p, n, last)| (p, (n, last))).collect();
@@ -304,17 +304,17 @@ fn run_in(mut store: Store, dir: &Path, roots: Vec<PathBuf>, spec: BookSpec, tx:
     let fake = fake_count();
     // Book files get no waveform: a twelve-hour book would take minutes to measure.
     let mut book_files: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-    let mut with_fake = |mut roots: Vec<PathBuf>, mut tracks: Vec<Track>, plays: &HashMap<PathBuf, (u32, i64)>| {
+    let mut with_fake = |mut roots: Vec<PathBuf>, mut tracks: Vec<Track>, plays: &HashMap<PathBuf, (u32, i64)>, spec: &BookSpec| {
         if fake > 0 {
             roots.push(PathBuf::from(FAKE_ROOT));
             tracks.extend(synthetic(fake));
         }
-        let lib = build(roots, tracks, plays, &spec);
+        let lib = build(roots, tracks, plays, spec);
         book_files = lib.books.iter().flat_map(|b| b.files.iter().map(|f| f.path.clone())).collect();
         lib
     };
     if had && !quiet {
-        let _ = tx.send(LibMsg::Loaded(Box::new(with_fake(roots.clone(), stored, &plays))));
+        let _ = tx.send(LibMsg::Loaded(Box::new(with_fake(roots.clone(), stored, &plays, &spec))));
         ctx.request_repaint();
     }
 
@@ -426,14 +426,23 @@ fn run_in(mut store: Store, dir: &Path, roots: Vec<PathBuf>, spec: BookSpec, tx:
                     false
                 }
             };
-    if changed > 0 && whole && intact {
+    let mut disks = crate::moved::Disks::default();
+    let mut moved_on = Vec::new();
+    // A whole folder that is gone takes no song out by itself, but its songs may be elsewhere now.
+    if (changed > 0 || all_roots.iter().any(|r| disks.gone(r)) || store.uncompared()) && whole && intact {
         let here: Vec<crate::moved::Here> = files.iter().map(|f| crate::moved::Here { path: &f.path, mtime: f.mtime, size: f.size, new: !seen.contains_key(&f.path) }).collect();
         let removed: std::collections::HashSet<i64> = removed.iter().copied().collect();
         let gone: Vec<(PathBuf, u64)> = seen.iter().filter(|(_, s)| removed.contains(&s.id)).map(|(p, s)| (p.clone(), s.size)).collect();
-        match crate::moved::follow(&mut store, dir, &here, &gone, &all_roots, &silent, seen.is_empty(), crate::store::now()) {
+        let progress = |done, total| {
+            let _ = tx.send(LibMsg::Progress { done, total });
+            ctx.request_repaint();
+        };
+        let look = crate::moved::Look { files: &here, gone: &gone, roots: &all_roots, silent: &silent, stop, progress: &progress };
+        match crate::moved::follow(&mut store, dir, &look, &mut disks, crate::store::now()) {
             Ok(moved) if !moved.is_empty() => {
                 plays = store.plays_left()?.rows.into_iter().map(|(p, n, last)| (p, (n, last))).collect();
-                let _ = tx.send(LibMsg::Moved(moved));
+                let _ = tx.send(LibMsg::Moved(moved.clone()));
+                moved_on = moved;
             }
             Ok(_) => {}
             Err(e) => {
@@ -442,22 +451,26 @@ fn run_in(mut store: Store, dir: &Path, roots: Vec<PathBuf>, spec: BookSpec, tx:
             }
         }
     }
-    if changed > 0 || !had {
+    if changed > 0 || !had || !moved_on.is_empty() {
         let mut tracks = store.tracks_left().map(|f| f.rows).unwrap_or_default();
+        for key in moved_books(&spec.albums, &tracks, &moved_on) {
+            store.set_book_album(key, true);
+            spec.albums.insert(key);
+        }
         if !whole {
             let gone: std::collections::HashSet<i64> = removed.iter().copied().collect();
             let new: std::collections::HashSet<&Path> = read.iter().map(|t| t.path.as_path()).collect();
             tracks.retain(|t| !gone.contains(&t.id) && !new.contains(t.path.as_path()));
             tracks.append(&mut read);
         }
-        let _ = tx.send(LibMsg::Loaded(Box::new(with_fake(roots, tracks, &plays))));
+        let _ = tx.send(LibMsg::Loaded(Box::new(with_fake(roots, tracks, &plays, &spec))));
     }
     let ms = t0.elapsed().as_millis();
     log::info!("library: rescan of {} files, {changed} changed, in {ms} ms", files.len());
     let _ = tx.send(LibMsg::Scanned { changed, added, removed: removed.len(), ms });
     scanned.store(true, Ordering::Relaxed);
     ctx.request_repaint();
-    if quiet && changed == 0 {
+    if quiet && changed == 0 && moved_on.is_empty() {
         return Ok(()); // nothing new to measure
     }
     store.daily_backup(dir);
@@ -473,8 +486,26 @@ fn run_in(mut store: Store, dir: &Path, roots: Vec<PathBuf>, spec: BookSpec, tx:
             return Ok(());
         }
         if let Some(hash) = crate::moved::mark(&path, size) {
-            let _ = store.set_mark(&path, mtime, size, &hash);
+            let disk = path.parent().and_then(|d| disks.of(d)).unwrap_or(0);
+            let _ = store.set_marks(&[(&path, mtime, size, &hash, disk)]);
         }
+    }
+    // A library copied to a new disk that got the old one's letter. Asking for every folder takes
+    // seconds, so only those are asked whose songs aren't on the disk of the library's folder.
+    let on = store.volumes()?;
+    let tops: Vec<(&PathBuf, i64)> = all_roots.iter().filter_map(|r| Some((r, disks.of(r)?))).collect();
+    let other: Vec<(&Path, i64)> = files
+        .iter()
+        .filter_map(|f| {
+            let v = *on.get(&f.path)?;
+            if tops.iter().any(|(r, d)| *d == v && within(&f.path, r)) {
+                return None;
+            }
+            disks.of(f.path.parent()?).filter(|d| *d != 0 && *d != v).map(|d| (f.path.as_path(), d))
+        })
+        .collect();
+    if !other.is_empty() {
+        let _ = store.set_volumes(&other);
     }
     for path in store.missing_peaks()? {
         if stop.load(Ordering::Relaxed) {
@@ -739,6 +770,32 @@ pub fn synthetic(n: usize) -> Vec<Track> {
     out
 }
 
+/// Albums: by album artist and title; without an album artist, by folder and title, so
+/// "feat." credits don't split an album.
+fn group(t: &Track, path: &Path) -> (String, String, String) {
+    if t.album_artist.is_empty() {
+        (String::new(), path.parent().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default(), t.album.to_lowercase())
+    } else {
+        (sort_name(&t.album_artist), String::new(), t.album.to_lowercase())
+    }
+}
+
+fn group_key(k: &(String, String, String)) -> u64 {
+    fnv(format!("{}\0{}\0{}", k.0, k.1, k.2).as_bytes())
+}
+
+/// Albums the listener made audiobooks that were moved, and are known by their folder: their new keys.
+fn moved_books(albums: &std::collections::HashSet<u64>, tracks: &[Track], moved: &[(PathBuf, PathBuf)]) -> Vec<u64> {
+    if albums.is_empty() || moved.is_empty() {
+        return Vec::new();
+    }
+    let from: HashMap<&Path, &Path> = moved.iter().map(|(a, b)| (b.as_path(), a.as_path())).collect();
+    let mut keys: Vec<u64> = tracks.iter().filter_map(|t| albums.contains(&group_key(&group(t, from.get(t.path.as_path())?))).then(|| group_key(&group(t, &t.path)))).filter(|k| !albums.contains(k)).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+}
+
 pub fn build(roots: Vec<PathBuf>, mut tracks: Vec<Track>, plays: &HashMap<PathBuf, (u32, i64)>, spec: &BookSpec) -> Library {
     let t0 = Instant::now();
     let mut names = Interner(HashMap::new());
@@ -748,25 +805,16 @@ pub fn build(roots: Vec<PathBuf>, mut tracks: Vec<Track>, plays: &HashMap<PathBu
         t.album_artist = names.get(&t.album_artist);
         (t.plays, t.last) = plays.get(&t.path).copied().unwrap_or((0, 0));
     }
-    // Albums: by album artist and title; without an album artist, by folder and title, so
-    // "feat." credits don't split an album.
-    let group = |t: &Track| -> (String, String, String) {
-        if t.album_artist.is_empty() {
-            (String::new(), t.path.parent().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default(), t.album.to_lowercase())
-        } else {
-            (sort_name(&t.album_artist), String::new(), t.album.to_lowercase())
-        }
-    };
     // Group by key in one pass, then order each album's songs: sorting 100k string keys costs
     // a quarter of a second; hashing them costs a few milliseconds.
     let mut by_key: HashMap<(String, String, String), usize> = HashMap::new();
     let mut groups: Vec<(u64, Vec<usize>)> = Vec::new();
     for (i, t) in tracks.iter().enumerate() {
-        let k = group(t);
+        let k = group(t, &t.path);
         let g = match by_key.get(&k) {
             Some(&g) => g,
             None => {
-                groups.push((fnv(format!("{}\0{}\0{}", k.0, k.1, k.2).as_bytes()), Vec::new()));
+                groups.push((group_key(&k), Vec::new()));
                 by_key.insert(k, groups.len() - 1);
                 groups.len() - 1
             }
@@ -1232,20 +1280,32 @@ pub(crate) mod tests {
         for n in 0..300 {
             std::fs::write(music.join(format!("{n:03}.mp3")), b"x").unwrap();
         }
-        let (lib, _) = scan(&dir, &music, false, false);
+        let (lib, _) = scan_one(&dir, &music, false, false);
         assert_eq!(lib.unwrap().tracks.len(), 300);
         (dir, music)
     }
 
     /// One reading of `music`: the last library it sent, and everything else it said.
-    fn scan(dir: &Path, music: &Path, quiet: bool, stop: bool) -> (Option<Library>, Vec<LibMsg>) {
+    fn scan_one(dir: &Path, music: &Path, quiet: bool, stop: bool) -> (Option<Library>, Vec<LibMsg>) {
         scan_all(dir, vec![music.to_path_buf()], quiet, stop)
     }
 
     pub(crate) fn scan_all(dir: &Path, roots: Vec<PathBuf>, quiet: bool, stop: bool) -> (Option<Library>, Vec<LibMsg>) {
+        scan(dir, roots, quiet, stop, false)
+    }
+
+    pub(crate) fn scan(dir: &Path, roots: Vec<PathBuf>, quiet: bool, stop: bool, forget: bool) -> (Option<Library>, Vec<LibMsg>) {
+        read(dir, roots, BookSpec::default(), quiet, stop, forget)
+    }
+
+    pub(crate) fn scan_with(dir: &Path, roots: Vec<PathBuf>, spec: BookSpec) -> (Option<Library>, Vec<LibMsg>) {
+        read(dir, roots, spec, false, false, false)
+    }
+
+    fn read(dir: &Path, roots: Vec<PathBuf>, spec: BookSpec, quiet: bool, stop: bool, forget: bool) -> (Option<Library>, Vec<LibMsg>) {
         let store = Store::open_at(&dir.join("library.db")).unwrap();
         let (tx, rx) = crossbeam_channel::unbounded();
-        let done = run_in(store, dir, roots, BookSpec::default(), &tx, &egui::Context::default(), &AtomicBool::new(stop), &AtomicBool::new(false), quiet, false);
+        let done = run_in(store, dir, roots, spec, &tx, &egui::Context::default(), &AtomicBool::new(stop), &AtomicBool::new(false), quiet, forget);
         drop(tx);
         let (mut lib, mut rest) = (None, Vec::new());
         for m in rx {
@@ -1269,7 +1329,7 @@ pub(crate) mod tests {
         }
         drop(s);
         crate::store::damage(&dir.join("library.db"), "plays", 0);
-        let (lib, _) = scan(&dir, &music, false, false);
+        let (lib, _) = scan_one(&dir, &music, false, false);
         assert_eq!(lib.expect("a library to show").tracks.len(), 300);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1280,13 +1340,13 @@ pub(crate) mod tests {
         crate::store::damage(&dir.join("library.db"), "tracks", 2);
         // The files are out of reach (a drive that is off), so only the library knows them.
         std::fs::rename(&music, dir.join("away")).unwrap();
-        let (lib, said) = scan(&dir, &music, false, false);
+        let (lib, said) = scan_one(&dir, &music, false, false);
         let n = lib.expect("a library to show").tracks.len();
         assert!(n > 100 && n < 300, "{n}");
         let words = said.iter().find_map(|m| if let LibMsg::Unread(u) = m { Some(u.words()) } else { None }).expect("it says so");
         assert!(words.contains(&format!("{} songs couldn't be read", 300 - n)) && words.contains("library.damaged.db"), "{words}");
         std::fs::rename(dir.join("away"), &music).unwrap();
-        let (lib, _) = scan(&dir, &music, false, false);
+        let (lib, _) = scan_one(&dir, &music, false, false);
         assert_eq!(lib.expect("a library to show").tracks.len(), 300, "the scan finds the others again");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1296,7 +1356,7 @@ pub(crate) mod tests {
         let (dir, music) = scanned("backup");
         let bak = dir.join("library.bak");
         std::fs::remove_file(&bak).unwrap();
-        scan(&dir, &music, true, false);
+        scan_one(&dir, &music, true, false);
         assert!(bak.is_file(), "a quiet look that found nothing new");
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1330,7 +1390,7 @@ pub(crate) mod tests {
     fn a_scan_that_was_stopped_changes_nothing() {
         let (dir, music) = scanned("stopped");
         std::fs::remove_file(music.join("000.mp3")).unwrap();
-        scan(&dir, &music, false, true);
+        scan_one(&dir, &music, false, true);
         assert_eq!(Store::open_at(&dir.join("library.db")).unwrap().tracks().unwrap().len(), 300);
         let _ = std::fs::remove_dir_all(dir);
     }

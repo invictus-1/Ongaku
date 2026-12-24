@@ -761,8 +761,9 @@ CREATE INDEX IF NOT EXISTS listens_started ON listens (started);
 CREATE TABLE IF NOT EXISTS play_events (path TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS play_events_at ON play_events (at);
 -- What tells a song file from every other (see moved.rs), so it is known again in another place.
--- `since`: when it came into the library, 0 for the ones from before; `gone`: when it went missing.
-CREATE TABLE IF NOT EXISTS marks (path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, size INTEGER NOT NULL, hash TEXT, since INTEGER NOT NULL, gone INTEGER NOT NULL DEFAULT 0);
+-- `since`: when it came into the library, 0 for the ones from before; `gone`: when it went missing;
+-- `volume`: the disk it is on.
+CREATE TABLE IF NOT EXISTS marks (path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, size INTEGER NOT NULL, hash TEXT, since INTEGER NOT NULL, gone INTEGER NOT NULL DEFAULT 0, volume INTEGER NOT NULL DEFAULT 0);
 -- LRCLIB's answers: 'found' with the LRC text, 'none' or 'instrumental', and when.
 CREATE TABLE IF NOT EXISTS lyrics (path TEXT PRIMARY KEY, kind TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
 ";
@@ -804,6 +805,9 @@ fn migrate(db: &Connection) -> Result<()> {
         }
         db.execute_batch("PRAGMA user_version = 4;")?;
     }
+    if db.prepare("SELECT volume FROM marks").is_err() {
+        db.execute_batch("ALTER TABLE marks ADD COLUMN volume INTEGER NOT NULL DEFAULT 0;")?;
+    }
     Ok(())
 }
 
@@ -826,11 +830,14 @@ pub fn now() -> i64 {
 /// What is known of a song file, by its content.
 pub struct Mark {
     pub path: PathBuf,
+    pub mtime: i64,
     pub size: u64,
     /// None until it is worked out; empty if the file has nothing that tells it apart.
     pub hash: Option<String>,
     pub since: i64,
     pub gone: i64,
+    /// The disk it is on (see `moved::Disks`), 0 if not known.
+    pub volume: i64,
 }
 
 /// Puts songs that were moved in a playlist where they were. One that is in it already stays alone.
@@ -1369,8 +1376,8 @@ impl Store {
     // ---------- songs that were moved (see moved.rs) ----------
 
     pub fn marks(&self) -> Result<Vec<Mark>> {
-        let mut q = self.db.prepare("SELECT path, size, hash, since, gone FROM marks")?;
-        let rows = q.query_map([], |r| Ok(Mark { path: PathBuf::from(r.get::<_, String>(0)?), size: r.get::<_, i64>(1)? as u64, hash: r.get(2)?, since: r.get(3)?, gone: r.get(4)? }))?;
+        let mut q = self.db.prepare("SELECT path, size, hash, since, gone, mtime, volume FROM marks")?;
+        let rows = q.query_map([], |r| Ok(Mark { path: PathBuf::from(r.get::<_, String>(0)?), size: r.get::<_, i64>(1)? as u64, hash: r.get(2)?, since: r.get(3)?, gone: r.get(4)?, mtime: r.get(5)?, volume: r.get(6)? }))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1381,28 +1388,46 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn set_mark(&self, path: &Path, mtime: i64, size: u64, hash: &str) -> Result<()> {
-        self.db.execute(
-            "INSERT INTO marks (path, mtime, size, hash, since) VALUES (?1, ?2, ?3, ?4, 0) ON CONFLICT(path) DO UPDATE SET mtime = ?2, size = ?3, hash = ?4",
-            params![path_str(path), mtime, size as i64, hash],
-        )?;
-        Ok(())
+    /// Song files and their marks: path, time, size, hash and disk.
+    pub fn set_marks(&mut self, marks: &[(&Path, i64, u64, &str, i64)]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for (path, mtime, size, hash, volume) in marks {
+            tx.prepare_cached("INSERT INTO marks (path, mtime, size, hash, since, volume) VALUES (?1, ?2, ?3, ?4, 0, ?5) ON CONFLICT(path) DO UPDATE SET mtime = ?2, size = ?3, hash = ?4, volume = ?5")?
+                .execute(params![path_str(path), mtime, *size as i64, hash, volume])?;
+        }
+        Ok(tx.commit()?)
     }
 
-    /// Notes which songs came just now, which went missing just now, and forgets others.
-    pub fn note_marks(&mut self, came: &[(&Path, i64, u64)], went: &[&Path], forget: &[&Path], now: i64) -> Result<()> {
+    /// The disk of every song with a mark.
+    pub fn volumes(&self) -> Result<std::collections::HashMap<PathBuf, i64>> {
+        let mut q = self.db.prepare("SELECT path, volume FROM marks WHERE hash IS NOT NULL")?;
+        let rows = q.query_map([], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Songs known already that are on another disk now.
+    pub fn set_volumes(&mut self, on: &[(&Path, i64)]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for (path, volume) in on {
+            tx.prepare_cached("UPDATE marks SET volume = ?2 WHERE path = ?1")?.execute(params![path_str(path), volume])?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    /// Whether new songs were never compared with the missing ones: that reading was cut short.
+    pub fn uncompared(&self) -> bool {
+        self.db.query_row("SELECT EXISTS (SELECT 1 FROM marks WHERE since > 0 AND hash IS NULL)", [], |r| r.get(0)).unwrap_or(false)
+    }
+
+    /// Notes which songs came just now, and which went missing just now.
+    pub fn note_marks(&mut self, came: &[(&Path, i64, u64)], went: &[&Path], now: i64) -> Result<()> {
         let tx = self.db.transaction()?;
         for (p, mtime, size) in came {
-            tx.execute(
-                "INSERT INTO marks (path, mtime, size, hash, since) VALUES (?1, ?2, ?3, NULL, ?4) ON CONFLICT(path) DO UPDATE SET mtime = ?2, size = ?3, hash = NULL, since = ?4, gone = 0",
-                params![path_str(p), mtime, *size as i64, now],
-            )?;
+            tx.prepare_cached("INSERT INTO marks (path, mtime, size, hash, since) VALUES (?1, ?2, ?3, NULL, ?4) ON CONFLICT(path) DO UPDATE SET mtime = ?2, size = ?3, hash = NULL, since = ?4, gone = 0")?
+                .execute(params![path_str(p), mtime, *size as i64, now])?;
         }
         for p in went {
-            tx.execute("UPDATE marks SET gone = ?2 WHERE path = ?1", params![path_str(p), now])?;
-        }
-        for p in forget {
-            tx.execute("DELETE FROM marks WHERE path = ?1", [path_str(p)])?;
+            tx.prepare_cached("UPDATE marks SET gone = ?2 WHERE path = ?1")?.execute(params![path_str(p), now])?;
         }
         Ok(tx.commit()?)
     }
@@ -1425,20 +1450,27 @@ impl Store {
     /// Everything the listener gave a song goes along to where it is now: (from, to). All or nothing.
     pub fn follow(&mut self, moved: &[(PathBuf, PathBuf)]) -> Result<()> {
         let tx = self.db.transaction()?;
+        // All of them at once: song by song, a whole library would take minutes.
+        tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS moving (old TEXT PRIMARY KEY, new TEXT NOT NULL, own INTEGER NOT NULL DEFAULT 0); DELETE FROM moving;")?;
         for (from, to) in moved {
-            let both = [path_str(from), path_str(to)];
-            tx.execute("UPDATE OR IGNORE liked SET path = ?2 WHERE path = ?1", [&both[0], &both[1]])?;
-            tx.execute("DELETE FROM liked WHERE path = ?1", [&both[0]])?;
-            // Counts it has already are its own: nothing is added to them.
-            let own: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM plays WHERE path = ?1) OR EXISTS (SELECT 1 FROM play_events WHERE path = ?1) OR EXISTS (SELECT 1 FROM listens WHERE path = ?1)", [&both[1]], |r| r.get(0))?;
-            if !own {
-                for table in ["plays", "play_events", "listens"] {
-                    tx.execute(&format!("UPDATE {table} SET path = ?2 WHERE path = ?1"), [&both[0], &both[1]])?;
-                }
-            }
-            tx.execute("UPDATE OR IGNORE lyrics SET path = ?2 WHERE path = ?1", [&both[0], &both[1]])?;
-            tx.execute("DELETE FROM marks WHERE path = ?1", [&both[0]])?;
+            tx.prepare_cached("INSERT INTO moving (old, new) VALUES (?1, ?2)")?.execute([path_str(from), path_str(to)])?;
         }
+        tx.execute_batch(
+            "UPDATE OR IGNORE liked SET path = (SELECT new FROM moving WHERE old = path) WHERE path IN (SELECT old FROM moving);
+             DELETE FROM liked WHERE path IN (SELECT old FROM moving);
+             -- Counts it has already are its own: nothing is added to them.
+             UPDATE moving SET own = 1 WHERE new IN (SELECT path FROM plays UNION SELECT path FROM play_events UNION SELECT path FROM listens);",
+        )?;
+        for table in ["plays", "play_events", "listens"] {
+            tx.execute(&format!("UPDATE {table} SET path = (SELECT new FROM moving WHERE old = path) WHERE path IN (SELECT old FROM moving WHERE own = 0)"), [])?;
+        }
+        tx.execute_batch(
+            "UPDATE OR IGNORE lyrics SET path = (SELECT new FROM moving WHERE old = path) WHERE path IN (SELECT old FROM moving);
+             DELETE FROM marks WHERE path IN (SELECT old FROM moving);
+             -- Still there if its whole folder is gone, as that alone takes no song out.
+             DELETE FROM tracks WHERE path IN (SELECT old FROM moving);
+             DELETE FROM moving;",
+        )?;
         let lists: Vec<(i64, String)> = tx.prepare("SELECT id, items FROM playlists")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         for (id, items) in lists {
             let mut paths: Vec<PathBuf> = items.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
