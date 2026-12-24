@@ -2756,6 +2756,12 @@ Name=Rainy evening
             ("update-card", View::Songs, false, Some(4)),
             ("mini", View::Songs, false, Some(0)),
         ] };
+        // ONGAKU_SELFTEST_ONLY=settings-library,mini: just these.
+        let mut views = views;
+        if let Ok(only) = std::env::var("ONGAKU_SELFTEST_ONLY") {
+            views.retain(|v| only.split(',').any(|o| o == v.0));
+            st.step = st.step.max(n);
+        }
         let total = n + views.len();
         let shots_done = st.shots.load(std::sync::atomic::Ordering::Relaxed);
         // Mid-motion shots are taken a few frames after the change instead of once it settles.

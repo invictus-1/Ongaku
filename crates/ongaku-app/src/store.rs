@@ -1420,7 +1420,7 @@ impl Store {
         let day = std::time::Duration::from_secs(86_400);
         for (name, age, less) in [("library.bak", 1, "DELETE FROM liked WHERE rowid % 3 = 0"), ("library.older.bak", 34, "DELETE FROM playlists; DELETE FROM play_events; UPDATE plays SET count = count * 2")] {
             let to = dir.join(name);
-            if to.exists() || self.copy_beside(&to).and_then(|tmp| Ok(std::fs::rename(tmp, &to)?)).is_err() {
+            if self.copy_beside(&to).and_then(|tmp| Ok(std::fs::rename(tmp, &to)?)).is_err() {
                 continue;
             }
             let _ = Connection::open(&to).and_then(|db| db.execute_batch(less));
