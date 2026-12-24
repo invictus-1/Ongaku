@@ -32,6 +32,13 @@ pub(crate) struct Listen {
     last: Instant,
 }
 
+impl Listen {
+    /// The part not yet written down, as `Store::add_listen` takes it.
+    pub(crate) fn unsaved(&self) -> (PathBuf, bool, i64, f64) {
+        (self.path.clone(), self.book, self.seg_start, self.seg_secs)
+    }
+}
+
 /// The page's figures, worked out from the store and the library.
 pub(crate) struct StatsView {
     at: Instant,
@@ -155,6 +162,12 @@ impl App {
             s.add_listen(&l.path, l.book, l.seg_start, l.seg_secs);
         }
         l.seg_secs = 0.0;
+        // Written: not again if Windows shuts down now.
+        if let Ok(mut g) = crate::store::GOING.lock()
+            && let Some(g) = g.as_mut()
+        {
+            g.listen = None;
+        }
     }
 
     fn listen_count(&mut self) {

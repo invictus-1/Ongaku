@@ -328,22 +328,26 @@ pub fn quietly<T>(start: impl FnOnce() -> T) -> T {
     result
 }
 
-/// Windows signs out or shuts down, and ends Ongaku without its usual way out. Call on the window's thread.
-pub fn at_sign_out(hwnd: isize) {
+/// Windows signs out or shuts down, and ends Ongaku without its usual way out: `last` saves what is
+/// left to save. Call on the window's thread.
+pub fn at_sign_out(hwnd: isize, last: fn()) {
     type SubclassProc = unsafe extern "system" fn(*mut c_void, u32, usize, isize, usize, usize) -> isize;
     #[link(name = "comctl32")]
     extern "system" {
         fn SetWindowSubclass(hwnd: *mut c_void, proc: SubclassProc, id: usize, data: usize) -> i32;
         fn DefSubclassProc(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> isize;
     }
-    unsafe extern "system" fn heard(hwnd: *mut c_void, msg: u32, w: usize, l: isize, _: usize, _: usize) -> isize {
+    unsafe extern "system" fn heard(hwnd: *mut c_void, msg: u32, w: usize, l: isize, _: usize, last: usize) -> isize {
         const WM_ENDSESSION: u32 = 0x16;
         if msg == WM_ENDSESSION && w != 0 {
+            // SAFETY: it is the function given below.
+            let last: fn() = unsafe { std::mem::transmute(last) };
+            last();
             problems::finish();
         }
         DefSubclassProc(hwnd, msg, w, l)
     }
-    unsafe { SetWindowSubclass(hwnd as *mut c_void, heard, 0x4F70, 0) };
+    unsafe { SetWindowSubclass(hwnd as *mut c_void, heard, 0x4F70, last as usize) };
 }
 
 /// Whether someone chose "Run as administrator". Not where Windows gives every program those rights.

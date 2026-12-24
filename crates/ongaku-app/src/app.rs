@@ -184,6 +184,9 @@ pub struct App {
     /// The settings couldn't be written the last time, and whether the listener knows.
     settings_stuck: std::cell::Cell<bool>,
     settings_told: bool,
+    /// The window was moved or sized, and that isn't saved yet.
+    placed: Option<Instant>,
+    going_noted: Option<Instant>,
     /// When it was last seen whether a backup is due.
     backup_looked: Instant,
     /// When what the library couldn't take was last tried again.
@@ -494,6 +497,8 @@ impl App {
             unsaved: Default::default(),
             settings_stuck: Default::default(),
             settings_told: false,
+            placed: None,
+            going_noted: None,
             backup_looked: Instant::now(),
             tried: None,
             saved_queue: None,
@@ -793,6 +798,27 @@ impl App {
             self.unsaved.set(self.settings_stuck.get().then(Instant::now));
         } else {
             self.ctx.request_repaint_after(rest - at.elapsed().min(rest));
+        }
+    }
+
+    /// Keeps ready what is to be saved if Windows shuts down (see `store::Going`).
+    fn note_going(&mut self) {
+        if self.testing || !self.restored || self.going_noted.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        self.going_noted = Some(Instant::now());
+        let book = self.book_index().filter(|_| self.status.state == State::Playing).map(|b| {
+            let st = BookState { position: self.book_pos(), last: books::now_secs(), ..self.book_state(b) };
+            (self.lib.books[b].id.clone(), st)
+        });
+        let going = crate::store::Going {
+            listen: self.listen.as_ref().map(|l| l.unsaved()),
+            position: self.current().is_some().then_some(self.status.position),
+            book,
+            settings: Some(self.settings.clone()),
+        };
+        if let Ok(mut g) = crate::store::GOING.lock() {
+            *g = Some(going);
         }
     }
 
@@ -1809,6 +1835,7 @@ impl App {
             return;
         }
         let w = &mut self.settings.window;
+        let before = (w.size, w.pos);
         if !maxed
             && !full
             && let (Some(i), Some(o)) = (inner, outer)
@@ -1818,6 +1845,20 @@ impl App {
             w.size = Some([i.width() * zoom, i.height() * zoom]);
             w.pos = Some([o.min.x * px, o.min.y * px]);
         }
+        // Saved once it has come to rest, as Windows shutting down asks nobody.
+        const REST: Duration = Duration::from_secs(1);
+        if before != (w.size, w.pos) {
+            self.placed = Some(Instant::now());
+        }
+        match self.placed.map(|p| p.elapsed()) {
+            Some(d) if d >= REST => {
+                self.placed = None;
+                self.save_settings();
+            }
+            Some(d) => ctx.request_repaint_after(REST - d),
+            None => {}
+        }
+        let w = &mut self.settings.window;
         if (maxed, full) != (w.maximized, w.fullscreen) {
             (w.maximized, w.fullscreen) = (maxed, full);
             self.save_settings();
@@ -2094,6 +2135,7 @@ impl eframe::App for App {
         self.write_settings(false);
         self.save_waiting();
         self.backup_when_due();
+        self.note_going();
         if self.status.state == State::Playing || self.scanning.is_some() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
@@ -2230,7 +2272,7 @@ impl eframe::App for App {
         {
             self.hwnd = w.hwnd.get();
             crate::single::set_window(self.hwnd);
-            ongaku_problems::at_sign_out(self.hwnd);
+            ongaku_problems::at_sign_out(self.hwnd, crate::store::last_words);
             // The window is still hidden: it shows once this first frame is drawn.
             crate::titlebar::paint(self.hwnd, self.t.p.bg);
         }

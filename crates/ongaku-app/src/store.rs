@@ -488,6 +488,46 @@ impl Change {
     }
 }
 
+/// What Ongaku would still write down if it ended now. Windows shutting down leaves no time to ask
+/// the window, so this is kept ready, renewed every second.
+#[derive(Default)]
+pub struct Going {
+    /// The song or book file being heard: since when, and how many seconds of it aren't saved yet.
+    pub listen: Option<(PathBuf, bool, i64, f64)>,
+    pub position: Option<f64>,
+    pub book: Option<(String, BookState)>,
+    pub settings: Option<crate::settings::Settings>,
+}
+
+pub static GOING: std::sync::Mutex<Option<Going>> = std::sync::Mutex::new(None);
+
+/// Windows is shutting down.
+pub fn last_words() {
+    let Some(g) = GOING.lock().ok().and_then(|mut g| g.take()) else { return };
+    if let Some(s) = &g.settings {
+        s.save();
+    }
+    if let Ok(s) = Store::open() {
+        // Windows waits five seconds at most.
+        let _ = s.db.busy_timeout(std::time::Duration::from_secs(1));
+        g.write(&s);
+    }
+}
+
+impl Going {
+    fn write(&self, s: &Store) {
+        if let Some((path, book, started, seconds)) = self.listen.as_ref().filter(|l| l.3 >= 1.0) {
+            s.add_listen(path, *book, *started, *seconds);
+        }
+        if let Some(p) = self.position {
+            s.set("position", &format!("{p:.2}"));
+        }
+        if let Some((id, state)) = &self.book {
+            s.set_book_state(id, state);
+        }
+    }
+}
+
 /// What couldn't be saved yet, in order.
 #[derive(Default)]
 struct Later {
@@ -2267,6 +2307,18 @@ mod tests {
         assert_eq!(s.liked().unwrap(), [PathBuf::from("a"), PathBuf::from("c")]);
         assert_eq!(s.plays().unwrap()[0].1, 6);
         assert_eq!(s.playlists().unwrap().iter().map(|p| p.name.len()).collect::<Vec<_>>(), [10, 7, 20_000]);
+        drop(s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_shutdown_keeps_the_listening_and_the_place() {
+        let dir = a_listeners_folder("shutdown");
+        let s = Store::open_at(&dir.join("library.db")).unwrap();
+        s.set("position", "3.00");
+        let g = Going { listen: Some(("a".into(), false, now(), 42.0)), position: Some(61.5), book: Some(("b".into(), BookState { position: 9.0, ..Default::default() })), settings: None };
+        g.write(&s);
+        assert_eq!((s.stats().unwrap().music[4], s.get("position").as_deref(), s.book_states().unwrap()["b"].position), (342.0, Some("61.50"), 9.0));
         drop(s);
         let _ = std::fs::remove_dir_all(dir);
     }
