@@ -570,8 +570,8 @@ impl App {
     }
 
     pub(crate) fn add_book_folder(&mut self, ctx: &egui::Context, dir: std::path::PathBuf) {
-        if !self.settings.book_roots.iter().any(|r| dir.starts_with(r)) {
-            self.settings.book_roots.retain(|r| !r.starts_with(&dir));
+        if !self.settings.book_roots.iter().any(|r| crate::library::within(&dir, r)) {
+            self.settings.book_roots.retain(|r| !crate::library::within(r, &dir));
             self.settings.book_roots.push(dir);
             self.save_settings();
         }

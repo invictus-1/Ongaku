@@ -112,6 +112,8 @@ pub struct Library {
     pub top: Vec<usize>,
     pub index: Index,
     by_path: HashMap<u64, usize>,
+    /// By the path without capitals.
+    by_name: HashMap<u64, usize>,
     pub build_ms: f64,
     /// Audiobooks: kept apart from the music above.
     pub books: Vec<Book>,
@@ -178,9 +180,13 @@ impl Book {
 }
 
 impl Library {
+    /// The song at `path`, whatever its capitals: for Windows they make no difference.
     pub fn find(&self, path: &Path) -> Option<usize> {
-        let i = *self.by_path.get(&hash_path(path))?;
-        (self.tracks[i].path == path).then_some(i)
+        let exact = self.by_path.get(&hash_path(path)).copied().filter(|&i| self.tracks[i].path == path);
+        exact.or_else(|| {
+            let name = folded(path);
+            self.by_name.get(&fnv(name.as_bytes())).copied().filter(|&i| folded(&self.tracks[i].path) == name)
+        })
     }
 
     pub fn album_by_key(&self, key: u64) -> Option<usize> {
@@ -321,10 +327,25 @@ fn run_in(mut store: Store, dir: &Path, roots: Vec<PathBuf>, spec: BookSpec, tx:
     let mut files: Vec<Seen> = Vec::new();
     // Folders that didn't answer (a drive waking up, a network share dropping out).
     let mut silent: Vec<PathBuf> = Vec::new();
-    let mut all_roots = roots.clone();
-    all_roots.extend(spec.roots.iter().filter(|r| !roots.iter().any(|m| r.starts_with(m))).cloned());
+    let mut all_roots: Vec<PathBuf> = Vec::new();
+    for r in roots.iter().chain(&spec.roots) {
+        // The same folder in other capitals is read once.
+        if !all_roots.iter().any(|m| within(r, m)) {
+            all_roots.push(r.clone());
+        }
+    }
     for r in all_roots.iter().take_while(|_| !stop.load(Ordering::Relaxed)) {
         walk(r, &mut files, &mut silent);
+    }
+    // A song the library has under other capitals is that song, and keeps the name it has there.
+    let mut names: HashMap<String, &PathBuf> = HashMap::new();
+    if files.iter().any(|f| !seen.contains_key(&f.path)) {
+        names.extend(seen.keys().map(|p| (folded(p), p)));
+    }
+    for f in files.iter_mut().filter(|f| !seen.contains_key(&f.path)) {
+        if let Some(p) = names.get(&folded(&f.path)) {
+            f.path = (*p).clone();
+        }
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     files.dedup_by(|a, b| a.path == b.path);
@@ -332,13 +353,15 @@ fn run_in(mut store: Store, dir: &Path, roots: Vec<PathBuf>, spec: BookSpec, tx:
     // Gone: stored tracks not found, unless their folder couldn't be read (an unplugged drive
     // keeps its music).
     let found: std::collections::HashSet<&Path> = files.iter().map(|f| f.path.as_path()).collect();
-    let in_silent = |p: &Path| silent.iter().any(|u| p.starts_with(u));
+    // An earlier version could store a song twice, by its capitals: neither row is touched here.
+    let found_names: std::collections::HashSet<String> = if seen.keys().all(|p| found.contains(p.as_path())) { Default::default() } else { files.iter().map(|f| folded(&f.path)).collect() };
+    let in_silent = |p: &Path| silent.iter().any(|u| within(p, u));
     // Songs outside every folder go (a folder was removed), but never all of them because the
     // folder list came up empty, unless the listener removed the last folder themselves.
     let outside_goes = forget || !all_roots.is_empty();
     let removed: Vec<i64> = seen
         .iter()
-        .filter(|(p, _)| !found.contains(p.as_path()) && if all_roots.iter().any(|r| p.starts_with(r)) { !in_silent(p) } else { outside_goes })
+        .filter(|(p, _)| !found.contains(p.as_path()) && !found_names.contains(&folded(p)) && if all_roots.iter().any(|r| within(p, r)) { !in_silent(p) } else { outside_goes })
         .map(|(_, s)| s.id)
         .collect();
     let total = todo.len();
@@ -584,6 +607,19 @@ pub fn sort_name(s: &str) -> String {
     l.strip_prefix("the ").map(str::to_string).unwrap_or(l)
 }
 
+/// A path without its capitals, to compare.
+fn folded(p: &Path) -> String {
+    p.to_string_lossy().to_lowercase()
+}
+
+/// Whether `p` is `root` or somewhere in it, whatever the capitals.
+pub fn within(p: &Path, root: &Path) -> bool {
+    p.starts_with(root) || {
+        let (mut a, mut b) = (p.components(), root.components());
+        b.all(|r| a.next().is_some_and(|c| c == r || c.as_os_str().to_string_lossy().to_lowercase() == r.as_os_str().to_string_lossy().to_lowercase()))
+    }
+}
+
 fn hash_path(p: &Path) -> u64 {
     fnv(p.as_os_str().as_encoded_bytes())
 }
@@ -712,7 +748,7 @@ pub fn build(roots: Vec<PathBuf>, mut tracks: Vec<Track>, plays: &HashMap<PathBu
     drop(by_key);
     let mut albums: Vec<Album> = Vec::with_capacity(groups.len());
     let mut books: Vec<Book> = Vec::new();
-    let in_book_root = |p: &Path| spec.roots.iter().any(|r| p.starts_with(r)) || p.extension().is_some_and(|e| e.eq_ignore_ascii_case("m4b"));
+    let in_book_root = |p: &Path| spec.roots.iter().any(|r| within(p, r)) || p.extension().is_some_and(|e| e.eq_ignore_ascii_case("m4b"));
     for (key, mut members) in groups {
         members.sort_by(|&a, &b| (tracks[a].disc, tracks[a].number).cmp(&(tracks[b].disc, tracks[b].number)).then_with(|| tracks[a].path.cmp(&tracks[b].path)));
         let moved = spec.albums.contains(&key);
@@ -811,12 +847,12 @@ pub fn build(roots: Vec<PathBuf>, mut tracks: Vec<Track>, plays: &HashMap<PathBu
         let f = match by_dir.get(&dir) {
             Some(&f) => f,
             None => {
-                let root = roots.iter().filter(|r| dir.starts_with(r)).max_by_key(|r| r.as_os_str().len()).cloned().unwrap_or_else(|| dir.clone());
+                let root = roots.iter().filter(|r| within(&dir, r)).max_by_key(|r| r.as_os_str().len()).cloned().unwrap_or_else(|| dir.clone());
                 let mut chain = vec![dir.clone()];
                 let mut d = dir.clone();
                 while d != root {
                     match d.parent() {
-                        Some(p) if p.starts_with(&root) => {
+                        Some(p) if within(p, &root) => {
                             d = p.to_path_buf();
                             chain.push(d.clone());
                         }
@@ -861,9 +897,10 @@ pub fn build(roots: Vec<PathBuf>, mut tracks: Vec<Track>, plays: &HashMap<PathBu
     }
 
     let by_path = tracks.iter().enumerate().map(|(i, t)| (hash_path(&t.path), i)).collect();
+    let by_name = tracks.iter().enumerate().rev().map(|(i, t)| (fnv(folded(&t.path).as_bytes()), i)).collect();
     let index = Index::new(&tracks, &albums, &artists);
     books.sort_by_cached_key(|b| (sort_name(&b.title), b.id.clone()));
-    Library { roots, tracks, albums, artists, folders, top, index, by_path, build_ms: t0.elapsed().as_secs_f64() * 1000.0, books }
+    Library { roots, tracks, albums, artists, folders, top, index, by_path, by_name, build_ms: t0.elapsed().as_secs_f64() * 1000.0, books }
 }
 
 /// One book from an album group: its files in order, and chapters from the files' own chapter
@@ -1174,9 +1211,13 @@ mod tests {
 
     /// One reading of `music`: the last library it sent, and everything else it said.
     fn scan(dir: &Path, music: &Path, quiet: bool, stop: bool) -> (Option<Library>, Vec<LibMsg>) {
+        scan_all(dir, vec![music.to_path_buf()], quiet, stop)
+    }
+
+    fn scan_all(dir: &Path, roots: Vec<PathBuf>, quiet: bool, stop: bool) -> (Option<Library>, Vec<LibMsg>) {
         let store = Store::open_at(&dir.join("library.db")).unwrap();
         let (tx, rx) = crossbeam_channel::unbounded();
-        let done = run_in(store, dir, vec![music.to_path_buf()], BookSpec::default(), &tx, &egui::Context::default(), &AtomicBool::new(stop), &AtomicBool::new(false), quiet, false);
+        let done = run_in(store, dir, roots, BookSpec::default(), &tx, &egui::Context::default(), &AtomicBool::new(stop), &AtomicBool::new(false), quiet, false);
         drop(tx);
         let (mut lib, mut rest) = (None, Vec::new());
         for m in rx {
@@ -1229,6 +1270,31 @@ mod tests {
         std::fs::remove_file(&bak).unwrap();
         scan(&dir, &music, true, false);
         assert!(bak.is_file(), "a quiet look that found nothing new");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Windows takes "Music" and "MUSIC" for one folder: a playlist from another program may write either.
+    #[test]
+    fn capitals_make_no_second_song() {
+        let (dir, music) = scanned("capitals");
+        let ids = |dir: &Path| {
+            let mut v: Vec<_> = Store::open_at(&dir.join("library.db")).unwrap().tracks().unwrap().into_iter().map(|t| (t.id, t.path, t.added)).collect();
+            v.sort();
+            v
+        };
+        let before = ids(&dir);
+        let store = Store::open_at(&dir.join("library.db")).unwrap();
+        for roots in [vec![dir.join("MUSIC")], vec![music.clone(), dir.join("MUSIC")], vec![dir.join("musiC"), music.join("..").join("Music")]] {
+            let roots: Vec<PathBuf> = roots.into_iter().filter(|r| !r.components().any(|c| c == std::path::Component::ParentDir)).collect();
+            let (lib, _) = scan_all(&dir, roots, false, false);
+            let lib = lib.unwrap();
+            assert_eq!(lib.tracks.len(), 300);
+            assert_eq!(ids(&dir), before, "no row changed");
+            assert_eq!(lib.find(&dir.join("music").join("007.MP3")), lib.find(&music.join("007.mp3")));
+            assert!(lib.find(&music.join("007.mp3")).is_some() && lib.find(&music.join("7.mp3")).is_none());
+        }
+        drop(store);
+        assert!(within(&dir.join("MUSIC").join("x"), &music) && !within(&dir.join("Music 2"), &music));
         let _ = std::fs::remove_dir_all(dir);
     }
 

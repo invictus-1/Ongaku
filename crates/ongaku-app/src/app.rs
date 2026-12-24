@@ -1750,8 +1750,8 @@ impl App {
         // The settings' list: the library's own is behind while folders just added are being read.
         let mut roots = if self.settings.roots.is_empty() { self.lib.roots.clone() } else { self.settings.roots.clone() };
         for a in add {
-            if !roots.iter().any(|r| a.starts_with(r)) {
-                roots.retain(|r| !r.starts_with(&a));
+            if !roots.iter().any(|r| crate::library::within(&a, r)) {
+                roots.retain(|r| !crate::library::within(r, &a));
                 roots.push(a);
             }
         }

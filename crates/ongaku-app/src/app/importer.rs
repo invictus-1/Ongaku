@@ -75,7 +75,7 @@ impl App {
                 if self.lib.find(p).is_some() {
                     continue;
                 }
-                let known = || self.settings.roots.iter().chain(&self.settings.book_roots).any(|f| p.starts_with(f));
+                let known = || self.settings.roots.iter().chain(&self.settings.book_roots).any(|f| crate::library::within(p, f));
                 if import::on_network(p) && !known() {
                     r.remote += 1;
                 } else {
