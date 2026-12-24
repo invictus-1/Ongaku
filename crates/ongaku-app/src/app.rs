@@ -1505,6 +1505,8 @@ impl App {
         while let Ok(e) = self.player.events().try_recv() {
             match e {
                 Event::TrackChanged(i) => self.on_track(i),
+                // Another song or book was chosen since.
+                Event::QueueEnded { .. } if !self.player.end_is_current() => {}
                 Event::QueueEnded { failed } if self.book.is_some() => self.book_ended(failed),
                 Event::QueueEnded { .. } => {
                     let next = self.qpos.map(|q| q + 1).filter(|&n| n < self.queue.len());

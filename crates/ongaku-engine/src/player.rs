@@ -141,6 +141,8 @@ struct Shared {
     /// from before such an edit is dropped.
     cancels: Mutex<Vec<(u64, usize)>>,
     generation: AtomicU64,
+    /// Which generation each `QueueEnded` sent was about, in order.
+    ends: Mutex<VecDeque<u64>>,
     quit: AtomicBool,
     /// Set when the output must reopen: a new config, or the default device changed.
     reopen: AtomicBool,
@@ -246,6 +248,7 @@ impl Player {
             strict: AtomicBool::new(false),
             cancels: Mutex::default(),
             generation: AtomicU64::new(0),
+            ends: Mutex::default(),
             quit: AtomicBool::new(false),
             reopen: AtomicBool::new(false),
             config: Mutex::new(OutputConfig::default()),
@@ -479,6 +482,12 @@ impl Player {
 
     pub fn events(&self) -> &Receiver<Event> {
         &self.events
+    }
+
+    /// Whether the `QueueEnded` just taken from `events` is about the queue playing now. One sent just
+    /// before another song was chosen is about the queue before. Ask once for each.
+    pub fn end_is_current(&self) -> bool {
+        self.shared.ends.lock().unwrap().pop_front() == Some(self.shared.generation.load(Ordering::SeqCst))
     }
 
     /// Copies the last `frames` frames of audible audio (mono, before the volume) into `out`
@@ -927,7 +936,7 @@ fn capture_thread(chunks: Receiver<Chunk>, recycle: Sender<Vec<f32>>, shared: Ar
             let _ = recycle.try_send(c.data);
             continue;
         }
-        let (ends, failed) = (shared.ends(&c), c.failed);
+        let (ends, failed, generation) = (shared.ends(&c), c.failed, c.generation);
         if heard != Some(c.play) && !c.data.is_empty() {
             heard = Some(c.play);
             let _ = ev.send(Event::TrackChanged(c.track));
@@ -947,6 +956,7 @@ fn capture_thread(chunks: Receiver<Chunk>, recycle: Sender<Vec<f32>>, shared: Ar
         let _ = sink.send(c.data.clone());
         let _ = recycle.try_send(c.data);
         if ends {
+            shared.ends.lock().unwrap().push_back(generation);
             shared.status.lock().unwrap().state = State::Stopped;
             let _ = ev.send(Event::QueueEnded { failed });
         }
@@ -998,8 +1008,9 @@ impl SharedView {
     pub fn update(&self, f: impl FnOnce(&mut Status)) {
         f(&mut self.inner.status.lock().unwrap());
     }
-    /// The queue of this generation is over.
+    /// The queue of this generation is over. Call before sending `QueueEnded`.
     pub fn finish(&self, generation: u64) {
+        self.inner.ends.lock().unwrap().push_back(generation);
         self.update(|st| {
             if self.generation() == generation {
                 st.state = State::Stopped;

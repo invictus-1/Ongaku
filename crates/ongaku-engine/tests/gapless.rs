@@ -292,6 +292,23 @@ fn a_book_never_moves_past_a_file_it_cannot_read() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A song chosen just as the last one ended: that end mustn't be taken for the new queue's.
+#[test]
+fn an_end_belongs_to_its_queue() {
+    let dir = temp_dir("late-end");
+    let paths = split(&dir, &signal(RATE as usize / 4), &[]);
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let player = Player::with_backend(Backend::Capture(tx)).unwrap();
+    let next_end = || while !matches!(player.events().recv_timeout(Duration::from_secs(10)).expect("playback stalled"), Event::QueueEnded { .. }) {};
+    player.set_queue(paths.clone(), 0);
+    next_end();
+    player.set_queue(paths.clone(), 0);
+    assert!(!player.end_is_current(), "the end of the queue before");
+    next_end();
+    assert!(player.end_is_current());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn a_queue_where_nothing_opens_ends() {
     let (_, events) = play_all(vec!["C:/nowhere/a.mp3".into(), "C:/nowhere/b.mp3".into()]);
