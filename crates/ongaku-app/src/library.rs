@@ -200,6 +200,8 @@ pub enum LibMsg {
     /// A library to show: first what the store held, then again if the rescan changed it.
     Loaded(Box<Library>),
     Progress { done: usize, total: usize },
+    /// Part of the stored library is damaged, and this much of it couldn't be read.
+    Unread(crate::store::Unread),
     /// The rescan finished; `changed` tracks were new, changed or gone (`added` and `removed`
     /// of them new or gone).
     Scanned { changed: usize, added: usize, removed: usize, ms: u128 },
@@ -263,11 +265,32 @@ fn start(roots: Vec<PathBuf>, spec: BookSpec, ctx: egui::Context, quiet: bool, f
 
 #[allow(clippy::too_many_arguments)]
 fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMsg>, ctx: &egui::Context, stop: &AtomicBool, scanned: &AtomicBool, quiet: bool, forget: bool) -> anyhow::Result<()> {
-    let mut store = Store::open()?;
-    let plays: HashMap<PathBuf, (u32, i64)> = store.plays()?.into_iter().map(|(p, n, last)| (p, (n, last))).collect();
+    // Without its library Ongaku still shows what is in the folders.
+    let store = Store::open().or_else(|e| {
+        log::error!("library: {e:#}");
+        note(Problem::LibraryRead, Detail::None);
+        Store::open_at(Path::new(":memory:"))
+    })?;
+    run_in(store, &crate::store::data_dir(), roots, spec, tx, ctx, stop, scanned, quiet, forget)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_in(mut store: Store, dir: &Path, roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMsg>, ctx: &egui::Context, stop: &AtomicBool, scanned: &AtomicBool, quiet: bool, forget: bool) -> anyhow::Result<()> {
+    // What a damaged part of the library holds is left out, never the rest with it.
+    let mut unread = crate::store::Unread::default();
+    let plays: HashMap<PathBuf, (u32, i64)> = unread.take("play count", "play counts", store.plays_left()).into_iter().map(|(p, n, last)| (p, (n, last))).collect();
     // A quiet rescan has a library showing already, so the stored one isn't needed.
-    let stored = if quiet { Vec::new() } else { store.tracks()? };
+    let stored = if quiet { Vec::new() } else { unread.take("song", "songs", store.tracks_left()) };
     let had = quiet || !stored.is_empty();
+    // Nothing is written to a damaged library before there is a copy of it.
+    let mut writable = true;
+    if unread.any() {
+        unread.kept = store.keep_copy(dir);
+        writable = unread.kept.is_some();
+        if !quiet {
+            let _ = tx.send(LibMsg::Unread(unread));
+        }
+    }
     // A self-test can add invented songs on top of the scan, to time a big library.
     let fake = fake_count();
     // Book files get no waveform: a twelve-hour book would take minutes to measure.
@@ -291,11 +314,11 @@ fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMs
     let seen = store.seen()?;
     let mut files: Vec<Seen> = Vec::new();
     // Folders that didn't answer (a drive waking up, a network share dropping out).
-    let mut unread: Vec<PathBuf> = Vec::new();
+    let mut silent: Vec<PathBuf> = Vec::new();
     let mut all_roots = roots.clone();
     all_roots.extend(spec.roots.iter().filter(|r| !roots.iter().any(|m| r.starts_with(m))).cloned());
     for r in &all_roots {
-        walk(r, &mut files, &mut unread);
+        walk(r, &mut files, &mut silent);
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     files.dedup_by(|a, b| a.path == b.path);
@@ -303,13 +326,13 @@ fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMs
     // Gone: stored tracks not found, unless their folder couldn't be read (an unplugged drive
     // keeps its music).
     let found: std::collections::HashSet<&Path> = files.iter().map(|f| f.path.as_path()).collect();
-    let in_unread = |p: &Path| unread.iter().any(|u| p.starts_with(u));
+    let in_silent = |p: &Path| silent.iter().any(|u| p.starts_with(u));
     // Songs outside every folder go (a folder was removed), but never all of them because the
     // folder list came up empty, unless the listener removed the last folder themselves.
     let outside_goes = forget || !all_roots.is_empty();
     let removed: Vec<i64> = seen
         .iter()
-        .filter(|(p, _)| !found.contains(p.as_path()) && if all_roots.iter().any(|r| p.starts_with(r)) { !in_unread(p) } else { outside_goes })
+        .filter(|(p, _)| !found.contains(p.as_path()) && if all_roots.iter().any(|r| p.starts_with(r)) { !in_silent(p) } else { outside_goes })
         .map(|(_, s)| s.id)
         .collect();
     let total = todo.len();
@@ -354,11 +377,27 @@ fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMs
     }
     let changed = read.len() + removed.len();
     let added = read.iter().filter(|t| !seen.contains_key(&t.path)).count();
-    if changed > 0 {
-        store.apply(&read, &removed)?;
-    }
+    // What couldn't be written (a full disk, a damaged part) is shown all the same, and read again
+    // the next time.
+    let whole = changed == 0
+        || writable
+            && match store.apply(&read, &removed) {
+                Ok(stuck) => stuck == 0,
+                Err(e) => {
+                    log::error!("library: {e:#}");
+                    note(Problem::LibraryRead, Detail::None);
+                    false
+                }
+            };
     if changed > 0 || !had {
-        let _ = tx.send(LibMsg::Loaded(Box::new(with_fake(roots, store.tracks()?))));
+        let mut tracks = store.tracks_left().map(|f| f.rows).unwrap_or_default();
+        if !whole {
+            let gone: std::collections::HashSet<i64> = removed.iter().copied().collect();
+            let new: std::collections::HashSet<&Path> = read.iter().map(|t| t.path.as_path()).collect();
+            tracks.retain(|t| !gone.contains(&t.id) && !new.contains(t.path.as_path()));
+            tracks.append(&mut read);
+        }
+        let _ = tx.send(LibMsg::Loaded(Box::new(with_fake(roots, tracks))));
     }
     let ms = t0.elapsed().as_millis();
     log::info!("library: rescan of {} files, {changed} changed, in {ms} ms", files.len());
@@ -368,11 +407,13 @@ fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMs
     if quiet && changed == 0 {
         return Ok(()); // nothing new to measure
     }
-    store.daily_backup();
+    store.daily_backup(dir);
     crate::art::prune(180);
 
     // Waveform peaks for every track that has none, quietly in the background.
-    background_priority();
+    if !cfg!(test) {
+        background_priority();
+    }
     for path in store.missing_peaks()? {
         if stop.load(Ordering::Relaxed) {
             break;
@@ -1104,6 +1145,70 @@ mod tests {
         let mut moved = d.clone();
         moved.files[0].path = PathBuf::from(r"D:\Elsewhere\x.m4b");
         assert_eq!(moved.id, d.id);
+    }
+
+    /// A folder with made-up songs (no sound in them) and a library beside it that has read them.
+    fn scanned(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("ongaku-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let music = dir.join("Music");
+        std::fs::create_dir_all(&music).unwrap();
+        for n in 0..300 {
+            std::fs::write(music.join(format!("{n:03}.mp3")), b"x").unwrap();
+        }
+        let (lib, _) = scan(&dir, &music, false, false);
+        assert_eq!(lib.unwrap().tracks.len(), 300);
+        (dir, music)
+    }
+
+    /// One reading of `music`: the last library it sent, and everything else it said.
+    fn scan(dir: &Path, music: &Path, quiet: bool, stop: bool) -> (Option<Library>, Vec<LibMsg>) {
+        let store = Store::open_at(&dir.join("library.db")).unwrap();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let done = run_in(store, dir, vec![music.to_path_buf()], BookSpec::default(), &tx, &egui::Context::default(), &AtomicBool::new(stop), &AtomicBool::new(false), quiet, false);
+        drop(tx);
+        let (mut lib, mut rest) = (None, Vec::new());
+        for m in rx {
+            match m {
+                LibMsg::Loaded(l) => lib = Some(*l),
+                m => rest.push(m),
+            }
+        }
+        if let Err(e) = done {
+            println!("the reading ended early: {e:#}");
+        }
+        (lib, rest)
+    }
+
+    #[test]
+    fn damaged_counts_do_not_hide_the_songs() {
+        let (dir, music) = scanned("badcounts");
+        let s = Store::open_at(&dir.join("library.db")).unwrap();
+        for n in 0..5 {
+            s.add_play(&music.join(format!("{n:03}.mp3"))).unwrap();
+        }
+        drop(s);
+        crate::store::damage(&dir.join("library.db"), "plays", 0);
+        let (lib, _) = scan(&dir, &music, false, false);
+        assert_eq!(lib.expect("a library to show").tracks.len(), 300);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn damaged_songs_do_not_hide_the_others() {
+        let (dir, music) = scanned("badsongs");
+        crate::store::damage(&dir.join("library.db"), "tracks", 2);
+        // The files are out of reach (a drive that is off), so only the library knows them.
+        std::fs::rename(&music, dir.join("away")).unwrap();
+        let (lib, said) = scan(&dir, &music, false, false);
+        let n = lib.expect("a library to show").tracks.len();
+        assert!(n > 100 && n < 300, "{n}");
+        let words = said.iter().find_map(|m| if let LibMsg::Unread(u) = m { Some(u.words()) } else { None }).expect("it says so");
+        assert!(words.contains(&format!("{} songs couldn't be read", 300 - n)) && words.contains("library.damaged.db"), "{words}");
+        std::fs::rename(dir.join("away"), &music).unwrap();
+        let (lib, _) = scan(&dir, &music, false, false);
+        assert_eq!(lib.expect("a library to show").tracks.len(), 300, "the scan finds the others again");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

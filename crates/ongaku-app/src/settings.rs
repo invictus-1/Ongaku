@@ -398,10 +398,14 @@ fn read_patiently(file: &Path) -> std::io::Result<Vec<u8>> {
 pub fn note(msg: String) {
     log::warn!("{msg}");
     let mut n = NOTE.lock().unwrap();
-    *n = Some(match n.take() {
+    *n = Some(joined(n.take(), msg));
+}
+
+fn joined(before: Option<String>, msg: String) -> String {
+    match before {
         Some(before) => format!("{before}\n{msg}"),
         None => msg,
-    });
+    }
 }
 
 /// What went wrong reading the settings, once (to tell the listener).

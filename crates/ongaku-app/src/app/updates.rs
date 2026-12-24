@@ -95,9 +95,15 @@ impl App {
                 self.toast(&n, old.map(super::Undo::ShowOld));
             }
         }
+        // A damaged part of the library: how much of it couldn't be read, once all of it was tried.
+        if self.perf.frames > 30 && self.loaded && self.toast.is_none() && self.unread.any() {
+            let words = std::mem::take(&mut self.unread).words();
+            crate::store::damage_news();
+            self.toast(&words, None);
+        }
         // Damage SQLite found later, deeper inside a library that opened: once, when nothing else is
         // being said.
-        if self.perf.frames > 30 && !self.testing && self.toast.is_none() && crate::store::damage_news() {
+        if self.perf.frames > 30 && !self.testing && self.toast.is_none() && !self.unread.any() && crate::store::damage_news() {
             self.toast(DEEPER, None);
         }
         // At start, then every ten minutes: a quiet check once the last is twelve hours old, so

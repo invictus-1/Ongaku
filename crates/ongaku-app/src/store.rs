@@ -175,8 +175,14 @@ fn put_back(dir: &Path, word: &str) -> std::io::Result<(Back, String)> {
             return Ok((back, String::new()));
         }
     }
-    // A second repair must not replace a previous library or mix their journals.
-    // Even when only a side file survived, keep that whole name for its owner.
+    let kept = free_name(dir, word)?;
+    place_library(dir, &kept, (!none).then_some(part.as_path()))?;
+    Ok((back, kept))
+}
+
+/// A name for a library that is kept. A second repair must not replace a previous library or mix
+/// their journals. Even when only a side file survived, keep that whole name for its owner.
+fn free_name(dir: &Path, word: &str) -> std::io::Result<String> {
     let mut kept = format!("library.{word}.db");
     let mut n = 1;
     'name: loop {
@@ -191,10 +197,8 @@ fn put_back(dir: &Path, word: &str) -> std::io::Result<(Back, String)> {
                 Err(e) => return Err(e),
             }
         }
-        break;
+        return Ok(kept);
     }
-    place_library(dir, &kept, (!none).then_some(part.as_path()))?;
-    Ok((back, kept))
 }
 
 // A name that was free a moment ago might now hold another program's file.
@@ -279,6 +283,16 @@ fn for_now(e: &anyhow::Error) -> bool {
     matches!(code, Some(DatabaseBusy | DatabaseLocked | DiskFull | CannotOpen | SystemIoFailure | OutOfMemory))
 }
 
+/// Part of the file isn't a library any more.
+fn damaged(e: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    matches!(e.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase))
+}
+
+fn is_damage(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<rusqlite::Error>().is_some_and(damaged)
+}
+
 /// Does something with a file another program (a virus scanner) may be holding for a moment.
 fn patiently<T>(mut what: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
     let mut tries = 0;
@@ -295,6 +309,64 @@ fn patiently<T>(mut what: impl FnMut() -> std::io::Result<T>) -> std::io::Result
 
 pub struct Store {
     db: Connection,
+}
+
+/// What could be read of a table.
+pub struct Found<T> {
+    pub rows: Vec<T>,
+    /// How many rows couldn't be: None if there are some, but nothing says how many.
+    pub lost: Option<usize>,
+}
+
+/// How much of a damaged library couldn't be read, by kind.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Unread {
+    /// (one of them, several of them, how many)
+    parts: Vec<(&'static str, &'static str, Option<usize>)>,
+    /// The copy of the damaged library: None while there is none.
+    pub kept: Option<String>,
+}
+
+impl Unread {
+    /// Takes the rows, and notes how many are missing.
+    pub fn take<T>(&mut self, one: &'static str, many: &'static str, found: Result<Found<T>>) -> Vec<T> {
+        let Found { rows, lost } = found.unwrap_or_else(|e| {
+            log::warn!("library: {many}: {e:#}");
+            Found { rows: Vec::new(), lost: None }
+        });
+        if lost != Some(0) {
+            self.parts.push((one, many, lost));
+        }
+        rows
+    }
+
+    pub fn any(&self) -> bool {
+        !self.parts.is_empty()
+    }
+
+    pub fn add(&mut self, other: Unread) {
+        for p in other.parts {
+            if !self.parts.iter().any(|q| q.0 == p.0) {
+                self.parts.push(p);
+            }
+        }
+        self.kept = other.kept.or(self.kept.take());
+    }
+
+    /// For the person: what is missing, and where the damaged library is.
+    pub fn words(&self) -> String {
+        let parts: Vec<String> = self.parts.iter().map(|&(one, many, n)| n.map_or_else(|| format!("some {many}"), |n| crate::library::count(n, one, many))).collect();
+        let list = match parts.split_last() {
+            Some((last, [])) => last.clone(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+            None => String::new(),
+        };
+        let kept = match &self.kept {
+            Some(name) => format!("The damaged library is kept as {name}."),
+            None => "Nothing new is saved until a copy of the damaged library can be made: check that the disk isn't full.".into(),
+        };
+        format!("Part of Ongaku's library is damaged: {list} couldn't be read. Everything else is here, and your music files are fine. {kept}")
+    }
 }
 
 /// How much a library holds that can't be found again by reading the music.
@@ -617,9 +689,9 @@ impl Store {
     }
 
     /// Once a day, a backup beside the library.
-    pub fn daily_backup(&self) {
+    pub fn daily_backup(&self, dir: &Path) {
         if self.db.path().is_some_and(|p| !p.is_empty()) {
-            self.daily_backup_in(&data_dir());
+            self.daily_backup_in(dir);
         }
     }
 
@@ -667,14 +739,103 @@ impl Store {
         Ok(Self { db })
     }
 
+    // ---------- a damaged library ----------
+
+    /// The rows of `table` that can still be read: one that can't costs only itself (or those that
+    /// share its damaged page), never the rest.
+    fn readable<T>(&self, table: &str, columns: &str, row: impl Fn(&rusqlite::Row) -> rusqlite::Result<T>) -> Result<Found<T>> {
+        /// Rows from `from` up to (not including) `to`, until one can't be reached. True if none was in the way.
+        fn part<T>(db: &Connection, sql: &str, from: i64, to: i64, row: &impl Fn(&rusqlite::Row) -> rusqlite::Result<T>, out: &mut Vec<Option<T>>, last: &mut Option<i64>) -> Result<bool> {
+            let mut st = db.prepare_cached(sql)?;
+            let at = st.column_count() - 1;
+            let mut rows = st.query([from, to])?;
+            loop {
+                match rows.next() {
+                    Ok(Some(r)) => {
+                        *last = Some(r.get(at)?);
+                        out.push(row(r).ok());
+                    }
+                    Ok(None) => return Ok(true),
+                    Err(e) if damaged(&e) => return Ok(false),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+        let sql = format!("SELECT {columns}, rowid FROM {table} WHERE rowid >= ?1 AND rowid < ?2 ORDER BY rowid");
+        let mut out = Vec::new();
+        let mut last = None;
+        // How much is there is known from the index, as long as that is whole.
+        let all = || self.db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).ok().map(|n| n as usize);
+        let top = i64::MAX;
+        if part(&self.db, &sql, i64::MIN, top, &row, &mut out, &mut last)? {
+            let lost = out.iter().filter(|r| r.is_none()).count();
+            return Ok(Found { rows: out.into_iter().flatten().collect(), lost: Some(lost) });
+        }
+        // The highest number, if the end can be read; else as far as rows are likely to go.
+        let start = last.map_or(1, |l| l + 1);
+        let end = self.db.query_row(&format!("SELECT MAX(rowid) FROM {table}"), [], |r| r.get::<_, Option<i64>>(0)).ok().flatten().map_or(start.saturating_add(1 << 20), |m| m.saturating_add(1));
+        // Halves of what is left, again and again: a damaged page is passed in a few steps.
+        let mut gaps = vec![(start, end)];
+        let mut tries = 400;
+        while let Some((lo, hi)) = gaps.pop() {
+            if lo >= hi || tries == 0 {
+                continue;
+            }
+            tries -= 1;
+            let mid = lo + (hi - lo) / 2;
+            let mut last = None;
+            if !part(&self.db, &sql, mid, hi, &row, &mut out, &mut last)? {
+                gaps.push((last.map_or(mid, |l| l).saturating_add(1), hi));
+            }
+            gaps.push((lo, mid));
+        }
+        let rows: Vec<T> = out.into_iter().flatten().collect();
+        let lost = all().map(|n| n.saturating_sub(rows.len())).filter(|&n| n > 0);
+        Ok(Found { rows, lost })
+    }
+
+    /// Keeps a copy of this damaged library, once, before anything new is written to it. Its name, or
+    /// None if there couldn't be one (a full disk): then nothing may be written.
+    pub fn keep_copy(&self, dir: &Path) -> Option<String> {
+        const KEY: &str = "damaged-copy";
+        if let Some(name) = self.get(KEY).filter(|n| dir.join(n).is_file()) {
+            return Some(name);
+        }
+        // The place for that note may be damaged itself. A few copies are enough then.
+        let copies: Vec<String> = std::fs::read_dir(dir).ok()?.flatten().filter_map(|f| f.file_name().into_string().ok()).filter(|n| n.starts_with("library.damaged") && n.ends_with(".db")).collect();
+        if copies.len() >= 5 {
+            return copies.into_iter().max();
+        }
+        let name = free_name(dir, "damaged").ok()?;
+        let (file, to) = (dir.join("library.db"), dir.join(&name));
+        // Nobody else writes meanwhile, so the library and its journal belong together.
+        self.db.execute_batch("BEGIN IMMEDIATE").ok()?;
+        let copied = patiently(|| std::fs::copy(&file, &to)).and_then(|_| match patiently(|| std::fs::copy(dir.join("library.db-wal"), dir.join(format!("{name}-wal")))) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        });
+        let _ = self.db.execute_batch("ROLLBACK");
+        if let Err(e) = copied {
+            log::warn!("keeping the damaged library: {e}");
+            // Only the half copy this just made.
+            remove_library(&to);
+            return None;
+        }
+        let _ = self.set(KEY, &name);
+        Some(name)
+    }
+
     // ---------- tracks ----------
 
     /// Every track, as stored. Peaks are not loaded: they stay on disk until a track plays.
+    #[cfg(test)]
     pub fn tracks(&self) -> Result<Vec<Track>> {
-        let mut st = self.db.prepare_cached(
-            "SELECT id, path, mtime, size, title, artist, album, album_artist, number, disc, year, duration, codec, bits, rate, composer, chapters, added FROM tracks",
-        )?;
-        let rows = st.query_map([], |r| {
+        Ok(self.tracks_left()?.rows)
+    }
+
+    /// Every track that can be read.
+    pub fn tracks_left(&self) -> Result<Found<Track>> {
+        self.readable("tracks", "id, path, mtime, size, title, artist, album, album_artist, number, disc, year, duration, codec, bits, rate, composer, chapters, added", |r| {
             let codec: String = r.get(12)?;
             Ok(Track {
                 id: r.get(0)?,
@@ -697,29 +858,50 @@ impl Store {
                 added: r.get(17)?,
                 ..Default::default()
             })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
     }
 
     pub fn seen(&self) -> Result<std::collections::HashMap<PathBuf, Seen>> {
-        let mut st = self.db.prepare_cached("SELECT id, path, mtime, size FROM tracks")?;
-        let rows = st.query_map([], |r| Ok((PathBuf::from(r.get::<_, String>(1)?), Seen { id: r.get(0)?, mtime: r.get(2)?, size: r.get::<_, i64>(3)? as u64 })))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let found = self.readable("tracks", "id, path, mtime, size", |r| Ok((PathBuf::from(r.get::<_, String>(1)?), Seen { id: r.get(0)?, mtime: r.get(2)?, size: r.get::<_, i64>(3)? as u64 })))?;
+        Ok(found.rows.into_iter().collect())
     }
 
     /// Writes new and changed tracks and drops removed ones, a few hundred at a time so nothing
     /// else has to wait long to write. A changed file loses its stored peaks, so they are
-    /// measured again.
-    pub fn apply(&mut self, upsert: &[Track], removed: &[i64]) -> Result<()> {
+    /// measured again. Says how many a damaged part of the library was in the way of.
+    pub fn apply(&mut self, upsert: &[Track], removed: &[i64]) -> Result<usize> {
+        let mut stuck = 0;
+        // One that can't be written holds up only itself.
+        let mut one = |r: Result<()>| match r {
+            Err(e) if is_damage(&e) => {
+                stuck += 1;
+                Ok(())
+            }
+            r => r,
+        };
         for part in upsert.chunks(500) {
             // Asking a slow drive happens before the lock is taken.
             let added: Vec<i64> = part.iter().map(|t| if t.added > 0 { t.added.min(now()) } else { added_at(&t.path, t.mtime) }).collect();
-            self.write(part, &added, &[])?;
+            match self.write(part, &added, &[]) {
+                Err(e) if is_damage(&e) => {
+                    for (t, a) in part.iter().zip(&added) {
+                        one(self.write(std::slice::from_ref(t), &[*a], &[]))?;
+                    }
+                }
+                r => r?,
+            }
         }
         for part in removed.chunks(500) {
-            self.write(&[], &[], part)?;
+            match self.write(&[], &[], part) {
+                Err(e) if is_damage(&e) => {
+                    for id in part {
+                        one(self.write(&[], &[], &[*id]))?;
+                    }
+                }
+                r => r?,
+            }
         }
-        Ok(())
+        Ok(stuck)
     }
 
     fn write(&mut self, upsert: &[Track], added: &[i64], removed: &[i64]) -> Result<()> {
@@ -779,13 +961,16 @@ impl Store {
 
     // ---------- books ----------
 
+    #[cfg(test)]
     pub fn book_states(&self) -> Result<std::collections::HashMap<String, BookState>> {
+        Ok(self.book_states_left()?.rows.into_iter().collect())
+    }
+
+    pub fn book_states_left(&self) -> Result<Found<(String, BookState)>> {
         let _unplaced = ongaku_problems::unplaced();
-        let mut st = self.db.prepare("SELECT id, position, speed, finished, last FROM books")?;
-        let rows = st.query_map([], |r| {
+        self.readable("books", "id, position, speed, finished, last", |r| {
             Ok((r.get::<_, String>(0)?, BookState { position: r.get(1)?, speed: r.get::<_, f64>(2)? as f32, finished: r.get::<_, i64>(3)? != 0, last: r.get(4)? }))
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
     }
 
     /// One transaction, so a crash mid-write keeps the previous place, never half a record.
@@ -800,10 +985,15 @@ impl Store {
     }
 
     pub fn bookmarks(&self) -> Result<Vec<Bookmark>> {
+        Ok(self.bookmarks_left()?.rows)
+    }
+
+    /// By book, then time.
+    pub fn bookmarks_left(&self) -> Result<Found<Bookmark>> {
         let _unplaced = ongaku_problems::unplaced();
-        let mut st = self.db.prepare("SELECT id, book, time, note, at FROM bookmarks ORDER BY book, time")?;
-        let rows = st.query_map([], |r| Ok(Bookmark { id: r.get(0)?, book: r.get(1)?, time: r.get(2)?, note: r.get(3)?, at: r.get(4)? }))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut found = self.readable("bookmarks", "id, book, time, note, at", |r| Ok(Bookmark { id: r.get(0)?, book: r.get(1)?, time: r.get(2)?, note: r.get(3)?, at: r.get(4)? }))?;
+        found.rows.sort_by(|a, b| a.book.cmp(&b.book).then(a.time.total_cmp(&b.time)));
+        Ok(found)
     }
 
     /// Saves a bookmark; id 0 means a new one. Returns its id.
@@ -847,11 +1037,17 @@ impl Store {
 
     // ---------- likes and plays ----------
 
+    #[cfg(test)]
     pub fn liked(&self) -> Result<Vec<PathBuf>> {
+        Ok(self.liked_left()?.rows)
+    }
+
+    /// In the order they were liked.
+    pub fn liked_left(&self) -> Result<Found<PathBuf>> {
         let _unplaced = ongaku_problems::unplaced();
-        let mut st = self.db.prepare("SELECT path FROM liked ORDER BY at")?;
-        let rows = st.query_map([], |r| Ok(PathBuf::from(r.get::<_, String>(0)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut found = self.readable("liked", "path, at", |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get::<_, i64>(1)?)))?;
+        found.rows.sort_by_key(|(_, at)| *at);
+        Ok(Found { rows: found.rows.into_iter().map(|(p, _)| p).collect(), lost: found.lost })
     }
 
     pub fn set_liked(&self, path: &Path, liked: bool) -> Result<()> {
@@ -1041,9 +1237,11 @@ impl Store {
 
     /// Each song's play count and when it last played.
     pub fn plays(&self) -> Result<Vec<(PathBuf, u32, i64)>> {
-        let mut st = self.db.prepare("SELECT path, count, last FROM plays")?;
-        let rows = st.query_map([], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?, r.get(2)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(self.plays_left()?.rows)
+    }
+
+    pub fn plays_left(&self) -> Result<Found<(PathBuf, u32, i64)>> {
+        self.readable("plays", "path, count, last", |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?, r.get(2)?)))
     }
 
     // ---------- lyrics ----------
@@ -1062,22 +1260,28 @@ impl Store {
 
     // ---------- playlists ----------
 
+    #[cfg(test)]
     pub fn playlists(&self) -> Result<Vec<Playlist>> {
+        Ok(self.playlists_left()?.rows)
+    }
+
+    /// In the listener's order.
+    pub fn playlists_left(&self) -> Result<Found<Playlist>> {
         let _unplaced = ongaku_problems::unplaced();
-        let mut st = self.db.prepare("SELECT id, name, items, rules FROM playlists ORDER BY position, id")?;
-        let rows = st.query_map([], |r| {
+        let mut found = self.readable("playlists", "id, name, items, rules, position", |r| {
             let items: String = r.get(2)?;
             let text: String = r.get(3)?;
             let rules = serde_json::from_str(&text).ok();
-            Ok(Playlist {
+            Ok((r.get::<_, i64>(4)?, Playlist {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 items: items.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect(),
                 unread_rules: if rules.is_none() { text } else { String::new() },
                 rules,
-            })
+            }))
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        found.rows.sort_by_key(|(position, p)| (*position, p.id));
+        Ok(Found { rows: found.rows.into_iter().map(|(_, p)| p).collect(), lost: found.lost })
     }
 
     /// Creates or replaces a playlist; a new one (id 0) gets an id, which is returned.
@@ -1114,6 +1318,28 @@ impl Store {
         self.db.execute("INSERT OR REPLACE INTO state (key, value) VALUES (?1, ?2)", params![key, value])?;
         Ok(())
     }
+}
+
+/// Makes one page of a table unreadable, as a bad disk does: its first, or the `leaf`th of those that
+/// hold its rows.
+#[cfg(test)]
+pub fn damage(file: &Path, table: &str, leaf: usize) {
+    let db = Connection::open(file).unwrap();
+    db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    let root = db.query_row("SELECT rootpage FROM sqlite_schema WHERE name = ?1", [table], |r| r.get::<_, i64>(0)).unwrap() as usize;
+    drop(db);
+    let mut bytes = std::fs::read(file).unwrap();
+    let start = (root - 1) * 4096;
+    let page = if leaf == 0 {
+        root
+    } else {
+        assert_eq!(bytes[start], 5, "the table has only one page");
+        let cell = start + 12 + 2 * (leaf - 1);
+        let at = start + u16::from_be_bytes([bytes[cell], bytes[cell + 1]]) as usize;
+        u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
+    };
+    bytes[(page - 1) * 4096..page * 4096].fill(0x5a);
+    std::fs::write(file, bytes).unwrap();
 }
 
 #[cfg(test)]
@@ -1524,6 +1750,44 @@ mod tests {
         // Worse later on: the way back is still there.
         std::fs::write(&file, vec![7u8; 9000]).unwrap();
         assert_eq!(Store::open_or_repair(&dir).0.unwrap().kept(), Some(FULL));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One bad page costs what is on it. The library is copied before anything is written, and once.
+    #[test]
+    fn a_damaged_page_costs_only_itself() {
+        let dir = std::env::temp_dir().join(format!("ongaku-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("library.db");
+        let s = Store::open_at(&file).unwrap();
+        s.db.execute_batch("BEGIN").unwrap();
+        for n in 0..3000 {
+            s.set_liked(Path::new(&format!("C:/m/{n}.mp3")), true).unwrap();
+        }
+        s.db.execute_batch("COMMIT").unwrap();
+        drop(s);
+        for leaf in [1, 7] {
+            damage(&file, "liked", leaf);
+        }
+        let before = std::fs::read(&file).unwrap();
+        let s = Store::open_at(&file).unwrap();
+        let found = s.liked_left().unwrap();
+        let lost = found.lost.unwrap();
+        assert_eq!(found.rows.len() + lost, 3000);
+        assert!(lost > 100 && lost < 600, "{lost}");
+        let mut all = found.rows.clone();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), found.rows.len(), "none twice");
+        let mut u = Unread::default();
+        assert_eq!(u.take("like", "likes", Ok(found)).len(), 3000 - lost);
+        u.kept = s.keep_copy(&dir);
+        assert_eq!(std::fs::read(dir.join("library.damaged.db")).unwrap(), before);
+        assert_eq!(s.keep_copy(&dir).as_deref(), Some("library.damaged.db"));
+        assert!(!dir.join("library.damaged-2.db").exists());
+        assert_eq!(u.words(), format!("Part of Ongaku's library is damaged: {lost} likes couldn't be read. Everything else is here, and your music files are fine. The damaged library is kept as library.damaged.db."));
+        drop(s);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -29,7 +29,7 @@ use crate::icons::Icons;
 use crate::library::{Hits, LibMsg, Library, Loader};
 use crate::scene::{self, Scene, Spec};
 use crate::settings::Settings;
-use crate::store::{BookState, Bookmark, Playlist, Store};
+use crate::store::{BookState, Bookmark, Playlist, Store, Unread};
 use crate::theme::{self, Theme};
 use crate::ui::{self as w, GlassSource};
 use crate::viz::{Spectrum, Waveform};
@@ -222,6 +222,8 @@ pub struct App {
     /// The media controls, once their thread has made them.
     media_ready: Receiver<MediaControls>,
     store: Option<Store>,
+    /// What of a damaged library couldn't be read, until it is told.
+    unread: Unread,
     lib: Library,
     loader: Option<Loader>,
     /// Watching the library folders, a rescan it asked for, and whether the running load is one.
@@ -437,10 +439,19 @@ impl App {
         }
         crate::store::damage_before_now();
         crate::perf::mark("library store opened");
+        // What a damaged part of the library holds is left out, and said.
+        let mut unread = Unread::default();
         let (liked_order, playlists) = match &store {
-            Some(s) => (s.liked().unwrap_or_default(), s.playlists().unwrap_or_default()),
+            Some(s) => (unread.take("like", "likes", s.liked_left()), unread.take("playlist", "playlists", s.playlists_left())),
             None => (Vec::new(), Vec::new()),
         };
+        let (book_states, bookmarks) = match &store {
+            Some(s) => (unread.take("book's place", "book places", s.book_states_left()).into_iter().collect(), unread.take("bookmark", "bookmarks", s.bookmarks_left())),
+            None => Default::default(),
+        };
+        if let Some(s) = store.as_ref().filter(|_| unread.any()) {
+            unread.kept = s.keep_copy(&crate::store::data_dir());
+        }
         // The self-test reads the folders it is given; otherwise they are opened once the library is in.
         let (roots, to_open) = if selftest.is_some() { (open, Vec::new()) } else { (settings.roots.clone(), open) };
         let (inbox_tx, inbox) = crossbeam_channel::unbounded();
@@ -449,10 +460,6 @@ impl App {
         }
         let spec = crate::library::BookSpec { roots: settings.book_roots.clone(), albums: store.as_ref().and_then(|s| s.book_albums().ok()).unwrap_or_default() };
         let loader = Some(crate::library::load(roots, spec, ctx.clone()));
-        let (book_states, bookmarks) = match &store {
-            Some(s) => (s.book_states().unwrap_or_default(), s.bookmarks().unwrap_or_default()),
-            None => Default::default(),
-        };
         let view = match settings.startup.view.as_str() {
             "last" => store.as_ref().and_then(|s| s.get("view")).map_or(View::Songs, |v| View::parse(&v)),
             v => View::parse(v),
@@ -500,6 +507,7 @@ impl App {
             media_rx,
             media_ready,
             store,
+            unread,
             lib: Library::default(),
             loader,
             watcher: None,
@@ -1318,6 +1326,7 @@ impl App {
         for m in msgs {
             match m {
                 LibMsg::Progress { done, total } => self.scanning = Some((done, total)),
+                LibMsg::Unread(u) => self.unread.add(u),
                 LibMsg::Loaded(lib) => self.apply_library(*lib),
                 LibMsg::Scanned { changed, added, removed, ms } => {
                     self.scanning = None;
