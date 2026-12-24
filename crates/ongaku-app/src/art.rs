@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use crossbeam_channel::{Receiver, Sender};
 use egui::{Color32, ColorImage, TextureHandle, TextureId, TextureOptions};
@@ -91,8 +92,38 @@ enum Entry {
     Missing,
 }
 
+/// What is still to be loaded. The covers asked for last come first, those asked for together in
+/// their order: after a quick scroll the ones on screen don't wait for all that went by.
+struct Waiting<T>(Mutex<Vec<(u64, T)>>);
+
+impl<T> Waiting<T> {
+    fn put(&self, frame: u64, job: T) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).push((frame, job));
+    }
+
+    fn next(&self) -> Option<T> {
+        let mut jobs = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let newest = jobs.last()?.0;
+        let first = jobs.partition_point(|j| j.0 < newest);
+        Some(jobs.remove(first).1)
+    }
+}
+
+#[test]
+fn the_covers_on_screen_come_first() {
+    let w = Waiting(Mutex::default());
+    for (frame, cover) in [(1, "a"), (1, "b"), (2, "c"), (5, "d"), (5, "e")] {
+        w.put(frame, cover);
+    }
+    assert_eq!((w.next(), w.next()), (Some("d"), Some("e")));
+    w.put(6, "f");
+    assert_eq!([w.next(), w.next(), w.next(), w.next(), w.next()], [Some("f"), Some("c"), Some("a"), Some("b"), None]);
+}
+
 pub struct ArtCache {
-    tx: Sender<Job>,
+    waiting: Arc<Waiting<Job>>,
+    /// One for each job put in there.
+    tx: Sender<()>,
     rx: Receiver<Done>,
     map: HashMap<Key, (Entry, u64)>,
     frame: u64,
@@ -113,15 +144,17 @@ pub fn cached_large(c: CoverRef) -> Option<Vec<u8>> {
 
 impl ArtCache {
     pub fn new(ctx: &egui::Context) -> Self {
-        let (tx, jobs) = crossbeam_channel::unbounded::<Job>();
+        let (tx, jobs) = crossbeam_channel::unbounded::<()>();
+        let waiting = Arc::new(Waiting(Mutex::default()));
         let (dtx, rx) = crossbeam_channel::unbounded::<Done>();
         let _ = std::fs::create_dir_all(cache_dir());
         for i in 0..2 {
-            let (jobs, dtx, ctx) = (jobs.clone(), dtx.clone(), ctx.clone());
+            let (jobs, dtx, ctx, waiting) = (jobs.clone(), dtx.clone(), ctx.clone(), waiting.clone());
             std::thread::Builder::new()
                 .name(format!("ongaku-art-{i}"))
                 .spawn(move || {
-                    while let Ok(job) = jobs.recv() {
+                    while let Ok(()) = jobs.recv() {
+                        let Some(job) = waiting.next() else { continue };
                         let done = match job {
                             // A picture or tag that makes its reader panic is a missing cover.
                             Job::Cover { key, size, file, stamp } => Done { key: Key::Cover(key, size), image: ongaku_problems::caught(|| load_cover(key, size, &file, stamp)).unwrap_or(None) },
@@ -135,7 +168,7 @@ impl ArtCache {
                 })
                 .expect("art thread");
         }
-        Self { tx, rx, map: HashMap::new(), frame: 0 }
+        Self { waiting, tx, rx, map: HashMap::new(), frame: 0 }
     }
 
     /// Takes finished images and lets go of textures not drawn for a while.
@@ -190,7 +223,7 @@ impl ArtCache {
             }
             None => {
                 self.map.insert(key, (Entry::Loading, frame));
-                let _ = self.tx.send(Job::Cover { key: c.key, size, file: c.file.to_path_buf(), stamp: c.stamp });
+                self.ask(Job::Cover { key: c.key, size, file: c.file.to_path_buf(), stamp: c.stamp });
                 0
             }
         };
@@ -209,6 +242,11 @@ impl ArtCache {
         None
     }
 
+    fn ask(&self, job: Job) {
+        self.waiting.put(self.frame, job);
+        let _ = self.tx.send(());
+    }
+
     pub fn placeholder(&mut self, title: &str, theme: &Theme) -> Option<TextureId> {
         self.placeholder_at(title, theme, false)
     }
@@ -225,7 +263,7 @@ impl ArtCache {
             Some(_) => None,
             None => {
                 self.map.insert(key, (Entry::Loading, frame));
-                let _ = self.tx.send(Job::Placeholder { hash: hash(title), theme: Box::new(*theme), small });
+                self.ask(Job::Placeholder { hash: hash(title), theme: Box::new(*theme), small });
                 None
             }
         }
