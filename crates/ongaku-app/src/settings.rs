@@ -575,24 +575,25 @@ impl Settings {
         self
     }
 
-    pub fn save(&self) {
-        if let Some(d) = dir() {
-            self.save_to(&d);
-        }
+    /// False if they couldn't be written.
+    pub fn save(&self) -> bool {
+        dir().is_none_or(|d| self.save_to(&d))
     }
 
     /// Writes settings.json whole, through a temporary file, so a crash never leaves half a file.
-    pub fn save_to(&self, dir: &Path) {
-        let Ok(text) = serde_json::to_string_pretty(self) else { return };
+    pub fn save_to(&self, dir: &Path) -> bool {
+        let Ok(text) = serde_json::to_string_pretty(self) else { return true };
         let file = dir.join("settings.json");
         if FROZEN.load(std::sync::atomic::Ordering::Relaxed) || std::fs::read(&file).is_ok_and(|old| old == text.as_bytes()) {
-            return;
+            return true;
         }
         let _ = std::fs::create_dir_all(dir);
         if let Err(e) = write_whole(&file, text.as_bytes()) {
             log::warn!("settings: {e}");
             log_problem(Problem::SettingsSave, &e);
+            return false;
         }
+        true
     }
 
     /// The engine's view of the playback settings.

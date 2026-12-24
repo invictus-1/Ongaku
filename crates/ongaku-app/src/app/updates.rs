@@ -74,7 +74,7 @@ impl App {
             self.updates.checking = Some(rx);
             self.updates.quiet = quiet;
             if let Some(s) = &self.store {
-                let _ = s.set("update-checked", &now().to_string());
+                s.set("update-checked", &now().to_string());
             }
         }
     }
@@ -306,14 +306,14 @@ impl App {
         }
         if later {
             if let Some(s) = &self.store {
-                let _ = s.set("update-later", &format!("{label} {}", now() + LATER));
+                s.set("update-later", &format!("{label} {}", now() + LATER));
             }
             self.updates.card = None;
             self.updates.auto = false;
         }
         if skip {
             if let Some(s) = &self.store {
-                let _ = s.set("update-skip", &label);
+                s.set("update-skip", &label);
             }
             self.updates.skipped = Some(label);
             self.updates.card = None;

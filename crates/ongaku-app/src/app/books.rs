@@ -185,7 +185,7 @@ impl App {
         let mut st = self.book_state(b);
         f(&mut st);
         if let Some(s) = &self.store {
-            let _ = s.set_book_state(&id, &st);
+            s.set_book_state(&id, &st);
         }
         self.book_states.insert(id, st);
     }
@@ -232,7 +232,7 @@ impl App {
         self.status = self.player.status();
         self.book = Some(BookNow { id: id.clone(), file });
         if let Some(s) = &self.store {
-            let _ = s.set_book_state(&id, &st);
+            s.set_book_state(&id, &st);
         }
         self.book_states.insert(id, st);
         self.book_saved = Instant::now();
@@ -455,11 +455,7 @@ impl App {
     /// Bookmarks any book, whatever is playing.
     pub(crate) fn add_bookmark_at(&mut self, b: usize, time: f64) {
         let mut m = Bookmark { id: 0, book: self.lib.books[b].id.clone(), time, note: String::new(), at: now_secs() };
-        m.id = self.store.as_ref().and_then(|s| s.save_bookmark(&m).ok()).unwrap_or(0);
-        if m.id == 0 {
-            m.id = self.bookmarks.iter().map(|m| m.id).max().unwrap_or(0) + 1;
-        }
-        let id = m.id;
+        let id = self.number_bookmark(&mut m);
         self.bookmarks.push(m);
         self.sort_marks();
         // The note field opens where the book's bookmarks are showing.
@@ -467,6 +463,20 @@ impl App {
             self.mark_edit = Some((id, String::new(), true));
         }
         self.toast(&format!("Bookmark added at {}", clock(time)), None);
+    }
+
+    /// Saves a bookmark. A new one gets a number, from the library or, while that can't be written,
+    /// the next one free.
+    fn number_bookmark(&self, m: &mut Bookmark) -> i64 {
+        let save = |m: &Bookmark| self.store.as_ref().and_then(|s| s.save_bookmark(m).ok());
+        m.id = save(m).unwrap_or_else(|| {
+            if m.id == 0 {
+                m.id = self.bookmarks.iter().map(|m| m.id).max().unwrap_or(0) + 1;
+                save(m);
+            }
+            m.id
+        });
+        m.id
     }
 
     fn sort_marks(&mut self) {
@@ -486,7 +496,7 @@ impl App {
         let Some(pos) = self.bookmarks.iter().position(|m| m.id == id) else { return };
         let m = self.bookmarks.remove(pos);
         if let Some(s) = &self.store {
-            let _ = s.delete_bookmark(id);
+            s.delete_bookmark(id);
         }
         self.rev += 1;
         self.toast("Bookmark deleted", Some(Undo::Bookmark(m)));
@@ -497,9 +507,7 @@ impl App {
         if self.bookmarks.iter().any(|o| o.id == m.id) {
             m.id = 0;
         }
-        if let Some(id) = self.store.as_ref().and_then(|s| s.save_bookmark(&m).ok()) {
-            m.id = id;
-        }
+        self.number_bookmark(&mut m);
         self.bookmarks.push(m);
         self.sort_marks();
     }
@@ -573,7 +581,7 @@ impl App {
     /// "This is an audiobook" on an album, or moving a book back to the music.
     pub(crate) fn set_book_album(&mut self, ctx: &egui::Context, key: u64, book: bool) {
         if let Some(s) = &self.store {
-            let _ = s.set_book_album(key, book);
+            s.set_book_album(key, book);
         }
         self.reload_library(ctx);
         self.toast(if book { "Moved to Audiobooks" } else { "Moved back to the music" }, None);

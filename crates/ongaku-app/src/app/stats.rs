@@ -152,7 +152,7 @@ impl App {
         if l.seg_secs >= 1.0
             && let Some(s) = &self.store
         {
-            let _ = s.add_listen(&l.path, l.book, l.seg_start, l.seg_secs);
+            s.add_listen(&l.path, l.book, l.seg_start, l.seg_secs);
         }
         l.seg_secs = 0.0;
     }
@@ -179,7 +179,7 @@ impl App {
         if l.heard >= (self.lib.tracks[i].duration * 0.5).clamp(1.0, 30.0) {
             l.counted = true;
             if let Some(s) = &self.store {
-                let _ = s.add_play(&l.path);
+                s.add_play(&l.path);
             }
             self.lib.tracks[i].plays += 1;
             self.lib.tracks[i].last = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);

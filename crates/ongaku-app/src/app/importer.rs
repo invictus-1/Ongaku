@@ -97,7 +97,7 @@ impl App {
             // What the last import put there; anything else in the playlist is the listener's.
             let record = |s: &App, id: i64, items: &[PathBuf]| {
                 if let Some(db) = &s.store {
-                    let _ = db.set(&format!("imported:{id}"), &items.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n"));
+                    db.set(&format!("imported:{id}"), &items.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n"));
                 }
             };
             let fresh = items.clone();
@@ -130,7 +130,7 @@ impl App {
             }
         }
         if let Some(s) = &self.store {
-            let _ = s.set(IMPORTED, &serde_json::to_string(&ours).unwrap_or_default());
+            s.set(IMPORTED, &serde_json::to_string(&ours).unwrap_or_default());
         }
         elsewhere.sort();
         elsewhere.dedup();
@@ -159,7 +159,7 @@ impl App {
         let mut ours: Vec<i64> = s.get(IMPORTED).and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
         if ours.contains(&id) {
             ours.retain(|&o| o != id);
-            let _ = s.set(IMPORTED, &serde_json::to_string(&ours).unwrap_or_default());
+            s.set(IMPORTED, &serde_json::to_string(&ours).unwrap_or_default());
         }
     }
 

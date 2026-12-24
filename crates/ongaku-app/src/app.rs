@@ -178,6 +178,11 @@ pub struct App {
     play_when_loaded: Vec<PathBuf>,
     /// Settings changed and not yet written, since when.
     unsaved: std::cell::Cell<Option<Instant>>,
+    /// The settings couldn't be written the last time, and whether the listener knows.
+    settings_stuck: std::cell::Cell<bool>,
+    settings_told: bool,
+    /// When what the library couldn't take was last tried again.
+    tried: Option<Instant>,
     /// The queue as last saved, and when the place in the song was.
     saved_queue: Option<Vec<usize>>,
     place_saved: Instant,
@@ -451,6 +456,9 @@ impl App {
         };
         if let Some(s) = store.as_ref().filter(|_| unread.any()) {
             unread.kept = s.keep_copy(&crate::store::data_dir());
+            if unread.kept.is_none() {
+                s.hold();
+            }
         }
         // The self-test reads the folders it is given; otherwise they are opened once the library is in.
         let (roots, to_open) = if selftest.is_some() { (open, Vec::new()) } else { (settings.roots.clone(), open) };
@@ -479,6 +487,9 @@ impl App {
             to_open,
             play_when_loaded: Vec::new(),
             unsaved: Default::default(),
+            settings_stuck: Default::default(),
+            settings_told: false,
+            tried: None,
             saved_queue: None,
             place_saved: Instant::now(),
             unshuffled: Vec::new(),
@@ -768,18 +779,45 @@ impl App {
 
     /// Writes changed settings, once they have rested or at once with `now`.
     fn write_settings(&self, now: bool) {
-        const REST: Duration = Duration::from_millis(700);
+        let rest = if self.settings_stuck.get() { AGAIN } else { Duration::from_millis(700) };
         let Some(at) = self.unsaved.get() else { return };
-        if now || at.elapsed() >= REST {
-            self.unsaved.set(None);
-            self.settings.save();
+        if now || at.elapsed() >= rest {
+            // Not written (a full disk): again in a while.
+            self.settings_stuck.set(!self.settings.save());
+            self.unsaved.set(self.settings_stuck.get().then(Instant::now));
         } else {
-            self.ctx.request_repaint_after(REST - at.elapsed().min(REST));
+            self.ctx.request_repaint_after(rest - at.elapsed().min(rest));
+        }
+    }
+
+    /// Tries what couldn't be saved again by itself, and says so once, where the listener is.
+    fn save_waiting(&mut self) {
+        if self.testing {
+            return;
+        }
+        if let Some(s) = self.store.as_ref().filter(|s| s.waiting()) {
+            let at = *self.tried.get_or_insert_with(Instant::now);
+            if at.elapsed() >= AGAIN {
+                s.try_again(&crate::store::data_dir());
+                self.tried = s.waiting().then(Instant::now);
+            }
+            self.ctx.request_repaint_after(AGAIN);
+        } else {
+            self.tried = None;
+        }
+        let stuck = self.settings_stuck.get();
+        let settings = (stuck != self.settings_told).then_some(if stuck { "Ongaku can't save your settings just now. It tries again by itself." } else { "Your settings are saved again." });
+        self.settings_told = stuck;
+        if let Some(news) = self.store.as_ref().and_then(|s| s.saving_news()).or(settings) {
+            self.toast(news, None);
         }
     }
 
     /// Everything to keep, before closing or restarting.
     pub(crate) fn save_all(&mut self) {
+        if let Some(s) = self.store.as_ref().filter(|s| s.waiting()) {
+            s.try_again(&crate::store::data_dir());
+        }
         // Fresh: minimized, the last look at the player may be a second old.
         self.status = self.player.status();
         self.listen_write();
@@ -930,7 +968,7 @@ impl App {
                 Repeat::All => "all",
                 Repeat::One => "one",
             };
-            let _ = s.set("modes", &format!("{} {repeat}", if self.shuffle { "shuffle" } else { "" }));
+            s.set("modes", &format!("{} {repeat}", if self.shuffle { "shuffle" } else { "" }));
         }
     }
 
@@ -1104,7 +1142,7 @@ impl App {
             }
         }
         if let Some(s) = &self.store {
-            let _ = s.set_liked(path, now);
+            s.set_liked(path, now);
         }
     }
 
@@ -1123,17 +1161,26 @@ impl App {
         self.push_playlist(p)
     }
 
+    /// Saves a playlist at place `pos`. A new one gets a number, from the library or, while that can't
+    /// be written, the next one free.
+    fn number_playlist(&self, p: &mut Playlist, pos: usize) -> i64 {
+        let _unplaced = ongaku_problems::unplaced();
+        let save = |p: &Playlist| self.store.as_ref().and_then(|s| s.save_playlist(p, pos).ok());
+        p.id = save(p).unwrap_or_else(|| {
+            if p.id == 0 {
+                p.id = self.playlists.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+                save(p);
+            }
+            p.id
+        });
+        p.id
+    }
+
     /// Saves a new playlist and adds it to the list; returns its id.
     pub(crate) fn push_playlist(&mut self, mut p: Playlist) -> i64 {
         let _unplaced = ongaku_problems::unplaced();
-        p.id = match &self.store {
-            Some(s) => s.save_playlist(&p, self.playlists.len()).unwrap_or(0),
-            None => 0,
-        };
-        if p.id == 0 {
-            p.id = self.playlists.iter().map(|p| p.id).max().unwrap_or(0) + 1;
-        }
-        let id = p.id;
+        p.id = 0;
+        let id = self.number_playlist(&mut p, self.playlists.len());
         self.playlists.push(p);
         self.rev += 1;
         id
@@ -1187,7 +1234,7 @@ impl App {
         let Some(pos) = self.playlists.iter().position(|p| p.id == id) else { return };
         let p = self.playlists.remove(pos);
         if let Some(s) = &self.store {
-            let _ = s.delete_playlist(id);
+            s.delete_playlist(id);
         }
         self.forget_imported(id);
         if self.view == View::Playlist(id) {
@@ -1272,9 +1319,7 @@ impl App {
                     p.id = 0;
                 }
                 let pos = pos.min(self.playlists.len());
-                if let Some(id) = self.store.as_ref().and_then(|s| s.save_playlist(&p, pos).ok()) {
-                    p.id = id;
-                }
+                self.number_playlist(&mut p, pos);
                 self.playlists.insert(pos, p);
             }
             Undo::Lists(lists) => {
@@ -1326,7 +1371,12 @@ impl App {
         for m in msgs {
             match m {
                 LibMsg::Progress { done, total } => self.scanning = Some((done, total)),
-                LibMsg::Unread(u) => self.unread.add(u),
+                LibMsg::Unread(u) => {
+                    if let Some(s) = self.store.as_ref().filter(|_| u.kept.is_none()) {
+                        s.hold();
+                    }
+                    self.unread.add(u);
+                }
                 LibMsg::Loaded(lib) => self.apply_library(*lib),
                 LibMsg::Scanned { changed, added, removed, ms } => {
                     self.scanning = None;
@@ -1758,12 +1808,12 @@ impl App {
         self.place_saved = Instant::now();
         if self.saved_queue.as_ref() != Some(&self.queue) {
             let queue: String = self.queue.iter().map(|&i| self.lib.tracks[i].path.to_string_lossy().into_owned() + "\n").collect();
-            let _ = s.set("queue", &queue);
+            s.set("queue", &queue);
             self.saved_queue = Some(self.queue.clone());
         }
-        let _ = s.set("qpos", &self.qpos.map_or(String::new(), |q| q.to_string()));
-        let _ = s.set("position", &format!("{:.2}", self.status.position));
-        let _ = s.set("view", &self.view.name());
+        s.set("qpos", &self.qpos.map_or(String::new(), |q| q.to_string()));
+        s.set("position", &format!("{:.2}", self.status.position));
+        s.set("view", &self.view.name());
         let tab = match self.tab {
             Tab::Queue => "queue".to_string(),
             Tab::Songs => "songs".into(),
@@ -1771,9 +1821,9 @@ impl App {
             Tab::Playlist(id) => format!("playlist:{id}"),
             Tab::Lyrics => "lyrics".into(),
         };
-        let _ = s.set("tab", &tab);
+        s.set("tab", &tab);
         let book = self.book.as_ref().map_or(String::new(), |b| b.id.clone());
-        let _ = s.set("book", &book);
+        s.set("book", &book);
     }
 
     fn restore_session(&mut self) {
@@ -1966,6 +2016,9 @@ impl App {
     }
 }
 
+/// How long after a failed save it is tried again.
+const AGAIN: Duration = Duration::from_secs(10);
+
 /// Frame interval while music plays (visualizer, live scene). 60 fps keeps a playing window
 /// near a tenth of a core; display-rate animation is a later setting.
 const LIVE_FRAME: Duration = Duration::from_micros(16_600);
@@ -2009,6 +2062,7 @@ impl eframe::App for App {
             }
         }
         self.write_settings(false);
+        self.save_waiting();
         if self.status.state == State::Playing || self.scanning.is_some() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }

@@ -309,7 +309,53 @@ fn patiently<T>(mut what: impl FnMut() -> std::io::Result<T>) -> std::io::Result
 
 pub struct Store {
     db: Connection,
+    later: std::cell::RefCell<Later>,
 }
+
+/// Something the listener did, to be written down.
+#[derive(Clone, Debug)]
+enum Change {
+    Liked { path: PathBuf, on: bool, at: i64 },
+    Play { path: PathBuf, at: i64 },
+    Listen { path: PathBuf, book: bool, started: i64, seconds: f64 },
+    BookPlace(String, BookState),
+    BookAlbum(u64, bool),
+    Bookmark(Bookmark),
+    NoBookmark(i64),
+    Playlist(Playlist, usize),
+    NoPlaylist(i64),
+    State(String, String),
+}
+
+impl Change {
+    /// The later one says everything the earlier one did.
+    fn replaces(&self, earlier: &Change) -> bool {
+        use Change::*;
+        match (self, earlier) {
+            (Liked { path: a, .. }, Liked { path: b, .. }) => a == b,
+            (BookPlace(a, _), BookPlace(b, _)) => a == b,
+            (BookAlbum(a, _), BookAlbum(b, _)) => a == b,
+            (Bookmark(a), Bookmark(b)) => a.id == b.id,
+            (Playlist(a, _), Playlist(b, _)) => a.id == b.id,
+            (State(a, _), State(b, _)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// What couldn't be saved yet, in order.
+#[derive(Default)]
+struct Later {
+    queue: std::collections::VecDeque<Change>,
+    /// Nothing may be written until there is a copy of the damaged library.
+    held: bool,
+    /// The listener knows.
+    told: bool,
+    why: &'static str,
+}
+
+const FULL_DISK: &str = "The disk is full, so Ongaku can't save your changes just now. It keeps them and tries again by itself.";
+const NOT_SAVED: &str = "Ongaku can't save your changes just now. It keeps them and tries again by itself.";
 
 /// What could be read of a table.
 pub struct Found<T> {
@@ -559,6 +605,12 @@ fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// A playlist's songs and rules as they are stored.
+fn playlist_text(p: &Playlist) -> (String, String) {
+    let items = p.items.iter().map(|i| path_str(i) + "\n").collect();
+    (items, p.rules.as_ref().and_then(|r| serde_json::to_string(r).ok()).unwrap_or_else(|| p.unread_rules.clone()))
+}
+
 fn path_str(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
@@ -595,7 +647,7 @@ impl Store {
         let db = Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
-        Ok(Self { db })
+        Ok(Self { db, later: Default::default() })
     }
 
     /// Opens the library at launch. The last daily backup takes its place if the file is no longer a
@@ -736,7 +788,121 @@ impl Store {
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.execute_batch(SCHEMA)?;
         migrate(&db)?;
-        Ok(Self { db })
+        Ok(Self { db, later: Default::default() })
+    }
+
+    // ---------- saving ----------
+
+    /// Writes a change down, or keeps it for later if that can't be done now: a full disk or another
+    /// program in the way costs nothing the listener did.
+    fn save(&self, c: Change) {
+        let mut later = self.later.borrow_mut();
+        // Behind the ones that wait already, so they stay in order.
+        if !later.held && later.queue.is_empty() {
+            let Err(e) = self.write_down(&c) else { return };
+            log::warn!("library: a change waits: {e:#}");
+            later.why = if e.downcast_ref::<rusqlite::Error>().and_then(|e| e.sqlite_error_code()) == Some(rusqlite::ErrorCode::DiskFull) { FULL_DISK } else { NOT_SAVED };
+        }
+        later.queue.retain(|old| !c.replaces(old));
+        later.queue.push_back(c);
+    }
+
+    /// Writes nothing more until a copy of this damaged library could be made.
+    pub fn hold(&self) {
+        let mut later = self.later.borrow_mut();
+        // The words about the damage say it already.
+        (later.held, later.told) = (true, true);
+    }
+
+    /// Something waits to be saved.
+    pub fn waiting(&self) -> bool {
+        let later = self.later.borrow();
+        later.held || !later.queue.is_empty()
+    }
+
+    /// Tries what waits again.
+    pub fn try_again(&self, dir: &Path) {
+        let mut later = self.later.borrow_mut();
+        if later.held {
+            if self.keep_copy(dir).is_none() {
+                return;
+            }
+            later.held = false;
+        }
+        // This happens by itself, so nobody waits for it.
+        let _ = self.db.busy_timeout(std::time::Duration::ZERO);
+        // A damaged place takes nothing: that change waits, and the others go on.
+        let mut stuck = std::collections::VecDeque::new();
+        while let Some(c) = later.queue.pop_front() {
+            match self.write_down(&c) {
+                Ok(()) => {}
+                Err(e) if is_damage(&e) => stuck.push_back(c),
+                Err(_) => {
+                    later.queue.push_front(c);
+                    break;
+                }
+            }
+        }
+        stuck.append(&mut later.queue);
+        later.queue = stuck;
+        let _ = self.db.busy_timeout(std::time::Duration::from_secs(5));
+    }
+
+    /// What the listener should know about saving, once each time it changes.
+    pub fn saving_news(&self) -> Option<&'static str> {
+        let waits = self.waiting();
+        let mut later = self.later.borrow_mut();
+        if waits == later.told {
+            return None;
+        }
+        later.told = waits;
+        Some(if waits { later.why } else { "Everything is saved again." })
+    }
+
+    fn write_down(&self, c: &Change) -> Result<()> {
+        let _unplaced = ongaku_problems::unplaced();
+        let db = &self.db;
+        match c {
+            Change::Liked { path, on: true, at } => db.execute("INSERT OR REPLACE INTO liked (path, at) VALUES (?1, ?2)", params![path_str(path), at])?,
+            Change::Liked { path, on: false, .. } => db.execute("DELETE FROM liked WHERE path = ?1", [path_str(path)])?,
+            Change::Play { path, at } => {
+                let p = path_str(path);
+                // Both or none, so trying again counts nothing twice.
+                let tx = db.unchecked_transaction()?;
+                tx.execute("INSERT INTO plays (path, count, last) VALUES (?1, 1, ?2) ON CONFLICT(path) DO UPDATE SET count = count + 1, last = ?2", params![p, at])?;
+                tx.execute("INSERT INTO play_events (path, at) VALUES (?1, ?2)", params![p, at])?;
+                tx.commit()?;
+                0
+            }
+            Change::Listen { path, book, started, seconds } => db.execute("INSERT INTO listens (path, book, started, seconds) VALUES (?1, ?2, ?3, ?4)", params![path_str(path), book, started, seconds])?,
+            Change::BookPlace(id, s) => db.execute(
+                "INSERT INTO books (id, position, speed, finished, last) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(id) DO UPDATE SET position = ?2, speed = ?3, finished = ?4, last = ?5",
+                params![id, s.position, s.speed as f64, s.finished as i64, s.last],
+            )?,
+            Change::BookAlbum(key, true) => db.execute("INSERT OR IGNORE INTO book_albums (key) VALUES (?1)", [*key as i64])?,
+            Change::BookAlbum(key, false) => db.execute("DELETE FROM book_albums WHERE key = ?1", [*key as i64])?,
+            Change::Bookmark(b) => db.execute("INSERT OR REPLACE INTO bookmarks (id, book, time, note, at) VALUES (?1, ?2, ?3, ?4, ?5)", params![b.id, b.book, b.time, b.note, b.at])?,
+            Change::NoBookmark(id) => db.execute("DELETE FROM bookmarks WHERE id = ?1", [id])?,
+            Change::Playlist(p, position) => {
+                let (items, rules) = playlist_text(p);
+                db.execute(
+                    "INSERT INTO playlists (id, name, position, items, rules) VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(id) DO UPDATE SET name = ?2, position = ?3, items = ?4, rules = ?5",
+                    params![p.id, p.name, *position as i64, items, rules],
+                )?
+            }
+            Change::NoPlaylist(id) => db.execute("DELETE FROM playlists WHERE id = ?1", [id])?,
+            Change::State(key, value) => db.execute("INSERT OR REPLACE INTO state (key, value) VALUES (?1, ?2)", params![key, value])?,
+        };
+        Ok(())
+    }
+
+    /// A new entry's number is asked for now. If it can't be given one, or others wait, the caller
+    /// gives it one itself and saves it again.
+    fn may_number(&self) -> Result<()> {
+        anyhow::ensure!(!self.waiting(), "others wait to be saved");
+        Ok(())
     }
 
     // ---------- a damaged library ----------
@@ -821,7 +987,7 @@ impl Store {
             remove_library(&to);
             return None;
         }
-        let _ = self.set(KEY, &name);
+        let _ = self.write_down(&Change::State(KEY.into(), name.clone()));
         Some(name)
     }
 
@@ -974,14 +1140,8 @@ impl Store {
     }
 
     /// One transaction, so a crash mid-write keeps the previous place, never half a record.
-    pub fn set_book_state(&self, id: &str, s: &BookState) -> Result<()> {
-        let _unplaced = ongaku_problems::unplaced();
-        self.db.execute(
-            "INSERT INTO books (id, position, speed, finished, last) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(id) DO UPDATE SET position = ?2, speed = ?3, finished = ?4, last = ?5",
-            params![id, s.position, s.speed as f64, s.finished as i64, s.last],
-        )?;
-        Ok(())
+    pub fn set_book_state(&self, id: &str, s: &BookState) {
+        self.save(Change::BookPlace(id.into(), s.clone()));
     }
 
     pub fn bookmarks(&self) -> Result<Vec<Bookmark>> {
@@ -1000,21 +1160,17 @@ impl Store {
     pub fn save_bookmark(&self, b: &Bookmark) -> Result<i64> {
         let _unplaced = ongaku_problems::unplaced();
         if b.id == 0 {
+            self.may_number()?;
             self.db.execute("INSERT INTO bookmarks (book, time, note, at) VALUES (?1, ?2, ?3, ?4)", params![b.book, b.time, b.note, b.at])?;
             Ok(self.db.last_insert_rowid())
         } else {
-            self.db.execute(
-                "INSERT OR REPLACE INTO bookmarks (id, book, time, note, at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![b.id, b.book, b.time, b.note, b.at],
-            )?;
+            self.save(Change::Bookmark(b.clone()));
             Ok(b.id)
         }
     }
 
-    pub fn delete_bookmark(&self, id: i64) -> Result<()> {
-        let _unplaced = ongaku_problems::unplaced();
-        self.db.execute("DELETE FROM bookmarks WHERE id = ?1", [id])?;
-        Ok(())
+    pub fn delete_bookmark(&self, id: i64) {
+        self.save(Change::NoBookmark(id));
     }
 
     /// Albums the listener moved into Audiobooks ("This is an audiobook").
@@ -1025,14 +1181,8 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn set_book_album(&self, key: u64, book: bool) -> Result<()> {
-        let _unplaced = ongaku_problems::unplaced();
-        if book {
-            self.db.execute("INSERT OR IGNORE INTO book_albums (key) VALUES (?1)", [key as i64])?;
-        } else {
-            self.db.execute("DELETE FROM book_albums WHERE key = ?1", [key as i64])?;
-        }
-        Ok(())
+    pub fn set_book_album(&self, key: u64, book: bool) {
+        self.save(Change::BookAlbum(key, book));
     }
 
     // ---------- likes and plays ----------
@@ -1050,21 +1200,12 @@ impl Store {
         Ok(Found { rows: found.rows.into_iter().map(|(p, _)| p).collect(), lost: found.lost })
     }
 
-    pub fn set_liked(&self, path: &Path, liked: bool) -> Result<()> {
-        let _unplaced = ongaku_problems::unplaced();
-        if liked {
-            self.db.execute("INSERT OR REPLACE INTO liked (path, at) VALUES (?1, ?2)", params![path_str(path), now()])?;
-        } else {
-            self.db.execute("DELETE FROM liked WHERE path = ?1", [path_str(path)])?;
-        }
-        Ok(())
+    pub fn set_liked(&self, path: &Path, liked: bool) {
+        self.save(Change::Liked { path: path.to_path_buf(), on: liked, at: now() });
     }
 
-    pub fn add_play(&self, path: &Path) -> Result<()> {
-        let (p, at) = (path_str(path), now());
-        self.db.execute("INSERT INTO plays (path, count, last) VALUES (?1, 1, ?2) ON CONFLICT(path) DO UPDATE SET count = count + 1, last = ?2", params![p, at])?;
-        self.db.execute("INSERT INTO play_events (path, at) VALUES (?1, ?2)", params![p, at])?;
-        Ok(())
+    pub fn add_play(&self, path: &Path) {
+        self.save(Change::Play { path: path.to_path_buf(), at: now() });
     }
 
     /// The self-test's invented listening history: most days of the last ten months, a few
@@ -1113,9 +1254,8 @@ impl Store {
     }
 
     /// Seconds of listening to `path` from `started` (seconds since 1970).
-    pub fn add_listen(&self, path: &Path, book: bool, started: i64, seconds: f64) -> Result<()> {
-        self.db.execute("INSERT INTO listens (path, book, started, seconds) VALUES (?1, ?2, ?3, ?4)", params![path_str(path), book, started, seconds])?;
-        Ok(())
+    pub fn add_listen(&self, path: &Path, book: bool, started: i64, seconds: f64) {
+        self.save(Change::Listen { path: path.to_path_buf(), book, started, seconds });
     }
 
     /// Everything the Stats page shows, in local time. A few small queries over indexed tables.
@@ -1287,25 +1427,19 @@ impl Store {
     /// Creates or replaces a playlist; a new one (id 0) gets an id, which is returned.
     pub fn save_playlist(&self, p: &Playlist, position: usize) -> Result<i64> {
         let _unplaced = ongaku_problems::unplaced();
-        let items: String = p.items.iter().map(|i| path_str(i) + "\n").collect();
-        let rules = p.rules.as_ref().and_then(|r| serde_json::to_string(r).ok()).unwrap_or_else(|| p.unread_rules.clone());
         if p.id == 0 {
+            self.may_number()?;
+            let (items, rules) = playlist_text(p);
             self.db.execute("INSERT INTO playlists (name, position, items, rules) VALUES (?1, ?2, ?3, ?4)", params![p.name, position as i64, items, rules])?;
             Ok(self.db.last_insert_rowid())
         } else {
-            self.db.execute(
-                "INSERT INTO playlists (id, name, position, items, rules) VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(id) DO UPDATE SET name = ?2, position = ?3, items = ?4, rules = ?5",
-                params![p.id, p.name, position as i64, items, rules],
-            )?;
+            self.save(Change::Playlist(p.clone(), position));
             Ok(p.id)
         }
     }
 
-    pub fn delete_playlist(&self, id: i64) -> Result<()> {
-        let _unplaced = ongaku_problems::unplaced();
-        self.db.execute("DELETE FROM playlists WHERE id = ?1", [id])?;
-        Ok(())
+    pub fn delete_playlist(&self, id: i64) {
+        self.save(Change::NoPlaylist(id));
     }
 
     // ---------- session ----------
@@ -1314,9 +1448,8 @@ impl Store {
         self.db.query_row("SELECT value FROM state WHERE key = ?1", [key], |r| r.get(0)).optional().ok().flatten()
     }
 
-    pub fn set(&self, key: &str, value: &str) -> Result<()> {
-        self.db.execute("INSERT OR REPLACE INTO state (key, value) VALUES (?1, ?2)", params![key, value])?;
-        Ok(())
+    pub fn set(&self, key: &str, value: &str) {
+        self.save(Change::State(key.into(), value.into()));
     }
 }
 
@@ -1353,11 +1486,11 @@ mod tests {
         let s = Store::open_at(&dir.join("t.db")).unwrap();
         let (a, b, bk) = (Path::new(r"C:\m\a.flac"), Path::new(r"C:\m\b.flac"), Path::new(r"C:\b\1.m4b"));
         let t = now();
-        s.add_listen(a, false, t - 30, 25.0).unwrap();
-        s.add_listen(b, false, t - 400 * 86_400, 100.0).unwrap();
-        s.add_listen(bk, true, t - 60, 50.0).unwrap();
-        s.add_play(a).unwrap();
-        s.add_play(a).unwrap();
+        s.add_listen(a, false, t - 30, 25.0);
+        s.add_listen(b, false, t - 400 * 86_400, 100.0);
+        s.add_listen(bk, true, t - 60, 50.0);
+        s.add_play(a);
+        s.add_play(a);
         let st = s.stats().unwrap();
         // Today, and in all; the book apart.
         assert_eq!(st.music[1], 25.0);
@@ -1401,7 +1534,7 @@ mod tests {
         s.apply(&[Track { mtime: 8, ..t.clone() }], &[]).unwrap();
         assert_eq!(s.seen().unwrap()[&*t.path].id, id);
         assert_eq!(s.peaks(&t.path), None);
-        s.set_liked(&t.path, true).unwrap();
+        s.set_liked(&t.path, true);
         assert_eq!(s.liked().unwrap(), vec![t.path.to_path_buf()]);
         let pid = s.save_playlist(&Playlist { id: 0, name: "Late drive".into(), items: vec![t.path.to_path_buf()], ..Default::default() }, 0).unwrap();
         assert_eq!(s.playlists().unwrap()[0].id, pid);
@@ -1419,8 +1552,8 @@ mod tests {
         // A backup opens as a library of its own.
         s.backup(&dir.join("t.bak")).unwrap();
         assert_eq!(Store::open_at(&dir.join("t.bak")).unwrap().playlists().unwrap().len(), 2);
-        s.delete_playlist(sid).unwrap();
-        s.delete_playlist(pid).unwrap();
+        s.delete_playlist(sid);
+        s.delete_playlist(pid);
         assert!(s.playlists().unwrap().is_empty());
         s.apply(&[], &[id]).unwrap();
         assert!(s.tracks().unwrap().is_empty());
@@ -1457,7 +1590,7 @@ mod tests {
         let (s, said) = Store::open_or_repair(&dir);
         let s = s.unwrap();
         assert!(said.is_none());
-        s.set_liked(Path::new("a"), true).unwrap();
+        s.set_liked(Path::new("a"), true);
         s.backup(&dir.join("library.bak")).unwrap();
         drop(s);
         std::fs::write(dir.join("library.db"), vec![7u8; 9000]).unwrap();
@@ -1473,11 +1606,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let s = Store::open_or_repair(&dir).0.unwrap();
-        s.set_liked(Path::new("a"), true).unwrap();
+        s.set_liked(Path::new("a"), true);
         s.save_playlist(&Playlist { name: "Late drive".into(), ..Default::default() }, 0).unwrap();
         for _ in 0..5 {
-            s.add_play(Path::new("a")).unwrap();
-            s.add_listen(Path::new("a"), false, 1, 60.0).unwrap();
+            s.add_play(Path::new("a"));
+            s.add_listen(Path::new("a"), false, 1, 60.0);
         }
         s.backup(&dir.join("library.bak")).unwrap();
         dir
@@ -1533,7 +1666,7 @@ mod tests {
         let dir = a_listeners_folder("anew");
         let file = dir.join("library.db");
         remove_library(&file);
-        Store::open_at(&file).unwrap().set_liked(Path::new("new"), true).unwrap();
+        Store::open_at(&file).unwrap().set_liked(Path::new("new"), true);
         let (s, said) = Store::open_or_repair(&dir);
         assert_eq!(s.unwrap().kept(), Some(FULL));
         assert_eq!(said.unwrap(), "The library had lost its listening history, so the last daily backup is back in place. The emptied one is kept as library.emptied.db.");
@@ -1601,7 +1734,7 @@ mod tests {
         let dir = a_listeners_folder("older");
         std::fs::copy(dir.join("library.bak"), dir.join("library.older.bak")).unwrap();
         let s = Store::open_at(&dir.join("library.db")).unwrap();
-        s.add_listen(Path::new("b"), false, 1, 60.0).unwrap();
+        s.add_listen(Path::new("b"), false, 1, 60.0);
         s.backup(&dir.join("library.bak")).unwrap();
         drop(s);
         remove_library(&dir.join("library.db"));
@@ -1623,7 +1756,7 @@ mod tests {
         let (s, said) = Store::open_or_repair(&dir);
         let s = s.unwrap();
         assert!(said.unwrap().contains("the last daily backup"));
-        s.set_liked(Path::new("b"), true).unwrap();
+        s.set_liked(Path::new("b"), true);
         assert_eq!(s.kept(), Some(Kept { made: 3, ..FULL }));
         drop(s);
         #[expect(clippy::permissions_set_readonly_false)]
@@ -1643,8 +1776,8 @@ mod tests {
         drop(b);
         remove_library(&file);
         // Nor does an older one without any listening take its place.
-        Store::open_at(&dir.join("library.older.bak")).unwrap().set_liked(Path::new("old"), true).unwrap();
-        Store::open_at(&file).unwrap().set_liked(Path::new("new"), true).unwrap();
+        Store::open_at(&dir.join("library.older.bak")).unwrap().set_liked(Path::new("old"), true);
+        Store::open_at(&file).unwrap().set_liked(Path::new("new"), true);
         for _ in 0..3 {
             let (s, said) = Store::open_or_repair(&dir);
             assert_eq!(s.unwrap().kept(), Some(Kept { heard: 0, made: 1 }));
@@ -1660,7 +1793,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let s = Store::open_or_repair(&dir).0.unwrap();
         for n in 0..5 {
-            s.set_liked(Path::new(&format!("{n}")), true).unwrap();
+            s.set_liked(Path::new(&format!("{n}")), true);
         }
         s.daily_backup_in(&dir);
         s.db.execute_batch("DELETE FROM liked WHERE path <> '1'").unwrap();
@@ -1698,7 +1831,7 @@ mod tests {
         age(&bak);
         s.daily_backup_in(&dir);
         assert!(!older.exists() && Kept::of(&bak) == Some(FULL));
-        s.add_listen(Path::new("b"), false, 1, 60.0).unwrap();
+        s.add_listen(Path::new("b"), false, 1, 60.0);
         drop(s);
         // The next start notices, once, and the next backup is an ordinary one.
         let (s, said) = Store::open_or_repair(&dir);
@@ -1709,7 +1842,7 @@ mod tests {
         assert_eq!((Kept::of(&older), Kept::of(&bak)), (Some(FULL), heard(1)));
         // A second loss, while Ongaku runs: each has a name of its own.
         for _ in 0..3 {
-            s.add_listen(Path::new("b"), false, 2, 60.0).unwrap();
+            s.add_listen(Path::new("b"), false, 2, 60.0);
         }
         age(&bak);
         s.daily_backup_in(&dir);
@@ -1763,7 +1896,7 @@ mod tests {
         let s = Store::open_at(&file).unwrap();
         s.db.execute_batch("BEGIN").unwrap();
         for n in 0..3000 {
-            s.set_liked(Path::new(&format!("C:/m/{n}.mp3")), true).unwrap();
+            s.set_liked(Path::new(&format!("C:/m/{n}.mp3")), true);
         }
         s.db.execute_batch("COMMIT").unwrap();
         drop(s);
@@ -1791,12 +1924,64 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// What was done while the disk was full is there once it has room, in order and counted once.
+    #[test]
+    fn a_full_disk_costs_no_change() {
+        let dir = a_listeners_folder("full");
+        let s = Store::open_at(&dir.join("library.db")).unwrap();
+        assert!(s.saving_news().is_none());
+        let pages: i64 = s.db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+        let room = |n: i64| s.db.query_row(&format!("PRAGMA max_page_count = {n}"), [], |r| r.get::<_, i64>(0)).unwrap();
+        room(pages);
+        // More than fits.
+        let long = "x".repeat(20_000);
+        let p = Playlist { id: 7, name: long.clone(), ..Default::default() };
+        assert!(s.save_playlist(&p, 1).is_ok());
+        assert_eq!(s.saving_news(), Some(FULL_DISK));
+        s.set_liked(Path::new("b"), true);
+        s.set_liked(Path::new("b"), false);
+        s.set_liked(Path::new("c"), true);
+        s.add_play(Path::new("a"));
+        s.save_playlist(&Playlist { name: "Morning".into(), ..p.clone() }, 1).unwrap();
+        s.save_playlist(&Playlist { id: 8, name: long, ..Default::default() }, 2).unwrap();
+        assert!(s.save_playlist(&Playlist { name: "New".into(), ..Default::default() }, 3).is_err(), "it gets its number from Ongaku");
+        s.try_again(&dir);
+        assert!(s.waiting() && s.saving_news().is_none(), "said once");
+        room(pages + 1000);
+        s.try_again(&dir);
+        assert!(!s.waiting());
+        assert_eq!(s.saving_news(), Some("Everything is saved again."));
+        assert!(s.saving_news().is_none());
+        drop(s);
+        let s = Store::open_at(&dir.join("library.db")).unwrap();
+        assert_eq!(s.liked().unwrap(), [PathBuf::from("a"), PathBuf::from("c")]);
+        assert_eq!(s.plays().unwrap()[0].1, 6);
+        assert_eq!(s.playlists().unwrap().iter().map(|p| p.name.len()).collect::<Vec<_>>(), [10, 7, 20_000]);
+        drop(s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Nothing is written to a damaged library while it can't be copied.
+    #[test]
+    fn a_held_library_is_copied_before_it_is_written_to() {
+        let dir = a_listeners_folder("held");
+        let s = Store::open_at(&dir.join("library.db")).unwrap();
+        s.hold();
+        s.set_liked(Path::new("b"), true);
+        assert_eq!(s.liked().unwrap().len(), 1);
+        s.try_again(&dir);
+        assert!(!s.waiting());
+        assert_eq!((Kept::of(&dir.join("library.damaged.db")).unwrap().made, s.liked().unwrap().len()), (2, 2));
+        drop(s);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Taking back a like or deleting a playlist is nobody's loss.
     #[test]
     fn taking_back_a_like_sets_nothing_aside() {
         let dir = a_listeners_folder("unlike");
         let s = Store::open_or_repair(&dir).0.unwrap();
-        s.set_liked(Path::new("a"), false).unwrap();
+        s.set_liked(Path::new("a"), false);
         age(&dir.join("library.bak"));
         s.daily_backup_in(&dir);
         assert_eq!(Kept::of(&dir.join("library.bak")), Some(Kept { heard: 10, made: 1 }));
@@ -1816,18 +2001,18 @@ mod tests {
         let back = &s.tracks().unwrap()[0];
         assert_eq!((&*back.composer, &back.chapters), ("June Okafor", &chapters));
         let st = BookState { position: 4012.5, speed: 1.25, finished: false, last: 99 };
-        s.set_book_state("abc", &st).unwrap();
-        s.set_book_state("abc", &BookState { position: 4100.0, ..st.clone() }).unwrap();
+        s.set_book_state("abc", &st);
+        s.set_book_state("abc", &BookState { position: 4100.0, ..st.clone() });
         assert_eq!(s.book_states().unwrap()["abc"].position, 4100.0);
         let id = s.save_bookmark(&Bookmark { id: 0, book: "abc".into(), time: 14640.0, note: "The map".into(), at: 5 }).unwrap();
         s.save_bookmark(&Bookmark { id, book: "abc".into(), time: 14640.0, note: "The map, aloud".into(), at: 5 }).unwrap();
         let marks = s.bookmarks().unwrap();
         assert_eq!((marks.len(), marks[0].note.as_str()), (1, "The map, aloud"));
-        s.delete_bookmark(id).unwrap();
+        s.delete_bookmark(id);
         assert!(s.bookmarks().unwrap().is_empty());
-        s.set_book_album(42, true).unwrap();
+        s.set_book_album(42, true);
         assert!(s.book_albums().unwrap().contains(&42));
-        s.set_book_album(42, false).unwrap();
+        s.set_book_album(42, false);
         assert!(s.book_albums().unwrap().is_empty());
         drop(s);
         // Opening again migrates nothing twice and keeps the place.

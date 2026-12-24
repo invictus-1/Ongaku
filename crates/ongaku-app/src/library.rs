@@ -1185,7 +1185,7 @@ mod tests {
         let (dir, music) = scanned("badcounts");
         let s = Store::open_at(&dir.join("library.db")).unwrap();
         for n in 0..5 {
-            s.add_play(&music.join(format!("{n:03}.mp3"))).unwrap();
+            s.add_play(&music.join(format!("{n:03}.mp3")));
         }
         drop(s);
         crate::store::damage(&dir.join("library.db"), "plays", 0);
