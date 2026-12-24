@@ -105,10 +105,24 @@ pub fn close() {
     CLOSED.store(true, Ordering::Relaxed);
 }
 
-/// It stays after all, as the one that was to follow couldn't start: files come here again.
-pub fn open_again() {
-    let _taking = GATE.lock().unwrap_or_else(|e| e.into_inner());
-    CLOSED.store(false, Ordering::Relaxed);
+/// Starts the Ongaku that is to follow this one, which opens its own window instead of handing over
+/// to this one. If it can't start, this one stays, and files come here again.
+pub fn make_way(start: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
+    close();
+    start().inspect_err(|_| {
+        let _taking = GATE.lock().unwrap_or_else(|e| e.into_inner());
+        CLOSED.store(false, Ordering::Relaxed);
+    })
+}
+
+#[test]
+fn files_come_here_again_if_the_next_one_cannot_start() {
+    let missing = std::env::temp_dir().join("ongaku-not-there").join("Ongaku.exe");
+    let r = make_way(|| {
+        assert!(CLOSED.load(Ordering::Relaxed));
+        crate::shell::start(&missing)
+    });
+    assert!(r.is_err() && !CLOSED.load(Ordering::Relaxed));
 }
 
 /// What arrived while this Ongaku was closing goes to a new one, which waits until this one has

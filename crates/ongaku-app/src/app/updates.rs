@@ -361,9 +361,7 @@ impl App {
             d.done = Some(Err(why.into()));
             return;
         };
-        // The new one opens its own window instead of handing over to this one.
-        crate::single::close();
-        match crate::shell::start(&start) {
+        match crate::single::make_way(|| crate::shell::start(&start)) {
             Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(e) => {
                 if let Some(d) = &mut self.updates.download {

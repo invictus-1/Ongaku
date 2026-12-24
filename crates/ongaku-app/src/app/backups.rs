@@ -145,15 +145,11 @@ impl App {
         let dir = crate::store::data_dir();
         self.save_settings();
         self.save_all();
-        let started = crate::store::choose(&dir, name).and_then(|()| {
-            crate::single::close();
-            crate::shell::start(&std::env::current_exe()?)
-        });
+        let started = crate::store::choose(&dir, name).and_then(|()| crate::single::make_way(|| crate::shell::start(&std::env::current_exe()?)));
         match started {
             Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(e) => {
                 crate::store::unchoose(&dir);
-                crate::single::open_again();
                 self.toast(&format!("That didn't work, and nothing was changed: {e}"), None);
             }
         }
