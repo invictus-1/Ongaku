@@ -206,6 +206,8 @@ pub enum LibMsg {
     /// A library to show: first what the store held, then again if the rescan changed it.
     Loaded(Box<Library>),
     Progress { done: usize, total: usize },
+    /// Songs found again in another place, (from, to). Comes before the library with them in it.
+    Moved(Vec<(PathBuf, PathBuf)>),
     /// Part of the stored library is damaged, and this much of it couldn't be read.
     Unread(crate::store::Unread),
     /// The rescan finished; `changed` tracks were new, changed or gone (`added` and `removed`
@@ -284,13 +286,14 @@ fn run(roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMs
 fn run_in(mut store: Store, dir: &Path, roots: Vec<PathBuf>, spec: BookSpec, tx: &crossbeam_channel::Sender<LibMsg>, ctx: &egui::Context, stop: &AtomicBool, scanned: &AtomicBool, quiet: bool, forget: bool) -> anyhow::Result<()> {
     // What a damaged part of the library holds is left out, never the rest with it.
     let mut unread = crate::store::Unread::default();
-    let plays: HashMap<PathBuf, (u32, i64)> = unread.take("play count", "play counts", store.plays_left()).into_iter().map(|(p, n, last)| (p, (n, last))).collect();
+    let mut plays: HashMap<PathBuf, (u32, i64)> = unread.take("play count", "play counts", store.plays_left()).into_iter().map(|(p, n, last)| (p, (n, last))).collect();
     // A quiet rescan has a library showing already, so the stored one isn't needed.
     let stored = if quiet { Vec::new() } else { unread.take("song", "songs", store.tracks_left()) };
     let had = quiet || !stored.is_empty();
     // Nothing is written to a damaged library before there is a copy of it.
     let mut writable = true;
-    if unread.any() {
+    let intact = !unread.any();
+    if !intact {
         unread.kept = store.keep_copy(dir);
         writable = unread.kept.is_some();
         if !quiet {
@@ -301,17 +304,17 @@ fn run_in(mut store: Store, dir: &Path, roots: Vec<PathBuf>, spec: BookSpec, tx:
     let fake = fake_count();
     // Book files get no waveform: a twelve-hour book would take minutes to measure.
     let mut book_files: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-    let mut with_fake = |mut roots: Vec<PathBuf>, mut tracks: Vec<Track>| {
+    let mut with_fake = |mut roots: Vec<PathBuf>, mut tracks: Vec<Track>, plays: &HashMap<PathBuf, (u32, i64)>| {
         if fake > 0 {
             roots.push(PathBuf::from(FAKE_ROOT));
             tracks.extend(synthetic(fake));
         }
-        let lib = build(roots, tracks, &plays, &spec);
+        let lib = build(roots, tracks, plays, &spec);
         book_files = lib.books.iter().flat_map(|b| b.files.iter().map(|f| f.path.clone())).collect();
         lib
     };
     if had && !quiet {
-        let _ = tx.send(LibMsg::Loaded(Box::new(with_fake(roots.clone(), stored))));
+        let _ = tx.send(LibMsg::Loaded(Box::new(with_fake(roots.clone(), stored, &plays))));
         ctx.request_repaint();
     }
 
@@ -423,6 +426,22 @@ fn run_in(mut store: Store, dir: &Path, roots: Vec<PathBuf>, spec: BookSpec, tx:
                     false
                 }
             };
+    if changed > 0 && whole && intact {
+        let here: Vec<crate::moved::Here> = files.iter().map(|f| crate::moved::Here { path: &f.path, mtime: f.mtime, size: f.size, new: !seen.contains_key(&f.path) }).collect();
+        let removed: std::collections::HashSet<i64> = removed.iter().copied().collect();
+        let gone: Vec<(PathBuf, u64)> = seen.iter().filter(|(_, s)| removed.contains(&s.id)).map(|(p, s)| (p.clone(), s.size)).collect();
+        match crate::moved::follow(&mut store, dir, &here, &gone, &all_roots, &silent, seen.is_empty(), crate::store::now()) {
+            Ok(moved) if !moved.is_empty() => {
+                plays = store.plays_left()?.rows.into_iter().map(|(p, n, last)| (p, (n, last))).collect();
+                let _ = tx.send(LibMsg::Moved(moved));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                log::warn!("library: moved songs: {e:#}");
+                note(Problem::LibraryRead, Detail::None);
+            }
+        }
+    }
     if changed > 0 || !had {
         let mut tracks = store.tracks_left().map(|f| f.rows).unwrap_or_default();
         if !whole {
@@ -431,7 +450,7 @@ fn run_in(mut store: Store, dir: &Path, roots: Vec<PathBuf>, spec: BookSpec, tx:
             tracks.retain(|t| !gone.contains(&t.id) && !new.contains(t.path.as_path()));
             tracks.append(&mut read);
         }
-        let _ = tx.send(LibMsg::Loaded(Box::new(with_fake(roots, tracks))));
+        let _ = tx.send(LibMsg::Loaded(Box::new(with_fake(roots, tracks, &plays))));
     }
     let ms = t0.elapsed().as_millis();
     log::info!("library: rescan of {} files, {changed} changed, in {ms} ms", files.len());
@@ -447,6 +466,15 @@ fn run_in(mut store: Store, dir: &Path, roots: Vec<PathBuf>, spec: BookSpec, tx:
     // Waveform peaks for every track that has none, quietly in the background.
     if !cfg!(test) {
         background_priority();
+    }
+    // What tells each song from the others, so it is known again elsewhere.
+    for (path, mtime, size) in store.unmarked()? {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        if let Some(hash) = crate::moved::mark(&path, size) {
+            let _ = store.set_mark(&path, mtime, size, &hash);
+        }
     }
     for path in store.missing_peaks()? {
         if stop.load(Ordering::Relaxed) {
@@ -1143,7 +1171,7 @@ pub fn grouped(n: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn track(path: &str, title: &str, artist: &str, album: &str, album_artist: &str, n: u32) -> Track {
@@ -1214,7 +1242,7 @@ mod tests {
         scan_all(dir, vec![music.to_path_buf()], quiet, stop)
     }
 
-    fn scan_all(dir: &Path, roots: Vec<PathBuf>, quiet: bool, stop: bool) -> (Option<Library>, Vec<LibMsg>) {
+    pub(crate) fn scan_all(dir: &Path, roots: Vec<PathBuf>, quiet: bool, stop: bool) -> (Option<Library>, Vec<LibMsg>) {
         let store = Store::open_at(&dir.join("library.db")).unwrap();
         let (tx, rx) = crossbeam_channel::unbounded();
         let done = run_in(store, dir, roots, BookSpec::default(), &tx, &egui::Context::default(), &AtomicBool::new(stop), &AtomicBool::new(false), quiet, false);

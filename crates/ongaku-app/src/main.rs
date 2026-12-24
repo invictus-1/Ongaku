@@ -24,6 +24,7 @@ mod licences;
 mod library;
 mod lyrics;
 mod motion;
+mod moved;
 mod net;
 mod perf;
 mod sampler;

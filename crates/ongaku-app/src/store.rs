@@ -128,6 +128,8 @@ pub enum Kind {
     Older,
     /// The one that was in use until the listener went back to a backup.
     Before,
+    /// Made before likes and counts went along with songs that were moved.
+    Moved,
     /// One a repair took out of use, as it had lost its listening.
     Emptied,
 }
@@ -156,7 +158,7 @@ fn kind_of(name: &str) -> Option<Kind> {
     if name == "library.bak" {
         return Some(Kind::Daily);
     }
-    [("library.older", ".bak", Kind::Older), ("library.before", ".db", Kind::Before), ("library.emptied", ".db", Kind::Emptied)].into_iter().find_map(|(start, end, kind)| {
+    [("library.older", ".bak", Kind::Older), ("library.moved", ".bak", Kind::Moved), ("library.before", ".db", Kind::Before), ("library.emptied", ".db", Kind::Emptied)].into_iter().find_map(|(start, end, kind)| {
         let n = name.strip_prefix(start)?.strip_suffix(end)?;
         let numbered = n.strip_prefix('-').is_some_and(|d| !d.is_empty() && d.len() < 7 && d.bytes().all(|b| b.is_ascii_digit()));
         (n.is_empty() || numbered).then_some(kind)
@@ -731,6 +733,9 @@ CREATE INDEX IF NOT EXISTS listens_started ON listens (started);
 -- Each counted play, with its time, so plays can be counted by period.
 CREATE TABLE IF NOT EXISTS play_events (path TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS play_events_at ON play_events (at);
+-- What tells a song file from every other (see moved.rs), so it is known again in another place.
+-- `since`: when it came into the library, 0 for the ones from before; `gone`: when it went missing.
+CREATE TABLE IF NOT EXISTS marks (path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, size INTEGER NOT NULL, hash TEXT, since INTEGER NOT NULL, gone INTEGER NOT NULL DEFAULT 0);
 -- LRCLIB's answers: 'found' with the LRC text, 'none' or 'instrumental', and when.
 CREATE TABLE IF NOT EXISTS lyrics (path TEXT PRIMARY KEY, kind TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);
 ";
@@ -786,11 +791,35 @@ fn added_at(path: &Path, mtime: i64) -> i64 {
         .min(now())
 }
 
-fn now() -> i64 {
+pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 /// A playlist's songs and rules as they are stored.
+/// What is known of a song file, by its content.
+pub struct Mark {
+    pub path: PathBuf,
+    pub size: u64,
+    /// None until it is worked out; empty if the file has nothing that tells it apart.
+    pub hash: Option<String>,
+    pub since: i64,
+    pub gone: i64,
+}
+
+/// Puts songs that were moved in a playlist where they were. One that is in it already stays alone.
+pub fn follow_items(items: &mut [PathBuf], moved: &[(PathBuf, PathBuf)]) -> bool {
+    let to: std::collections::HashMap<&Path, &PathBuf> = moved.iter().map(|(a, b)| (a.as_path(), b)).collect();
+    let there: std::collections::HashSet<PathBuf> = items.iter().cloned().collect();
+    let mut changed = false;
+    for p in items {
+        if let Some(&new) = to.get(p.as_path()).filter(|n| !there.contains(**n)) {
+            *p = new.clone();
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn playlist_text(p: &Playlist) -> (String, String) {
     let items = p.items.iter().map(|i| path_str(i) + "\n").collect();
     (items, p.rules.as_ref().and_then(|r| serde_json::to_string(r).ok()).unwrap_or_else(|| p.unread_rules.clone()))
@@ -1308,6 +1337,89 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    // ---------- songs that were moved (see moved.rs) ----------
+
+    pub fn marks(&self) -> Result<Vec<Mark>> {
+        let mut q = self.db.prepare("SELECT path, size, hash, since, gone FROM marks")?;
+        let rows = q.query_map([], |r| Ok(Mark { path: PathBuf::from(r.get::<_, String>(0)?), size: r.get::<_, i64>(1)? as u64, hash: r.get(2)?, since: r.get(3)?, gone: r.get(4)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Songs without a mark, or changed since they got theirs: path, time and size.
+    pub fn unmarked(&self) -> Result<Vec<(PathBuf, i64, u64)>> {
+        let mut q = self.db.prepare("SELECT t.path, t.mtime, t.size FROM tracks t LEFT JOIN marks m ON m.path = t.path WHERE m.hash IS NULL OR m.mtime != t.mtime OR m.size != t.size")?;
+        let rows = q.query_map([], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?, r.get::<_, i64>(2)? as u64)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_mark(&self, path: &Path, mtime: i64, size: u64, hash: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO marks (path, mtime, size, hash, since) VALUES (?1, ?2, ?3, ?4, 0) ON CONFLICT(path) DO UPDATE SET mtime = ?2, size = ?3, hash = ?4",
+            params![path_str(path), mtime, size as i64, hash],
+        )?;
+        Ok(())
+    }
+
+    /// Notes which songs came just now, which went missing just now, and forgets others.
+    pub fn note_marks(&mut self, came: &[(&Path, i64, u64)], went: &[&Path], forget: &[&Path], now: i64) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for (p, mtime, size) in came {
+            tx.execute(
+                "INSERT INTO marks (path, mtime, size, hash, since) VALUES (?1, ?2, ?3, NULL, ?4) ON CONFLICT(path) DO UPDATE SET mtime = ?2, size = ?3, hash = NULL, since = ?4, gone = 0",
+                params![path_str(p), mtime, *size as i64, now],
+            )?;
+        }
+        for p in went {
+            tx.execute("UPDATE marks SET gone = ?2 WHERE path = ?1", params![path_str(p), now])?;
+        }
+        for p in forget {
+            tx.execute("DELETE FROM marks WHERE path = ?1", [path_str(p)])?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    #[cfg(test)]
+    pub fn heard(&self, path: &Path) -> f64 {
+        self.db.query_row("SELECT COALESCE(SUM(seconds), 0.0) FROM listens WHERE path = ?1", [path_str(path)], |r| r.get(0)).unwrap()
+    }
+
+    /// A backup before `follow`. One for a whole move: a big one is noticed a part at a time.
+    pub fn backup_before_moving(&self, dir: &Path) -> Result<()> {
+        let to = dir.join("library.moved.bak");
+        let there = std::fs::metadata(&to).ok().filter(|m| m.is_file() && m.len() > 0).and_then(|m| m.modified().ok());
+        if !there.is_some_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() < 600)) {
+            std::fs::rename(self.copy_beside(&to)?, &to)?;
+        }
+        Ok(())
+    }
+
+    /// Everything the listener gave a song goes along to where it is now: (from, to). All or nothing.
+    pub fn follow(&mut self, moved: &[(PathBuf, PathBuf)]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for (from, to) in moved {
+            let both = [path_str(from), path_str(to)];
+            tx.execute("UPDATE OR IGNORE liked SET path = ?2 WHERE path = ?1", [&both[0], &both[1]])?;
+            tx.execute("DELETE FROM liked WHERE path = ?1", [&both[0]])?;
+            // Counts it has already are its own: nothing is added to them.
+            let own: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM plays WHERE path = ?1) OR EXISTS (SELECT 1 FROM play_events WHERE path = ?1) OR EXISTS (SELECT 1 FROM listens WHERE path = ?1)", [&both[1]], |r| r.get(0))?;
+            if !own {
+                for table in ["plays", "play_events", "listens"] {
+                    tx.execute(&format!("UPDATE {table} SET path = ?2 WHERE path = ?1"), [&both[0], &both[1]])?;
+                }
+            }
+            tx.execute("UPDATE OR IGNORE lyrics SET path = ?2 WHERE path = ?1", [&both[0], &both[1]])?;
+            tx.execute("DELETE FROM marks WHERE path = ?1", [&both[0]])?;
+        }
+        let lists: Vec<(i64, String)> = tx.prepare("SELECT id, items FROM playlists")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        for (id, items) in lists {
+            let mut paths: Vec<PathBuf> = items.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
+            if follow_items(&mut paths, moved) {
+                tx.execute("UPDATE playlists SET items = ?2 WHERE id = ?1", params![id, paths.iter().map(|p| path_str(p) + "\n").collect::<String>()])?;
+            }
+        }
+        Ok(tx.commit()?)
     }
 
     pub fn peaks(&self, path: &Path) -> Option<Vec<u8>> {

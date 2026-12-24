@@ -35,6 +35,7 @@ fn title(kind: Kind) -> &'static str {
         Kind::Daily => "Daily backup",
         Kind::Older => "Older backup",
         Kind::Before => "In use before you went back to a backup",
+        Kind::Moved => "Before songs were found in another folder",
         Kind::Emptied => "Set aside, as it had no listening in it",
     }
 }

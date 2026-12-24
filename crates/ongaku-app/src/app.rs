@@ -1426,6 +1426,17 @@ impl App {
         for m in msgs {
             match m {
                 LibMsg::Progress { done, total } => self.scanning = Some((done, total)),
+                LibMsg::Moved(moved) => {
+                    let to: std::collections::HashMap<&PathBuf, &PathBuf> = moved.iter().map(|(a, b)| (a, b)).collect();
+                    let mut order: Vec<PathBuf> = self.liked_order.iter().map(|p| to.get(p).map_or(p, |n| *n).clone()).collect();
+                    let mut seen = HashSet::new();
+                    order.retain(|p| seen.insert(p.clone()));
+                    self.liked = order.iter().cloned().collect();
+                    self.liked_order = order;
+                    for p in &mut self.playlists {
+                        crate::store::follow_items(&mut p.items, &moved);
+                    }
+                }
                 LibMsg::Unread(u) => {
                     if let Some(s) = self.store.as_ref().filter(|_| u.kept.is_none()) {
                         s.hold();
