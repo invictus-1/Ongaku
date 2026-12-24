@@ -196,6 +196,8 @@ pub struct App {
     place_saved: Instant,
     /// The order before shuffling, to go back to.
     unshuffled: Vec<PathBuf>,
+    /// Songs found again elsewhere, until the library with them in it arrives: from, to.
+    moved: std::collections::HashMap<PathBuf, PathBuf>,
     /// Something has been heard since the queue was last started over.
     heard: bool,
     /// The volume to unmute to.
@@ -504,6 +506,7 @@ impl App {
             saved_queue: None,
             place_saved: Instant::now(),
             unshuffled: Vec::new(),
+            moved: Default::default(),
             heard: false,
             unmute: 0.8,
             cover_job: None,
@@ -1436,6 +1439,8 @@ impl App {
                     for p in &mut self.playlists {
                         crate::store::follow_items(&mut p.items, &moved);
                     }
+                    crate::store::follow_items(&mut self.unshuffled, &moved);
+                    self.moved.extend(moved);
                 }
                 LibMsg::Unread(u) => {
                     if let Some(s) = self.store.as_ref().filter(|_| u.kept.is_none()) {
@@ -1615,30 +1620,17 @@ impl App {
         let (reading, playing) = (self.book_index().map(|b| (b, self.place(b))), self.status.state);
         let old = std::mem::replace(&mut self.lib, new);
         self.carry_books(&old, reading, playing);
-        let map = |i: usize| old.tracks.get(i).and_then(|t| self.lib.find(&t.path));
+        let moved = std::mem::take(&mut self.moved);
         if !old.tracks.is_empty() {
-            let mut q = Vec::with_capacity(self.queue.len());
-            let mut pos = None;
-            for (k, &i) in self.queue.iter().enumerate() {
-                if let Some(n) = map(i) {
-                    if self.qpos == Some(k) {
-                        pos = Some(q.len());
-                    }
-                    q.push(n);
-                }
-            }
-            let lost = q.len() < self.queue.len();
-            let before = self.qpos.unwrap_or(0);
-            // Songs gone from before the one playing: the player's numbers would no longer be these.
-            let kept = (0..before.min(self.queue.len())).filter(|&k| map(self.queue[k]).is_some()).count();
-            let shifted = self.qpos.is_some() && (pos != self.qpos || kept != before);
-            self.queue = q;
-            self.qpos = pos;
-            if lost && shifted && self.book.is_none() {
+            let c = carry_queue(&self.queue, self.qpos, &old, &self.lib, &moved);
+            let lost = c.queue.len() < self.queue.len();
+            self.queue = c.queue;
+            self.qpos = c.pos;
+            if lost && c.shifted && self.book.is_none() {
                 // The song playing is gone too: on with the one after it.
-                let (at, secs) = if pos.is_some() { (kept, self.status.position) } else { (kept.min(self.queue.len().saturating_sub(1)), 0.0) };
+                let (at, secs) = if c.pos.is_some() { (c.kept, self.status.position) } else { (c.kept.min(self.queue.len().saturating_sub(1)), 0.0) };
                 self.qpos = (!self.queue.is_empty()).then_some(at);
-                let paths = self.queue.iter().map(|&i| self.lib.tracks[i].path.clone()).collect();
+                let paths = self.queue_paths();
                 if self.status.state == State::Playing && !self.queue.is_empty() {
                     self.player.set_queue(paths, at);
                     if secs > 0.0 {
@@ -1647,8 +1639,12 @@ impl App {
                 } else {
                     self.player.set_queue_paused(paths, at, secs);
                 }
-            } else if lost && self.book.is_none() {
-                self.player.edit_queue(self.queue.iter().map(|&i| self.lib.tracks[i].path.clone()).collect());
+            } else if let (true, true, None, Some(at), None) = (c.followed, self.status.state != State::Playing, self.status.duration, self.qpos, &self.book) {
+                // Waiting since the start and not heard yet: it was looked for where it no longer is.
+                self.player.set_queue_paused(self.queue_paths(), at, self.status.position);
+            } else if (lost || c.followed) && self.book.is_none() {
+                // The one being heard goes on from the file it has open.
+                self.player.edit_queue(self.queue_paths());
             }
             let fix = |v: View| -> View {
                 match v {
@@ -1672,6 +1668,8 @@ impl App {
         if !self.restored {
             self.restore_session();
             self.restored = true;
+        } else if !moved.is_empty() {
+            self.save_session();
         }
         self.play_opened(false);
     }
@@ -2108,6 +2106,38 @@ const AGAIN: Duration = Duration::from_secs(10);
 const LIVE_FRAME: Duration = Duration::from_micros(16_600);
 
 /// A number below `n` from the clock.
+/// The queue by a new library (see `carry_queue`).
+struct Carried {
+    queue: Vec<usize>,
+    /// Where the song that was playing is now.
+    pos: Option<usize>,
+    /// How many before it are still there.
+    kept: usize,
+    /// The player's numbers no longer fit.
+    shifted: bool,
+    /// Songs in it were moved, and stay by their new paths.
+    followed: bool,
+}
+
+/// The same songs in the new library, each at its place; those no longer there drop out.
+fn carry_queue(queue: &[usize], qpos: Option<usize>, old: &Library, new: &Library, moved: &std::collections::HashMap<PathBuf, PathBuf>) -> Carried {
+    let mut c = Carried { queue: Vec::with_capacity(queue.len()), pos: None, kept: 0, shifted: false, followed: false };
+    let before = qpos.unwrap_or(0);
+    for (k, t) in queue.iter().enumerate().filter_map(|(k, &i)| Some((k, old.tracks.get(i)?))) {
+        let to = moved.get(&t.path);
+        let Some(n) = to.and_then(|p| new.find(p)).or_else(|| new.find(&t.path)) else { continue };
+        c.followed |= to.is_some();
+        if qpos == Some(k) {
+            c.pos = Some(c.queue.len());
+        }
+        c.kept += (k < before) as usize;
+        c.queue.push(n);
+    }
+    // Songs gone from before the one playing: the player's numbers would no longer be these.
+    c.shifted = qpos.is_some() && (c.pos != qpos || c.kept != before);
+    c
+}
+
 pub(crate) fn random(n: usize) -> usize {
     let x = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as u64 ^ d.as_secs()).unwrap_or(7);
     (x.wrapping_mul(0x9E3779B97F4A7C15) >> 33) as usize % n.max(1)
@@ -3070,5 +3100,37 @@ Name=Rainy evening
         }
         self.selftest = Some(st);
         ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lib(paths: &[&str]) -> Library {
+        let tracks = paths.iter().map(|p| crate::library::Track { path: p.into(), title: (*p).into(), ..Default::default() }).collect();
+        crate::library::build(vec![], tracks, &Default::default(), &Default::default())
+    }
+
+    #[test]
+    fn moved_songs_keep_their_place_in_the_queue() {
+        let old = lib(&[r"D:\M\a.mp3", r"D:\M\b.mp3", r"D:\M\c.mp3", r"D:\M\d.mp3"]);
+        let queue: Vec<usize> = ["d", "b", "a", "c", "b"].iter().map(|n| old.find(std::path::Path::new(&format!(r"D:\M\{n}.mp3"))).unwrap()).collect();
+        let names = |l: &Library, q: &[usize]| q.iter().map(|&i| l.tracks[i].path.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        // All of them, to another drive, while the third one plays.
+        let new = lib(&[r"E:\N\a.mp3", r"E:\N\b.mp3", r"E:\N\c.mp3", r"E:\N\d.mp3"]);
+        let moved = ["a", "b", "c", "d"].iter().map(|n| (format!(r"D:\M\{n}.mp3").into(), format!(r"E:\N\{n}.mp3").into())).collect();
+        let c = carry_queue(&queue, Some(2), &old, &new, &moved);
+        assert_eq!(names(&new, &c.queue), [r"E:\N\d.mp3", r"E:\N\b.mp3", r"E:\N\a.mp3", r"E:\N\c.mp3", r"E:\N\b.mp3"]);
+        assert_eq!((c.pos, c.shifted, c.followed), (Some(2), false, true));
+        // Only the one playing, renamed; another one before it is gone for good.
+        let new = lib(&[r"D:\M\z.mp3", r"D:\M\b.mp3", r"D:\M\c.mp3"]);
+        let moved = [(r"D:\M\a.mp3".into(), r"D:\M\z.mp3".into())].into();
+        let c = carry_queue(&queue, Some(2), &old, &new, &moved);
+        assert_eq!(names(&new, &c.queue), [r"D:\M\b.mp3", r"D:\M\z.mp3", r"D:\M\c.mp3", r"D:\M\b.mp3"]);
+        assert_eq!((c.pos, c.kept, c.shifted), (Some(1), 1, true));
+        // Nothing moved: nothing to tell the player.
+        let c = carry_queue(&queue, Some(2), &old, &old, &Default::default());
+        assert_eq!((c.queue, c.pos, c.shifted, c.followed), (queue, Some(2), false, false));
     }
 }

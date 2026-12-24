@@ -357,6 +357,31 @@ fn queue_edits_reach_songs_already_read_ahead() {
     }
 }
 
+/// The files of a queue go to another folder while its first song waits.
+#[test]
+fn a_queue_that_was_moved_plays_on_without_a_gap() {
+    let sig = signal(RATE as usize * 3);
+    let dir = temp_dir("moved");
+    let paths = split(&dir, &sig, &[RATE as usize, RATE as usize * 2]);
+    let to = dir.join("elsewhere");
+    let there: Vec<PathBuf> = paths.iter().map(|p| to.join(p.file_name().unwrap())).collect();
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let player = Player::with_backend(Backend::Capture(tx)).unwrap();
+    player.set_queue_paused(paths.clone(), 0, 0.0);
+    std::thread::sleep(Duration::from_millis(200));
+    std::fs::create_dir_all(&to).unwrap();
+    for (a, b) in paths.iter().zip(&there) {
+        std::fs::rename(a, b).unwrap();
+    }
+    player.edit_queue(there);
+    player.play();
+    while !matches!(player.events().recv_timeout(Duration::from_secs(10)).expect("playback stalled"), Event::QueueEnded { failed: false }) {}
+    drop(player);
+    let out: Vec<f32> = rx.try_iter().flatten().collect();
+    assert!(out == sig, "{} of {} samples", out.len(), sig.len());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn repeat_one_starts_the_song_again() {
     let dir = temp_dir("repeat");
