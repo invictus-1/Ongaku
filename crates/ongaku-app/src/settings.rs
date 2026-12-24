@@ -403,6 +403,8 @@ pub fn note(msg: String) {
 
 fn joined(before: Option<String>, msg: String) -> String {
     match before {
+        // The settings are read twice at a start, and say the same both times.
+        Some(before) if before.lines().any(|l| l == msg) => before,
         Some(before) => format!("{before}\n{msg}"),
         None => msg,
     }
@@ -494,9 +496,16 @@ impl Settings {
 
     pub fn load_from(dir: &Path) -> Self {
         let json = dir.join("settings.json");
+        // The last file that read well, for when this one is damaged or gone.
+        let prev = dir.join("settings.json.prev");
+        let before = || std::fs::read(&prev).ok().and_then(|b| serde_json::from_slice::<Settings>(&b).ok());
         let bytes = match read_patiently(&json) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(s) = before() {
+                    note("The settings file was gone, so Ongaku uses the settings from its start before.".into());
+                    return s.clean();
+                }
                 return std::fs::read_to_string(dir.join("settings.txt")).map_or_else(|_| Self::default(), |t| Self::from_txt(&t));
             }
             Err(e) => {
@@ -507,10 +516,10 @@ impl Settings {
             }
         };
         let text = String::from_utf8_lossy(&bytes);
-        // The last file that read well, for when this one is damaged.
-        let prev = dir.join("settings.json.prev");
         if let Ok(s) = serde_json::from_str::<Settings>(&text) {
-            if std::fs::read(&prev).ok().as_ref() != Some(&bytes) {
+            // One that names no folders says less than a copy that does.
+            let folders = |s: &Settings| !s.roots.is_empty() || !s.book_roots.is_empty();
+            if std::fs::read(&prev).ok().as_ref() != Some(&bytes) && (folders(&s) || !before().is_some_and(|b| folders(&b))) {
                 let _ = write_whole(&prev, &bytes);
             }
             return s.clean();
@@ -524,7 +533,7 @@ impl Settings {
                 note(format!("Part of settings.json couldn't be read ({}), so that part is back to its defaults. The file as it was is in settings.json.bad.", dropped.join(", ")));
                 s.clean()
             }
-            None if let Some(s) = std::fs::read(&prev).ok().and_then(|b| serde_json::from_slice::<Settings>(&b).ok()) => {
+            None if let Some(s) = before() => {
                 note("settings.json was damaged, so Ongaku uses the settings from its start before. The damaged file is in settings.json.bad.".into());
                 s.clean()
             }
@@ -638,6 +647,47 @@ mod tests {
         std::fs::write(dir.join("settings.json"), "{ roots: oops").unwrap();
         assert_eq!(Settings::load_from(&dir).roots, Vec::<PathBuf>::new());
         assert!(dir.join("settings.json").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The file went (a cleaning program, a crash while a sync program moved it); the copy didn't.
+    #[test]
+    fn a_missing_file_gives_way_to_its_copy() {
+        let dir = temp("missing");
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = Settings { roots: vec![PathBuf::from("D:/Music")], ..Settings::default() };
+        good.save_to(&dir);
+        Settings::load_from(&dir);
+        std::fs::remove_file(dir.join("settings.json")).unwrap();
+        for _ in 0..2 {
+            assert_eq!(Settings::load_from(&dir).roots, good.roots);
+        }
+        let copy = std::fs::read(dir.join("settings.json.prev")).unwrap();
+        assert_eq!(serde_json::from_slice::<Settings>(&copy).unwrap().roots, good.roots);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_message_is_told_once() {
+        let mut said = None;
+        for m in ["one", "two", "one"] {
+            said = Some(joined(said, m.into()));
+        }
+        assert_eq!(said.unwrap(), "one\ntwo");
+    }
+
+    /// A settings file without folders, whatever made it, is no reason to forget the ones the copy has.
+    #[test]
+    fn the_copy_is_never_replaced_by_less() {
+        let dir = temp("less");
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = Settings { roots: vec![PathBuf::from("D:/Music")], ..Settings::default() };
+        good.save_to(&dir);
+        Settings::load_from(&dir);
+        Settings::default().save_to(&dir);
+        assert!(Settings::load_from(&dir).roots.is_empty());
+        std::fs::write(dir.join("settings.json"), [0u8; 300]).unwrap();
+        assert_eq!(Settings::load_from(&dir).roots, good.roots);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
