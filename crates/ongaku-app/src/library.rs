@@ -323,7 +323,7 @@ fn run_in(mut store: Store, dir: &Path, roots: Vec<PathBuf>, spec: BookSpec, tx:
     let mut silent: Vec<PathBuf> = Vec::new();
     let mut all_roots = roots.clone();
     all_roots.extend(spec.roots.iter().filter(|r| !roots.iter().any(|m| r.starts_with(m))).cloned());
-    for r in &all_roots {
+    for r in all_roots.iter().take_while(|_| !stop.load(Ordering::Relaxed)) {
         walk(r, &mut files, &mut silent);
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -354,6 +354,7 @@ fn run_in(mut store: Store, dir: &Path, roots: Vec<PathBuf>, spec: BookSpec, tx:
                     let (done, seen) = (&done, &seen);
                     s.spawn(move || {
                         part.iter()
+                            .take_while(|_| !stop.load(Ordering::Relaxed))
                             .filter_map(|f| {
                                 // A tag reader that panics on a broken file costs that one
                                 // file its tags, not the rest of the batch.
@@ -380,6 +381,10 @@ fn run_in(mut store: Store, dir: &Path, roots: Vec<PathBuf>, spec: BookSpec, tx:
                 read.extend(h.join().unwrap_or_default());
             }
         });
+    }
+    // Another reading has begun, by newer choices: what this one saw is no longer asked for.
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
     }
     let changed = read.len() + removed.len();
     let added = read.iter().filter(|t| !seen.contains_key(&t.path)).count();
@@ -1224,6 +1229,15 @@ mod tests {
         std::fs::remove_file(&bak).unwrap();
         scan(&dir, &music, true, false);
         assert!(bak.is_file(), "a quiet look that found nothing new");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_scan_that_was_stopped_changes_nothing() {
+        let (dir, music) = scanned("stopped");
+        std::fs::remove_file(music.join("000.mp3")).unwrap();
+        scan(&dir, &music, false, true);
+        assert_eq!(Store::open_at(&dir.join("library.db")).unwrap().tracks().unwrap().len(), 300);
         let _ = std::fs::remove_dir_all(dir);
     }
 
