@@ -223,6 +223,7 @@ fn take_chosen(dir: &Path) -> Option<String> {
             Ok(kept) => done(kept),
             Err(e) => {
                 log::warn!("the chosen backup: {e:#}");
+                note(Problem::LibraryOpen, e.downcast_ref::<std::io::Error>().map_or(Detail::None, Detail::from));
                 remove_library(&dir.join("library.part"));
                 "The library you chose couldn't be used, so nothing was changed.".into()
             }
@@ -235,6 +236,7 @@ fn take_chosen(dir: &Path) -> Option<String> {
 fn put_chosen(dir: &Path, name: &str, stamp: &str) -> Result<Option<String>> {
     anyhow::ensure!(kind_of(name).is_some(), "not one of the backups");
     let (file, part, from) = (dir.join("library.db"), dir.join("library.part"), dir.join(name));
+    let_go(&file, std::time::Duration::from_secs(10))?;
     let fullest = backups(dir).iter().chain([&file, &from]).filter_map(|f| Kept::of(f)).map(|k| k.heard).max().unwrap_or(0);
     // A copy beside the library, tried whole, before anything is moved.
     remove_library(&part);
@@ -254,8 +256,10 @@ fn put_chosen(dir: &Path, name: &str, stamp: &str) -> Result<Option<String>> {
     anyhow::ensure!(well == "ok" && s.kept().is_some(), "it is damaged");
     s.write_down(&Change::State(CHOSEN.into(), stamp.into()))?;
     s.write_down(&Change::State(CHOSEN_OVER.into(), fullest.to_string()))?;
+    let busy: i64 = s.db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
     s.db.close().map_err(|(_, e)| e)?;
-    anyhow::ensure!(!dir.join("library.part-wal").exists(), "its journal is still beside it");
+    // All of it is in the one file now. An empty journal that something still looks at holds nothing.
+    anyhow::ensure!(busy == 0 && std::fs::metadata(dir.join("library.part-wal")).map_or(0, |m| m.len()) == 0, "its journal is still beside it");
     // The library that goes takes its journal in first, so one file is all of it.
     if file.is_file() {
         drop(Store::open_at(&file));
@@ -263,6 +267,29 @@ fn put_chosen(dir: &Path, name: &str, stamp: &str) -> Result<Option<String>> {
     let kept = free_name(dir, "before")?;
     place_library(dir, &kept, Some(&part))?;
     Ok(dir.join(&kept).is_file().then_some(kept))
+}
+
+/// Waits until no program has the library open. The Ongaku that made room for this one may take
+/// seconds to be gone altogether, and until then its library can't be moved.
+fn let_go(file: &Path, limit: std::time::Duration) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x1_0000;
+    let since = std::time::Instant::now();
+    for end in ["", "-wal", "-shm"] {
+        let mut name = file.as_os_str().to_owned();
+        name.push(end);
+        // Asks for what moving it needs. Shared with everybody, so nobody is kept out meanwhile.
+        while let Err(e) = std::fs::OpenOptions::new().access_mode(DELETE).share_mode(7).open(&name) {
+            if !matches!(e.raw_os_error(), Some(32 | 33)) {
+                break;
+            }
+            if since.elapsed() > limit {
+                return Err(e);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    Ok(())
 }
 
 /// Which backup took the library's place.
@@ -2265,6 +2292,39 @@ mod tests {
         remove_library(&dir.join("library.db"));
         Store::open_at(&dir.join("library.db")).unwrap().set_liked(Path::new("new"), true);
         assert!(Store::open_or_repair(&dir).1.unwrap().contains("had lost its listening"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The Ongaku that was asked for it still has the library open for a while when the next one starts.
+    /// Nothing was ever played, and the backup is a plain copy of a library, journal mode and all.
+    #[test]
+    fn a_choice_waits_until_the_last_ongaku_let_go() {
+        let dir = std::env::temp_dir().join(format!("ongaku-letgo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Store::open_or_repair(&dir).0.unwrap();
+        s.set_liked(Path::new("a"), true);
+        s.set_liked(Path::new("b"), true);
+        drop(s);
+        std::fs::copy(dir.join("library.db"), dir.join("library.older.bak")).unwrap();
+        let last = Store::open_or_repair(&dir).0.unwrap();
+        last.set_liked(Path::new("a"), false);
+        assert_eq!(shelf(&dir).len(), 2);
+        choose(&dir, "library.older.bak").unwrap();
+        let going = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            drop(last);
+        });
+        let (s, said) = Store::open_or_repair(&dir);
+        going.join().unwrap();
+        assert_eq!(said.unwrap(), "Ongaku uses the library you chose. The one before it is kept as library.before.db, under Settings › Library › Backups.");
+        assert_eq!(s.unwrap().kept(), Some(Kept { heard: 0, made: 2 }));
+        assert_eq!(Kept::of(&dir.join("library.before.db")), Some(Kept { heard: 0, made: 1 }));
+        // One that never lets go is not waited for forever.
+        let s = Store::open_at(&dir.join("library.db")).unwrap();
+        assert_eq!(let_go(&dir.join("library.db"), std::time::Duration::from_millis(100)).unwrap_err().raw_os_error(), Some(32));
+        drop(s);
+        assert!(let_go(&dir.join("library.db"), std::time::Duration::ZERO).is_ok());
         let _ = std::fs::remove_dir_all(dir);
     }
 
