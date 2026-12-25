@@ -347,6 +347,8 @@ fn a_card_covers_what_is_under_it() {
     assert!(!under.is_empty(), "nothing is under it");
     for id in under {
         assert!(!t.0.nodes.iter().any(|n| n.0 == id), "{:?}", t.node(id));
+        d.press(id);
+        assert!(d.app.view == View::Albums && d.app.updates.card.is_some() && d.app.queue.is_empty());
     }
     let later = t.get(Role::Button, tr("Later")).0;
     let t = d.press(later);

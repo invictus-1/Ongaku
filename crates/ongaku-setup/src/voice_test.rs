@@ -85,7 +85,7 @@ fn enter_presses_only_what_has_the_keyboard() {
     let options = d.told().get(Role::Button, tr("Install options")).0;
     d.told_after(vec![request(options, Action::Focus, None)]);
     d.enter();
-    assert!(d.app.screen == Screen::Options, "{:?}", d.app.screen);
+    assert!(d.app.screen == Screen::Options && d.app.job.is_none(), "{:?}", d.app.screen);
     // With nothing chosen it installs, as before.
     let mut d = Desk::new(Mode::Install);
     d.told();
