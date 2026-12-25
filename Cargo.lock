@@ -1623,7 +1623,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "ongaku-app"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -1649,7 +1649,7 @@ dependencies = [
 
 [[package]]
 name = "ongaku-engine"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -1664,7 +1664,7 @@ dependencies = [
 
 [[package]]
 name = "ongaku-media"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "windows",
@@ -1673,11 +1673,11 @@ dependencies = [
 
 [[package]]
 name = "ongaku-problems"
-version = "0.8.0"
+version = "0.9.0"
 
 [[package]]
 name = "ongaku-setup"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "eframe",
  "egui",
@@ -1692,7 +1692,7 @@ dependencies = [
 
 [[package]]
 name = "ongaku-words"
-version = "0.8.0"
+version = "0.9.0"
 
 [[package]]
 name = "opusic-sys"
