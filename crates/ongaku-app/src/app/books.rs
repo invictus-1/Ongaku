@@ -2,6 +2,7 @@
 //! its speed and its bookmarks; the sleep timer; the Audiobooks and Bookmarks pages; the player
 //! bar's book mode. Everything here is book-toned and set in the serif.
 
+use ongaku_words::{count, fill, key, tr};
 use std::time::{Duration, Instant};
 
 use egui::{Color32, FontFamily, FontId, Pos2, Rect, Sense, Ui, UiBuilder, pos2, vec2};
@@ -10,14 +11,14 @@ use ongaku_media::{Playback, Track as MediaTrack};
 
 use super::{App, Undo, View};
 use crate::art::Size;
-use crate::library::{clock, count};
+use crate::library::{clock};
 use crate::store::{BookState, Bookmark};
 use crate::theme::{self, SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6, Theme, alpha};
 use crate::ui::{self as w, GlassSource};
 
 pub(crate) const SPEEDS: [f32; 7] = [0.8, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
 /// Sleep choices: minutes, 0 for off, `u32::MAX` for the end of the chapter.
-const SLEEPS: [(&str, u32); 6] = [("Off", 0), ("15 m", 15), ("30 m", 30), ("45 m", 45), ("60 m", 60), ("End of chapter", u32::MAX)];
+const SLEEPS: [(&str, u32); 6] = [(key("Off"), 0), ("", 15), ("", 30), ("", 45), ("", 60), (key("End of chapter"), u32::MAX)];
 /// A jump further than this offers "Back to …".
 const FAR: f64 = 60.0;
 /// How often the place is saved while playing.
@@ -64,16 +65,25 @@ pub(crate) fn now_secs() -> i64 {
 
 /// The design's `fmtLeft`: "<1 m left", "16 m left", "6 h 40 m left".
 pub(crate) fn fmt_left(secs: f64) -> String {
+    fill("{time} left", &[("time", &brief(secs))])
+}
+
+/// "<1 m", "16 m", "6 h 40 m".
+fn brief(secs: f64) -> String {
     let s = secs.max(0.0).round() as u64;
     if s < 60 {
-        return "<1 m left".into();
+        return tr("<1 m").into();
     }
     let (h, m) = (s / 3600, s % 3600 / 60);
-    if h > 0 { format!("{h} h {m} m left") } else { format!("{m} m left") }
+    if h > 0 { fill("{h} h {m} m", &[("h", &h), ("m", &m)]) } else { fill("{m} m", &[("m", &m)]) }
 }
 
 pub(crate) fn fmt_speed(s: f32) -> String {
-    format!("{}×", (s * 100.0).round() / 100.0)
+    {
+        let s = ((s * 100.0).round() / 100.0).to_string();
+        let digits = s.split_once('.').map_or(0, |p| p.1.len());
+        format!("{}×", ongaku_words::decimal(s.parse().unwrap_or(1.0), digits))
+    }
 }
 
 /// "Today", "Yesterday", "3 days ago", "2 weeks ago", "5 months ago".
@@ -82,12 +92,12 @@ fn when(at: i64) -> String {
     let day = |t: i64| (t + local_offset()).div_euclid(86_400);
     let days = (day(now_secs()) - day(at)).max(0);
     match days {
-        0 => "Today".into(),
-        1 => "Yesterday".into(),
-        2..=13 => format!("{days} days ago"),
-        14..=59 => format!("{} weeks ago", days / 7),
-        60..=729 => format!("{} months ago", days / 30),
-        _ => format!("{} years ago", days / 365),
+        0 => tr("Today").into(),
+        1 => tr("Yesterday").into(),
+        2..=13 => count("{n} days ago", days as u64, &[]),
+        14..=59 => count("{n} weeks ago", days as u64 / 7, &[]),
+        60..=729 => count("{n} months ago", days as u64 / 30, &[]),
+        _ => count("{n} years ago", days as u64 / 365, &[]),
     }
 }
 
@@ -109,9 +119,9 @@ fn byline(author: &str, narrator: &str) -> String {
     let narrator = if narrator.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("read by ")) { narrator[8..].trim() } else { narrator };
     match (author.is_empty(), narrator.is_empty()) {
         (_, true) => author.to_string(),
-        (true, false) => format!("Read by {narrator}"),
-        (false, false) if author.eq_ignore_ascii_case(narrator) => format!("{author} · read by the author"),
-        (false, false) => format!("{author} · read by {narrator}"),
+        (true, false) => fill("Read by {name}", &[("name", &narrator)]),
+        (false, false) if author.eq_ignore_ascii_case(narrator) => fill("{author} · read by the author", &[("author", &author)]),
+        (false, false) => fill("{author} · read by {name}", &[("author", &author), ("name", &narrator)]),
     }
 }
 
@@ -284,7 +294,7 @@ impl App {
                 let _ = m.set_playback(Playback::Stopped);
             }
             let title = self.lib.books[b].title.to_string();
-            self.toast(&format!("{title} stopped: the rest couldn't be read. Your place at {} is kept.", clock(at)), None);
+            self.toast(&fill("{title} stopped: the rest couldn't be read. Your place at {time} is kept.", &[("title", &title), ("time", &clock(at))]), None);
             return;
         }
         self.put_state(b, |s| {
@@ -297,7 +307,7 @@ impl App {
             let _ = m.set_playback(Playback::Stopped);
         }
         let title = self.lib.books[b].title.to_string();
-        self.toast(&format!("Finished {title}"), None);
+        self.toast(&fill("Finished {title}", &[("title", &title)]), None);
     }
 
     /// Goes to book second `pos`; `far` offers the way back after a long jump.
@@ -320,7 +330,7 @@ impl App {
         }
         self.status = self.player.status();
         if far && (pos - old).abs() > FAR {
-            let msg = if pos > old { "Jumped ahead" } else { "Jumped back" };
+            let msg = if pos > old { tr("Jumped ahead") } else { tr("Jumped back") };
             self.toast(msg, Some(Undo::Seek(old)));
         }
         self.save_book();
@@ -390,7 +400,7 @@ impl App {
             let choice = sl.choice;
             self.restore_volume();
             self.sleep = Some(Sleep { choice, end: SleepEnd::At(Instant::now() + Duration::from_secs_f64(remaining + 300.0)), faded: false, armed: false });
-            self.toast("Sleep timer: 5 more minutes", None);
+            self.toast(tr("Sleep timer: 5 more minutes"), None);
             return;
         }
         if remaining <= 0.0 {
@@ -398,7 +408,7 @@ impl App {
             self.status = self.player.status();
             self.save_book();
             self.set_sleep(0);
-            self.toast("Paused by the sleep timer", None);
+            self.toast(tr("Paused by the sleep timer"), None);
         } else if remaining < 10.0 {
             self.player.set_volume(self.settings.volume * (remaining / 10.0) as f32);
             if let Some(sl) = &mut self.sleep {
@@ -438,9 +448,9 @@ impl App {
 
     fn sleep_hint(&self) -> String {
         match &self.sleep {
-            None => "Sleep timer".into(),
-            Some(Sleep { end: SleepEnd::Chapter(_), .. }) => "Sleeps at the end of the chapter".into(),
-            Some(Sleep { end: SleepEnd::At(at), .. }) => format!("Sleeps in {}", fmt_left(at.saturating_duration_since(Instant::now()).as_secs_f64()).trim_end_matches(" left")),
+            None => tr("Sleep timer").into(),
+            Some(Sleep { end: SleepEnd::Chapter(_), .. }) => tr("Sleeps at the end of the chapter").into(),
+            Some(Sleep { end: SleepEnd::At(at), .. }) => fill("Sleeps in {time}", &[("time", &brief(at.saturating_duration_since(Instant::now()).as_secs_f64()))]),
         }
     }
 
@@ -462,7 +472,7 @@ impl App {
         if matches!(self.view, View::Shelf) || self.view == View::Book(b) {
             self.mark_edit = Some((id, String::new(), true));
         }
-        self.toast(&format!("Bookmark added at {}", clock(time)), None);
+        self.toast(&fill("Bookmark added at {time}", &[("time", &clock(time))]), None);
     }
 
     /// Saves a bookmark. A new one gets a number, from the library or, while that can't be written,
@@ -499,7 +509,7 @@ impl App {
             s.delete_bookmark(id);
         }
         self.rev += 1;
-        self.toast("Bookmark deleted", Some(Undo::Bookmark(m)));
+        self.toast(tr("Bookmark deleted"), Some(Undo::Bookmark(m)));
     }
 
     pub(crate) fn restore_bookmark(&mut self, mut m: Bookmark) {
@@ -584,7 +594,7 @@ impl App {
             s.set_book_album(key, book);
         }
         self.reload_library(ctx);
-        self.toast(if book { "Moved to Audiobooks" } else { "Moved back to the music" }, None);
+        self.toast(if book { tr("Moved to Audiobooks") } else { tr("Moved back to the music") }, None);
         if book {
             self.go(View::Shelf);
         } else {
@@ -679,7 +689,7 @@ impl App {
         let g = w::line(p, &format!("{secs}"), w::mono((size * 0.36).round()), if resp.hovered() { t.p.ink } else { t.p.ink_muted }, 40.0);
         let gw = g.size().x;
         w::put(p, g, r.center().x - gw / 2.0, r.center().y + size * 0.06);
-        let hint = if fwd { format!("Forward {secs} seconds") } else { format!("Back {secs} seconds") };
+        let hint = if fwd { count("Forward {n} seconds", secs as u64, &[]) } else { count("Back {n} seconds", secs as u64, &[]) };
         resp.on_hover_text(hint).clicked()
     }
 
@@ -720,9 +730,9 @@ impl App {
             if let Some(hp) = resp.hover_pos() {
                 let f = ((hp.x - track.left()) / track.width()).clamp(0.0, 1.0) as f64;
                 let tip = w::line(p, &clock(f * span), w::mono(11.0), t.p.ink, 80.0);
-                let tr = Rect::from_center_size(pos2(hp.x, r.top() - 12.0), tip.size() + vec2(12.0, 4.0));
-                p.rect_filled(tr, theme::RADIUS_XS, t.p.surface_raised);
-                w::put(p, tip, tr.left() + 6.0, tr.center().y);
+                let trk = Rect::from_center_size(pos2(hp.x, r.top() - 12.0), tip.size() + vec2(12.0, 4.0));
+                p.rect_filled(trk, theme::RADIUS_XS, t.p.surface_raised);
+                w::put(p, tip, trk.left() + 6.0, trk.center().y);
             }
         }
         let at = resp.interact_pointer_pos().map(|pp| ((pp.x - track.left()) / track.width()).clamp(0.0, 1.0));
@@ -744,13 +754,13 @@ impl App {
         let t = self.t;
         let n = self.lib.books.len();
         let reading = (0..n).filter(|&b| self.started(b)).count();
-        let sub = if n == 0 { "Nothing on the shelf yet".to_string() } else { format!("{} · {} in progress", count(n, "book", "books"), reading) };
-        let bottom = self.header(ui, inner, "Library", "Audiobooks", &sub, false);
-        let label = "Add audiobook folder";
+        let sub = if n == 0 { tr("Nothing on the shelf yet").to_string() } else { format!("{} · {}", count("{n} books", n as u64, &[]), count("{n} in progress", reading as u64, &[])) };
+        let bottom = self.header(ui, inner, tr("Library"), tr("Audiobooks"), &sub, false);
+        let label = tr("Add audiobook folder");
         let lw = w::line(ui.painter(), label, w::font_sb(14.0), t.p.ink, 400.0).size().x + 32.0 + 26.0;
         let (resp, _) = w::button(ui, &mut self.icons, &t, "add-books", pos2(inner.right() - lw, inner.top() + 24.0), label, Some("plus"), false);
         if resp.clicked()
-            && let Some(dir) = rfd::FileDialog::new().set_title("Add an audiobook folder").pick_folder()
+            && let Some(dir) = rfd::FileDialog::new().set_title(tr("Add an audiobook folder")).pick_folder()
         {
             self.add_book_folder(ui.ctx(), dir);
         }
@@ -796,13 +806,13 @@ impl App {
         w::glass(ui.painter(), src, card, &t, t.c.corner, false);
         let p = ui.painter().clone();
         let x = card.left() + 32.0;
-        w::put(&p, w::line(&p, "Your shelf is empty", serif(24.0), t.p.ink, card.width() - 64.0), x, card.top() + 48.0);
-        let msg = "Choose a folder of audiobooks. Each folder of files, or each .m4b, is one book.";
+        w::put(&p, w::line(&p, tr("Your shelf is empty"), serif(24.0), t.p.ink, card.width() - 64.0), x, card.top() + 48.0);
+        let msg = tr("Choose a folder of audiobooks. Each folder of files, or each .m4b, is one book.");
         w::put(&p, w::line(&p, msg, w::font(14.0), t.p.ink_muted, card.width() - 64.0), x, card.top() + 84.0);
-        let msg2 = "You can also open an album and choose This is an audiobook.";
+        let msg2 = tr("You can also open an album and choose This is an audiobook.");
         w::put(&p, w::line(&p, msg2, w::font(14.0), t.p.ink_muted, card.width() - 64.0), x, card.top() + 106.0);
-        if self.book_button(ui, "books-empty-add", x + 170.0, card.top() + 150.0, 36.0, "Choose folder", Some("folder")).clicked()
-            && let Some(dir) = rfd::FileDialog::new().set_title("Add an audiobook folder").pick_folder()
+        if self.book_button(ui, "books-empty-add", x + 170.0, card.top() + 150.0, 36.0, tr("Choose folder"), Some("folder")).clicked()
+            && let Some(dir) = rfd::FileDialog::new().set_title(tr("Add an audiobook folder")).pick_folder()
         {
             self.add_book_folder(ui.ctx(), dir);
         }
@@ -840,13 +850,13 @@ impl App {
         let wdt = card.right() - pad - x;
         let mut y = art.top();
         let over = if live && self.status.state != State::Stopped {
-            "Now reading"
+            tr("Now reading")
         } else if st.finished {
-            "Finished"
+            tr("Finished")
         } else if st.position > 0.5 {
-            "Continue reading"
+            tr("Continue reading")
         } else {
-            "Not started"
+            tr("Not started")
         };
         w::overline(&p, &t, over, x, y + 7.0);
         y += 14.0 + 8.0;
@@ -854,12 +864,12 @@ impl App {
         y += 34.0;
         w::put(&p, w::line(&p, &by, w::font(14.0), t.p.ink_muted, wdt), x, y + 10.0);
         y += 20.0 + 8.0;
-        let chapter = if chapters > 1 { format!("Chapter {} of {chapters} · {ch_title}", c + 1) } else { ch_title.clone() };
+        let chapter = if chapters > 1 { format!("{} · {ch_title}", fill("Chapter {n} of {total}", &[("n", &(c + 1)), ("total", &chapters)])) } else { ch_title.clone() };
         w::put(&p, w::line(&p, &chapter, serif(15.0), t.p.book_ink, wdt), x, y + 11.0);
         y += 22.0 + 12.0;
         let big = w::line(&p, &clock((dur - pos) / speed), w::mono(28.0), t.p.ink, wdt);
         let br = w::put(&p, big, x, y + 16.0);
-        let note = format!("left at {} · {} in chapter", fmt_speed(st.speed), fmt_left((ch_start + ch_dur - pos) / speed));
+        let note = format!("{} · {}", fill("left at {speed}||the time left at this reading speed", &[("speed", &fmt_speed(st.speed))]), fill("{time} left in chapter", &[("time", &brief((ch_start + ch_dur - pos) / speed))]));
         let mut text_end = y + 34.0;
         if small {
             w::put(&p, w::line(&p, &note, w::font(12.0), t.p.ink_muted, wdt), x, y + 42.0);
@@ -894,7 +904,7 @@ impl App {
             let s = self.skip_secs(true);
             if live { self.book_skip(s) } else { self.book_seek(b, pos + s, false) }
         }
-        let label = "Bookmark";
+        let label = tr("Bookmark");
         let bw = w::line(&p, label, w::font_sb(14.0), t.p.ink, 200.0).size().x + 32.0 + 26.0;
         let bpos = pos2(card.right() - pad - bw, ty - 18.0);
         let bresp = if bpos.x > fwd.right() + 8.0 {
@@ -903,12 +913,12 @@ impl App {
             let r = Rect::from_center_size(pos2(card.right() - pad - 18.0, ty), vec2(36.0, 36.0));
             w::icon_button(ui, &mut self.icons, &t, "bp-mark", r, "bookmark-add", 20.0, false)
         };
-        if bresp.on_hover_text("Add a bookmark here (B)").clicked() {
+        if bresp.on_hover_text(tr("Add a bookmark here (B)")).clicked() {
             self.add_bookmark_at(b, pos);
         }
         let seg = Rect::from_min_size(pos2(bpos.x - 12.0 - 180.0, ty - 16.0), vec2(180.0, 32.0));
         if seg.left() > fwd.right() + 16.0
-            && let Some(i) = w::segmented(ui, &t, "bp-scope", seg, &["Chapter", "Book"], usize::from(self.book_scope))
+            && let Some(i) = w::segmented(ui, &t, "bp-scope", seg, &[tr("Chapter"), tr("Book")], usize::from(self.book_scope))
         {
             self.book_scope = i == 1;
         }
@@ -922,7 +932,7 @@ impl App {
         };
         let chips_x = lx + if small { 64.0 } else { 72.0 + 12.0 };
         let edge = card.right() - pad;
-        name(self, "speed", "Speed", oy);
+        name(self, "speed", tr("Speed"), oy);
         let mut labels: Vec<String> = SPEEDS.iter().map(|&s| fmt_speed(s)).collect();
         let sel = SPEEDS.iter().position(|&s| (s - st.speed).abs() < 0.001);
         if sel.is_none() {
@@ -943,10 +953,10 @@ impl App {
             };
             self.set_book_speed(b, s);
         }
-        let labels: Vec<String> = SLEEPS.iter().map(|s| s.0.to_string()).collect();
+        let labels: Vec<String> = SLEEPS.iter().map(|s| if s.0.is_empty() { fill("{m} m", &[("m", &s.1)]) } else { tr(s.0).to_string() }).collect();
         let sel = Some(self.sleep.as_ref().map_or(0, |s| s.choice));
         let sy = end.y + 36.0;
-        name(self, "moon", "Sleep", sy);
+        name(self, "moon", tr("Sleep||sleep timer"), sy);
         let (hit, mut end) = self.chips(ui, "bp-sleep", chips_x, sy, edge, &labels, sel);
         if let Some(i) = hit {
             if i > 0 && !live {
@@ -975,11 +985,10 @@ impl App {
         reading.sort_by_key(|&b| std::cmp::Reverse(self.book_state(b).last));
         let fresh: Vec<usize> = (0..n).filter(|&b| b != focus && !self.started(b) && !self.book_state(b).finished).collect();
         let done: Vec<usize> = (0..n).filter(|&b| b != focus && self.book_state(b).finished).collect();
-        for (name, list) in [("Continue listening", reading), ("New", fresh), ("Finished", done)] {
+        for (name, list, fold) in [(tr("Continue listening"), reading, false), (tr("New||books not started"), fresh, false), (tr("Finished"), done, true)] {
             if list.is_empty() {
                 continue;
             }
-            let fold = name == "Finished";
             let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), SPACE_5 + 20.0), Sense::hover());
             let p = ui.painter().clone();
             let cy = hr.bottom() - 10.0;
@@ -990,8 +999,8 @@ impl App {
                 let label = format!("{}", list.len());
                 let g = w::line(&p, &label, w::mono(11.0), t.p.ink_faint, 40.0);
                 let gr = w::put(&p, g, o.right() + 8.0, cy);
-                let tr = Rect::from_min_max(pos2(hr.left(), cy - 10.0), pos2(gr.right() + 28.0, cy + 10.0));
-                let resp = ui.interact(tr, ui.scope_id().with("finished-fold"), Sense::click());
+                let trk = Rect::from_min_max(pos2(hr.left(), cy - 10.0), pos2(gr.right() + 28.0, cy + 10.0));
+                let resp = ui.interact(trk, ui.scope_id().with("finished-fold"), Sense::click());
                 w::hover_cursor(ui, &resp);
                 let icon = if self.finished_open { "chevron-down" } else { "chevron-right" };
                 self.icons.paint(ui.ctx(), &p, icon, Rect::from_center_size(pos2(gr.right() + 14.0, cy), vec2(14.0, 14.0)), 14.0, t.p.ink_muted);
@@ -1057,11 +1066,11 @@ impl App {
         let mut act = None;
         if st.finished {
             self.icons.paint(&ctx, &p, "check", Rect::from_center_size(pos2(x + 8.0, fy), vec2(16.0, 16.0)), 16.0, t.p.ok);
-            w::put(&p, w::line(&p, "Finished", w::font_sb(12.0), t.p.ok, wdt), x + 20.0, fy);
+            w::put(&p, w::line(&p, tr("Finished"), w::font_sb(12.0), t.p.ok, wdt), x + 20.0, fy);
         } else {
-            let left = if started { fmt_left((dur - pos) / st.speed as f64) } else { format!("{} · New", fmt_left(dur).trim_end_matches(" left")) };
+            let left = if started { fmt_left((dur - pos) / st.speed as f64) } else { format!("{} · {}", brief(dur), tr("New||a book not started")) };
             w::put(&p, w::line(&p, &left, w::font(12.0), t.p.ink_muted, wdt - 100.0), x, fy);
-            let label = if started { "Resume" } else { "Start" };
+            let label = if started { tr("Resume") } else { tr("Start||a book") };
             if self.book_button(ui, &format!("card-go-{b}"), r.right() - SPACE_3, fy, 28.0, label, Some("play")).clicked() {
                 act = Some(0);
             }
@@ -1072,17 +1081,17 @@ impl App {
         }
         egui::Popup::context_menu(&resp).show(|ui| {
             ui.set_min_width(200.0);
-            if ui.button(if st.finished || started { "Play from the start" } else { "Start" }).clicked() {
+            if ui.button(if st.finished || started { tr("Play from the start") } else { tr("Start||a book") }).clicked() {
                 act = Some(2);
             }
             if st.finished {
-                if ui.button("Mark as not finished").clicked() {
+                if ui.button(tr("Mark as not finished")).clicked() {
                     act = Some(4);
                 }
-            } else if ui.button("Mark as finished").clicked() {
+            } else if ui.button(tr("Mark as finished")).clicked() {
                 act = Some(3);
             }
-            if moved && ui.button("Move back to the music").clicked() {
+            if moved && ui.button(tr("Move back to the music")).clicked() {
                 act = Some(5);
             }
         });
@@ -1092,7 +1101,7 @@ impl App {
             Some(2) => {
                 self.play_book(b, Some(0.0), true);
                 if pos > FAR {
-                    self.toast("Playing from the start", Some(Undo::Seek(pos)));
+                    self.toast(tr("Playing from the start"), Some(Undo::Seek(pos)));
                 }
             }
             Some(3) => {
@@ -1186,7 +1195,7 @@ impl App {
             (bk.chapters.len(), bk.id.clone())
         };
         let head = |p: &egui::Painter, y: f32, name: &str| w::overline(p, &t, name, inner.left() + 4.0, y + 12.0);
-        head(&p, inner.top(), "Chapters");
+        head(&p, inner.top(), tr("Chapters"));
         w::put_right(&p, w::line(&p, &n.to_string(), w::mono(12.0), t.p.ink_faint, 60.0), inner.right() - 4.0, inner.top() + 12.0);
         let marks: Vec<Bookmark> = self.bookmarks.iter().filter(|m| m.book == id).cloned().collect();
         let marks_h = if marks.is_empty() { 72.0 } else { (marks.len() as f32 * (MARK_H + 4.0)).min(3.0 * (MARK_H + 4.0)) };
@@ -1198,14 +1207,14 @@ impl App {
 
         // Bookmarks.
         let by = list.bottom() + SPACE_3;
-        head(&p, by, "Bookmarks");
+        head(&p, by, tr("Bookmarks"));
         let ar = Rect::from_center_size(pos2(inner.right() - 14.0, by + 12.0), vec2(28.0, 28.0));
-        if w::icon_button(ui, &mut self.icons, &t, "panel-mark-add", ar, "bookmark-add", 16.0, false).on_hover_text("Add a bookmark (B)").clicked() {
+        if w::icon_button(ui, &mut self.icons, &t, "panel-mark-add", ar, "bookmark-add", 16.0, false).on_hover_text(tr("Add a bookmark (B)")).clicked() {
             self.add_bookmark_at(b, pos);
         }
         let body = Rect::from_min_max(pos2(inner.left(), by + 24.0 + SPACE_2), inner.max);
         if marks.is_empty() {
-            let msg = "Press B while listening to keep your place.";
+            let msg = tr("Press B while listening to keep your place.");
             w::put(&p, w::line(&p, msg, w::font(13.0), t.p.ink_muted, body.width() - 8.0), body.left() + 4.0, body.top() + 14.0);
             return;
         }
@@ -1233,7 +1242,7 @@ impl App {
             MarkAct::Edit => self.mark_edit = Some((m.id, m.note.clone(), true)),
             MarkAct::Copy => {
                 let done = crate::shell::copy(&clock(m.time));
-                self.toast(if done { "Copied the time" } else { "That didn't work, as another program is using the clipboard. Try again in a moment." }, None);
+                self.toast(if done { tr("Copied the time") } else { tr("That didn't work, as another program is using the clipboard. Try again in a moment.") }, None);
             }
             MarkAct::Delete => self.delete_bookmark(m.id),
         }
@@ -1259,13 +1268,13 @@ impl App {
         let when_r = w::put_right(&p, when_g, more.left() - 2.0, r.top() + SPACE_3 + 8.0);
         let head_y = r.top() + SPACE_3 + 8.0;
         let tg = w::line(&p, &clock(m.time), w::mono(12.0), t.p.book_ink, 100.0);
-        let tr = w::put(&p, tg, x, head_y);
+        let trk = w::put(&p, tg, x, head_y);
         let chapter = {
             let bk = &self.lib.books[b];
             let c = bk.chapter_at(m.time);
-            format!("Ch. {} · {}", c + 1, bk.chapters[c].title)
+            format!("{} · {}", fill("Ch. {n}", &[("n", &(c + 1))]), bk.chapters[c].title)
         };
-        w::put(&p, w::line(&p, &chapter, w::font(12.0), t.p.ink_muted, (when_r.left() - tr.right() - 16.0).max(20.0)), tr.right() + SPACE_2, head_y);
+        w::put(&p, w::line(&p, &chapter, w::font(12.0), t.p.ink_muted, (when_r.left() - trk.right() - 16.0).max(20.0)), trk.right() + SPACE_2, head_y);
         let note_y = head_y + 8.0 + 2.0 + 11.0 + 2.0;
         let note_w = r.right() - SPACE_3 - x;
         let mut out = None;
@@ -1275,7 +1284,7 @@ impl App {
             p.rect_stroke(er, theme::RADIUS_XS, egui::Stroke::new(1.0, t.p.focus), egui::StrokeKind::Inside);
             let eid = egui::Id::unique(("mark-note", m.id));
             let (_, mut text, focus) = self.mark_edit.clone().unwrap_or_default();
-            let edit = egui::TextEdit::singleline(&mut text).id(eid).frame(egui::Frame::NONE).font(serif(15.0)).text_color(t.p.ink).hint_text(egui::RichText::new("Add a note, then Enter").color(t.p.ink_faint));
+            let edit = egui::TextEdit::singleline(&mut text).id(eid).frame(egui::Frame::NONE).font(serif(15.0)).text_color(t.p.ink).hint_text(egui::RichText::new(tr("Add a note, then Enter")).color(t.p.ink_faint));
             let er_in = er.shrink2(vec2(4.0, 2.0));
             let resp = ui.put(er_in, edit);
             if focus {
@@ -1291,7 +1300,7 @@ impl App {
                 self.mark_edit = Some((m.id, text, false));
             }
         } else if m.note.is_empty() {
-            w::put(&p, w::line(&p, "No note", w::font(12.0), t.p.ink_faint, note_w), x, note_y);
+            w::put(&p, w::line(&p, tr("No note"), w::font(12.0), t.p.ink_faint, note_w), x, note_y);
         } else {
             let g = w::line(&p, &m.note, serif(15.0), t.p.ink, note_w);
             let full = g.elided;
@@ -1303,13 +1312,13 @@ impl App {
         let mb = w::icon_button(ui, &mut self.icons, &t, &format!("mark-more-{}", m.id), more, "more", 16.0, false);
         egui::Popup::menu(&mb).show(|ui| {
             ui.set_min_width(180.0);
-            if ui.button("Edit note").clicked() {
+            if ui.button(tr("Edit note")).clicked() {
                 out = Some(MarkAct::Edit);
             }
-            if ui.button("Copy time").clicked() {
+            if ui.button(tr("Copy time")).clicked() {
                 out = Some(MarkAct::Copy);
             }
-            if ui.button("Delete").clicked() {
+            if ui.button(tr("Delete")).clicked() {
                 out = Some(MarkAct::Delete);
             }
         });
@@ -1317,7 +1326,7 @@ impl App {
             out = Some(MarkAct::Jump);
         }
         if !editing {
-            let _ = resp.on_hover_text(format!("Jump to {}", clock(m.time)));
+            let _ = resp.on_hover_text(fill("Jump to {time}", &[("time", &clock(m.time))]));
         }
         out
     }
@@ -1344,8 +1353,8 @@ impl App {
             }
         }
         let total: usize = groups.iter().map(|g| g.1.len()).sum();
-        let sub = format!("{} · {}", count(total, "bookmark", "bookmarks"), count(groups.len(), "book", "books"));
-        let bottom = self.header(ui, inner, "Audiobooks", "Bookmarks", &sub, false);
+        let sub = format!("{} · {}", count("{n} bookmarks", total as u64, &[]), count("{n} books", groups.len() as u64, &[]));
+        let bottom = self.header(ui, inner, tr("Audiobooks"), tr("Bookmarks"), &sub, false);
         let sr = Rect::from_min_size(pos2(inner.right() - 300.0, inner.top() + 24.0), vec2(300.0, 36.0));
         self.mark_search_field(ui, sr);
         let panel = Rect::from_min_max(pos2(inner.left(), bottom + SPACE_5), inner.max);
@@ -1353,7 +1362,7 @@ impl App {
         let body = panel.shrink(SPACE_3);
         if groups.is_empty() {
             let p = ui.painter();
-            let msg = if q.is_empty() { "No bookmarks yet. Press B while a book plays to keep your place." } else { "No bookmarks match." };
+            let msg = if q.is_empty() { tr("No bookmarks yet. Press B while a book plays to keep your place.") } else { tr("No bookmarks match.") };
             w::put(p, w::line(p, msg, w::font(14.0), t.p.ink_muted, body.width() - 24.0), body.left() + 12.0, body.top() + 24.0);
             return;
         }
@@ -1372,8 +1381,8 @@ impl App {
                         let bk = &self.lib.books[*b];
                         (bk.title.to_string(), byline(&bk.author, &bk.narrator))
                     };
-                    let tr = w::put(&p, w::line(&p, &title, serif(17.0), if hresp.hovered() { t.p.book_ink } else { t.p.ink }, hr.width() - 80.0), art.right() + 12.0, hr.top() + 20.0);
-                    w::put(&p, w::line(&p, &by, w::font(12.0), t.p.ink_muted, hr.width() - 80.0), art.right() + 12.0, tr.bottom() + 10.0);
+                    let trk = w::put(&p, w::line(&p, &title, serif(17.0), if hresp.hovered() { t.p.book_ink } else { t.p.ink }, hr.width() - 80.0), art.right() + 12.0, hr.top() + 20.0);
+                    w::put(&p, w::line(&p, &by, w::font(12.0), t.p.ink_muted, hr.width() - 80.0), art.right() + 12.0, trk.bottom() + 10.0);
                     if hresp.clicked() {
                         open = Some(*b);
                     }
@@ -1406,7 +1415,7 @@ impl App {
         self.icons.paint(ui.ctx(), &p, "search", Rect::from_center_size(pos2(sr.left() + 20.0, sr.center().y), vec2(16.0, 16.0)), 16.0, t.p.ink_faint);
         let edit = egui::TextEdit::singleline(&mut self.mark_search)
             .id(id)
-            .hint_text(egui::RichText::new("Search notes and chapters").color(t.p.ink_faint))
+            .hint_text(egui::RichText::new(tr("Search notes and chapters")).color(t.p.ink_faint))
             .frame(egui::Frame::NONE)
             .font(w::font(14.0))
             .text_color(t.p.ink);
@@ -1429,14 +1438,14 @@ impl App {
         self.paint_book_art(ui.ctx(), &p, b, art, theme::RADIUS_XS.min(t.c.corner.max(0.0)));
         let ar = ui.interact(art, ui.scope_id().with("bar-book-art"), Sense::click());
         w::hover_cursor(ui, &ar);
-        if ar.on_hover_text("Go to the book").clicked() {
+        if ar.on_hover_text(tr("Go to the book")).clicked() {
             self.go(View::Book(b));
         }
         let pos = self.book_pos();
         let (title, sub) = {
             let bk = &self.lib.books[b];
             let c = bk.chapter_at(pos);
-            let ch = format!("Ch. {} {}", c + 1, bk.chapters[c].title);
+            let ch = format!("{} {}", fill("Ch. {n}", &[("n", &(c + 1))]), bk.chapters[c].title);
             (bk.title.to_string(), if bk.author.is_empty() { ch } else { format!("{} · {ch}", bk.author) })
         };
         let tx = art.right() + 12.0;
@@ -1444,7 +1453,7 @@ impl App {
         w::put(&p, w::line(&p, &title, serif(15.0), t.p.ink, tw), tx, cy - 9.0);
         w::put(&p, w::line(&p, &sub, w::font(12.0), t.p.ink_muted, tw), tx, cy + 10.0);
         let mr = Rect::from_center_size(pos2(left.right() - 16.0, cy), vec2(32.0, 32.0));
-        if w::icon_button(ui, &mut self.icons, &t, "bar-mark", mr, "bookmark-add", 18.0, false).on_hover_text("Add a bookmark (B)").clicked() {
+        if w::icon_button(ui, &mut self.icons, &t, "bar-mark", mr, "bookmark-add", 18.0, false).on_hover_text(tr("Add a bookmark (B)")).clicked() {
             self.add_bookmark();
         }
     }
@@ -1484,7 +1493,7 @@ impl App {
         let g = w::line(p, &fmt_speed(speed), w::mono(12.0), if on { t.p.book_ink } else if resp.hovered() { t.p.ink } else { t.p.ink_muted }, 60.0);
         let gw = g.size().x;
         w::put(p, g, spd.center().x - gw / 2.0, c.y);
-        if resp.on_hover_text("Speed").clicked() {
+        if resp.on_hover_text(tr("Speed")).clicked() {
             let next = SPEEDS.iter().copied().find(|&s| s > speed + 0.001).unwrap_or(SPEEDS[0]);
             self.set_book_speed(b, next);
         }

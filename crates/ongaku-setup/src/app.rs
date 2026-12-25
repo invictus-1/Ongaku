@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+use ongaku_words::{fill, percent, tr};
 use egui::{Color32, Key, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, pos2, vec2};
 
 use crate::install::{self, Installed, Options, Places, Shared};
@@ -67,9 +68,20 @@ pub fn window_icon() -> egui::IconData {
     egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() }
 }
 
+/// How much room a text takes, in letters: Chinese, Japanese and Korean signs are twice as wide.
+fn room(text: &str) -> usize {
+    text.chars().map(|c| if c >= '\u{1100}' { 2 } else { 1 }).sum()
+}
+
+/// `font` in the largest size, `size` or below, that has `text` on one line of `w`.
+fn fit(p: &egui::Painter, text: &str, font: fn(f32) -> egui::FontId, size: f32, w: f32) -> egui::FontId {
+    let have = p.layout_no_wrap(text.to_string(), font(size), INK).size().x;
+    font(if have > w { (size * w / have * 2.0).floor() / 2.0 } else { size })
+}
+
 /// A longer text between the title and the buttons: small, from the top down.
 fn explain(p: &egui::Painter, text: &str, a: f32, cx: f32, hz: f32) {
-    let size = if text.len() > 400 { 11.5 } else { 12.5 };
+    let size = if room(text) > 400 { 11.5 } else { 12.5 };
     let high = look::galley(p, text, look::font(size), MUTED, 690.0).size().y;
     look::text_c(p, text, look::font(size), alpha(MUTED, a), cx, hz + 72.0 + high / 2.0, 690.0);
 }
@@ -318,8 +330,8 @@ impl Setup {
             p.image(icon.id(), Rect::from_min_size(pos2(full.left() + 16.0, full.top() + 12.0), vec2(18.0, 18.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
         let label = match self.mode {
-            Mode::Install => format!("Ongaku Setup  ·  {}", env!("CARGO_PKG_VERSION")),
-            Mode::Uninstall => "Uninstall Ongaku".to_string(),
+            Mode::Install => format!("{}  ·  {}", tr("Ongaku Setup"), env!("CARGO_PKG_VERSION")),
+            Mode::Uninstall => tr("Uninstall Ongaku").to_string(),
         };
         let g = p.layout_no_wrap(label, look::font(12.5), alpha(MUTED, 0.85));
         p.galley(pos2(full.left() + 42.0, full.top() + 21.0 - g.size().y / 2.0), g, Color32::PLACEHOLDER);
@@ -363,10 +375,10 @@ impl Setup {
             Mode::Install => {
                 look::title(&p, &[("Ongaku", look::display(44.0), INK), ("  音楽", look::display(36.0), WARM)], cx, hz + 48.0, st);
                 let (sub, action) = match &self.existing {
-                    Some(e) if version(&e.version) < version(ver) => (format!("Updates Ongaku {} to {ver}. Your library and settings stay just as they are.", e.version), "Update"),
-                    Some(e) if version(&e.version) == version(ver) => (format!("Ongaku {ver} is already installed. Setup can put a fresh copy in place."), "Reinstall"),
-                    Some(e) => (format!("A newer Ongaku ({}) is installed. This puts {ver} in its place.", e.version), "Install"),
-                    None => ("Music and audiobooks, beautifully played. Ready in a few seconds.".to_string(), "Install"),
+                    Some(e) if version(&e.version) < version(ver) => (fill("Updates Ongaku {old} to {new}. Your library and settings stay just as they are.", &[("old", &e.version), ("new", &ver)]), tr("Update")),
+                    Some(e) if version(&e.version) == version(ver) => (fill("Ongaku {version} is already installed. Setup can put a fresh copy in place.", &[("version", &ver)]), tr("Reinstall")),
+                    Some(e) => (fill("A newer Ongaku ({old}) is installed. This puts {new} in its place.", &[("old", &e.version), ("new", &ver)]), tr("Install")),
+                    None => (tr("Music and audiobooks, beautifully played. Ready in a few seconds.").to_string(), tr("Install")),
                 };
                 let a = ease_out((st - 0.45) / 0.5);
                 look::text_c(&p, &sub, look::font(15.0), alpha(MUTED, a), cx, hz + 92.0, 560.0);
@@ -376,23 +388,24 @@ impl Setup {
                     self.start();
                 }
                 let la = ease_out((st - 0.8) / 0.5);
-                if self.link(ui, "opts", pos2(cx, hz + 196.0), "Install options", la) {
+                if self.link(ui, "opts", pos2(cx, hz + 196.0), tr("Install options"), la) {
                     self.go(Screen::Options);
                 }
             }
             Mode::Uninstall => {
-                look::title(&p, &[("Remove Ongaku", look::display(38.0), INK)], cx, hz + 46.0, st);
+                look::title(&p, &[(tr("Remove Ongaku"), fit(&p, tr("Remove Ongaku"), look::display, 38.0, 700.0), INK)], cx, hz + 46.0, st);
                 let v = self.existing.as_ref().map(|e| format!("Ongaku {}", e.version)).unwrap_or_else(|| "Ongaku".into());
+                let sub = fill("{ongaku} will be removed. Your music and audiobooks are never touched.", &[("ongaku", &v)]);
                 let a = ease_out((st - 0.45) / 0.5);
-                look::text_c(&p, &format!("{v} will be removed. Your music and audiobooks are never touched."), look::font(15.0), alpha(MUTED, a), cx, hz + 88.0, 560.0);
+                look::text_c(&p, &sub, look::font(15.0), alpha(MUTED, a), cx, hz + 88.0, 560.0);
                 let mut data = self.remove_data;
-                self.toggle(ui, "data", "Also remove my library, playlists and settings", &mut data, Rect::from_center_size(pos2(cx, hz + 130.0), vec2(440.0, 34.0)), a);
+                self.toggle(ui, "data", tr("Also remove my library, playlists and settings"), &mut data, Rect::from_center_size(pos2(cx, hz + 130.0), vec2(440.0, 34.0)), a);
                 self.remove_data = data;
                 let b = (st - 0.6) / 0.55;
-                if self.button(ui, "keep", pos2(cx - 100.0, hz + 186.0), 176.0, "Keep Ongaku", false, b) {
+                if self.button(ui, "keep", pos2(cx - 100.0, hz + 186.0), 176.0, tr("Keep Ongaku"), false, b) {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                if self.button(ui, "remove", pos2(cx + 100.0, hz + 186.0), 176.0, "Remove", true, b - 0.1) {
+                if self.button(ui, "remove", pos2(cx + 100.0, hz + 186.0), 176.0, tr("Remove"), true, b - 0.1) {
                     self.start();
                 }
             }
@@ -403,34 +416,34 @@ impl Setup {
         let p = ui.painter().clone();
         let cx = full.center().x;
         let hz = look::horizon(full);
-        look::title(&p, &[("Install options", look::display(30.0), INK)], cx, hz + 30.0, st * 1.4);
+        look::title(&p, &[(tr("Install options"), fit(&p, tr("Install options"), look::display, 30.0, 700.0), INK)], cx, hz + 30.0, st * 1.4);
         let a = ease_out((st - 0.15) / 0.45);
         // The folder.
         let row = Rect::from_center_size(pos2(cx, hz + 74.0), vec2(500.0, 44.0));
         p.rect_filled(row, 12.0, alpha(look::FLOOR, 0.7 * a));
         p.rect_stroke(row, 12.0, Stroke::new(1.0, alpha(INK, 0.12 * a)), StrokeKind::Inside);
-        let lg = p.layout_no_wrap("Install to".into(), look::font(12.0), alpha(FAINT, a));
+        let lg = p.layout_no_wrap(tr("Install to").into(), look::font(12.0), alpha(FAINT, a));
         p.galley(pos2(row.left() + 16.0, row.top() + 6.0), lg, Color32::PLACEHOLDER);
         let path = self.shown_dir();
         let chars: Vec<char> = path.chars().collect();
         let shown: String = if chars.len() > 52 { std::iter::once('…').chain(chars[chars.len() - 51..].iter().copied()).collect() } else { path };
         let pg = p.layout_no_wrap(shown, look::mono(12.5), alpha(INK, a));
         p.galley(pos2(row.left() + 16.0, row.top() + 22.0), pg, Color32::PLACEHOLDER);
-        if self.small_button(ui, "change", Rect::from_center_size(pos2(row.right() - 52.0, row.center().y), vec2(84.0, 28.0)), "Change…", a)
-            && let Some(d) = rfd::FileDialog::new().set_title("Install Ongaku in").set_directory(self.places.dir.parent().unwrap_or(&self.places.dir)).pick_folder()
+        if self.small_button(ui, "change", Rect::from_center_size(pos2(row.right() - 52.0, row.center().y), vec2(84.0, 28.0)), tr("Change…"), a)
+            && let Some(d) = rfd::FileDialog::new().set_title(tr("Install Ongaku in")).set_directory(self.places.dir.parent().unwrap_or(&self.places.dir)).pick_folder()
         {
             self.places.dir = if d.file_name().is_some_and(|n| n.eq_ignore_ascii_case("ongaku")) { d } else { d.join("Ongaku") };
         }
         let mut sm = self.opts.start_menu;
         let mut dk = self.opts.desktop;
-        self.toggle(ui, "sm", "Start menu shortcut", &mut sm, Rect::from_center_size(pos2(cx, hz + 116.0), vec2(500.0, 32.0)), ease_out((st - 0.25) / 0.45));
-        self.toggle(ui, "dk", "Desktop shortcut", &mut dk, Rect::from_center_size(pos2(cx, hz + 148.0), vec2(500.0, 32.0)), ease_out((st - 0.32) / 0.45));
+        self.toggle(ui, "sm", tr("Start menu shortcut"), &mut sm, Rect::from_center_size(pos2(cx, hz + 116.0), vec2(500.0, 32.0)), ease_out((st - 0.25) / 0.45));
+        self.toggle(ui, "dk", tr("Desktop shortcut"), &mut dk, Rect::from_center_size(pos2(cx, hz + 148.0), vec2(500.0, 32.0)), ease_out((st - 0.32) / 0.45));
         self.opts = Options { start_menu: sm, desktop: dk };
         let b = (st - 0.35) / 0.5;
-        if self.button(ui, "back", pos2(cx - 100.0, hz + 192.0), 176.0, "Back", false, b) {
+        if self.button(ui, "back", pos2(cx - 100.0, hz + 192.0), 176.0, tr("Back||to the screen before"), false, b) {
             self.go(Screen::Welcome);
         }
-        if self.button(ui, "go2", pos2(cx + 100.0, hz + 192.0), 176.0, if self.existing.is_some() { "Update" } else { "Install" }, true, b - 0.1) {
+        if self.button(ui, "go2", pos2(cx + 100.0, hz + 192.0), 176.0, if self.existing.is_some() { tr("Update") } else { tr("Install") }, true, b - 0.1) {
             self.start();
         }
     }
@@ -440,11 +453,11 @@ impl Setup {
         let cx = full.center().x;
         let hz = look::horizon(full);
         let title = match (self.mode, &self.existing) {
-            (Mode::Uninstall, _) => "Removing Ongaku",
-            (Mode::Install, Some(_)) => "Updating Ongaku",
-            _ => "Installing Ongaku",
+            (Mode::Uninstall, _) => tr("Removing Ongaku"),
+            (Mode::Install, Some(_)) => tr("Updating Ongaku"),
+            _ => tr("Installing Ongaku"),
         };
-        look::title(&p, &[(title, look::display(32.0), INK)], cx, hz + 44.0, st * 1.3);
+        look::title(&p, &[(title, fit(&p, title, look::display, 32.0, 700.0), INK)], cx, hz + 44.0, st * 1.3);
         let a = ease_out((st - 0.2) / 0.4);
         let step = self.step_text();
         if !step.is_empty() {
@@ -460,7 +473,7 @@ impl Setup {
             look::glow(&p, pos2(fill.right() - 3.0, fill.center().y), 22.0, alpha(SUN[0], 0.55 * a));
             p.circle_filled(pos2(fill.right() - 3.0, fill.center().y), 4.0, alpha(Color32::WHITE, 0.9 * a));
         }
-        let pc = p.layout_no_wrap(format!("{:.0}%", self.shown * 100.0), look::mono(12.0), alpha(FAINT, a));
+        let pc = p.layout_no_wrap(percent(self.shown as f64 * 100.0), look::mono(12.0), alpha(FAINT, a));
         p.galley(pos2(cx - pc.size().x / 2.0, hz + 132.0), pc, Color32::PLACEHOLDER);
         // A little visualizer dancing along the bottom.
         let n = 44;
@@ -482,33 +495,33 @@ impl Setup {
         let hz = look::horizon(full);
         match self.mode {
             Mode::Install => {
-                look::title(&p, &[("Ongaku is ready", look::display(38.0), INK)], cx, hz + 46.0, st * 1.2);
+                look::title(&p, &[(tr("Ongaku is ready"), fit(&p, tr("Ongaku is ready"), look::display, 38.0, 700.0), INK)], cx, hz + 46.0, st * 1.2);
                 let a = ease_out((st - 0.4) / 0.5);
-                let sub = if self.opts.start_menu { "It's in your Start menu whenever you want it. Enjoy the music." } else { "Enjoy the music." };
+                let sub = if self.opts.start_menu { tr("It's in your Start menu whenever you want it. Enjoy the music.") } else { tr("Enjoy the music.") };
                 look::text_c(&p, sub, look::font(15.0), alpha(MUTED, a), cx, hz + 88.0, 560.0);
                 let b = (st - 0.55) / 0.55;
-                if self.button(ui, "close", pos2(cx - 100.0, hz + 150.0), 176.0, "Close", false, b) {
+                if self.button(ui, "close", pos2(cx - 100.0, hz + 150.0), 176.0, tr("Close"), false, b) {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 let enter = ui.input(|i| i.key_pressed(Key::Enter));
-                if self.button(ui, "open", pos2(cx + 100.0, hz + 150.0), 176.0, "Open Ongaku", true, b - 0.1) || (enter && b > 1.0 && self.test.is_none()) {
+                if self.button(ui, "open", pos2(cx + 100.0, hz + 150.0), 176.0, tr("Open Ongaku"), true, b - 0.1) || (enter && b > 1.0 && self.test.is_none()) {
                     match install::launch(&self.places) {
                         Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
-                        Err(e) => self.go(Screen::Failed(format!("Ongaku didn't start ({e})."))),
+                        Err(e) => self.go(Screen::Failed(fill("Ongaku didn't start ({error}).", &[("error", &e)]))),
                     }
                 }
             }
             Mode::Uninstall => {
-                look::title(&p, &[("Ongaku has been removed", look::display(34.0), INK)], cx, hz + 46.0, st * 1.2);
+                look::title(&p, &[(tr("Ongaku has been removed"), fit(&p, tr("Ongaku has been removed"), look::display, 34.0, 700.0), INK)], cx, hz + 46.0, st * 1.2);
                 let a = ease_out((st - 0.4) / 0.5);
-                let sub = if self.remove_data { "Thanks for listening." } else { "Thanks for listening. Your library and settings are kept, in case you come back." };
+                let sub = if self.remove_data { tr("Thanks for listening.") } else { tr("Thanks for listening. Your library and settings are kept, in case you come back.") };
                 let more = !self.left.is_empty();
                 if more {
                     explain(&p, &self.left, a, cx, hz);
                 } else {
                     look::text_c(&p, sub, look::font(15.0), alpha(MUTED, a), cx, hz + 88.0, 560.0);
                 }
-                if self.button(ui, "close", pos2(cx, hz + if more { 184.0 } else { 150.0 }), 176.0, "Close", true, (st - 0.55) / 0.55) {
+                if self.button(ui, "close", pos2(cx, hz + if more { 184.0 } else { 150.0 }), 176.0, tr("Close"), true, (st - 0.55) / 0.55) {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
@@ -519,9 +532,9 @@ impl Setup {
         let p = ui.painter().clone();
         let cx = full.center().x;
         let hz = look::horizon(full);
-        look::title(&p, &[("That didn't work", look::display(34.0), INK)], cx, hz + 44.0, st * 1.2);
+        look::title(&p, &[(tr("That didn't work"), fit(&p, tr("That didn't work"), look::display, 34.0, 700.0), INK)], cx, hz + 44.0, st * 1.2);
         let a = ease_out((st - 0.3) / 0.5);
-        let long = e.len() > 200;
+        let long = room(e) > 200;
         if long {
             explain(&p, e, a, cx, hz);
         } else {
@@ -529,11 +542,11 @@ impl Setup {
         }
         let by = hz + if long { 184.0 } else { 160.0 };
         let b = (st - 0.45) / 0.5;
-        if self.button(ui, "close", pos2(cx - 100.0, by), 176.0, "Close", false, b) {
+        if self.button(ui, "close", pos2(cx - 100.0, by), 176.0, tr("Close"), false, b) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        if self.button(ui, "again", pos2(cx + 100.0, by), 176.0, "Try again", true, b - 0.1) {
-            self.go(if self.mode == Mode::Install && e.contains("Options") { Screen::Options } else { Screen::Welcome });
+        if self.button(ui, "again", pos2(cx + 100.0, by), 176.0, tr("Try again"), true, b - 0.1) {
+            self.go(if self.mode == Mode::Install && install::elsewhere(e) { Screen::Options } else { Screen::Welcome });
         }
     }
 
@@ -557,11 +570,11 @@ impl Setup {
                 p.rect_filled(rr.expand(i as f32 * 2.5), rr.height() / 2.0 + i as f32 * 2.5, alpha(SUN[2], (0.03 + 0.04 * hov) * k));
             }
             look::pill_grad(p, rr, mix(SUN[0], SUN[1], 0.45 - 0.2 * hov), SUN[2], k);
-            look::text_c(p, label, look::font_sb(15.0), alpha(Color32::from_rgb(0x1C, 0x10, 0x33), k), rr.center().x, rr.center().y, w);
+            look::text_c(p, label, fit(p, label, look::font_sb, 15.0, w - 24.0), alpha(Color32::from_rgb(0x1C, 0x10, 0x33), k), rr.center().x, rr.center().y, w);
         } else {
             p.rect_filled(rr, rr.height() / 2.0, alpha(INK, (0.05 + 0.08 * hov) * k));
             p.rect_stroke(rr, rr.height() / 2.0, Stroke::new(1.0, alpha(INK, (0.25 + 0.25 * hov) * k)), StrokeKind::Inside);
-            look::text_c(p, label, look::font_sb(15.0), alpha(INK, k), rr.center().x, rr.center().y, w);
+            look::text_c(p, label, fit(p, label, look::font_sb, 15.0, w - 24.0), alpha(INK, k), rr.center().x, rr.center().y, w);
         }
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -575,7 +588,7 @@ impl Setup {
         let p = ui.painter();
         p.rect_filled(r, r.height() / 2.0, alpha(INK, (0.07 + 0.08 * hov) * a));
         p.rect_stroke(r, r.height() / 2.0, Stroke::new(1.0, alpha(INK, (0.2 + 0.2 * hov) * a)), StrokeKind::Inside);
-        look::text_c(p, label, look::font_sb(13.0), alpha(INK, a), r.center().x, r.center().y, r.width());
+        look::text_c(p, label, fit(p, label, look::font_sb, 13.0, r.width() - 14.0), alpha(INK, a), r.center().x, r.center().y, r.width());
         resp.clicked() && a > 0.6
     }
 
@@ -601,6 +614,9 @@ impl Setup {
         if a <= 0.0 {
             return;
         }
+        // Wider for a long label, so the switch stays beside it.
+        let need = ui.painter().layout_no_wrap(label.to_string(), look::font(14.5), INK).size().x + 88.0;
+        let row = Rect::from_center_size(row.center(), vec2(row.width().max(need).min(720.0), row.height()));
         let resp = ui.interact(row, ui.scope_id().with(id), Sense::click());
         if resp.clicked() && a > 0.6 {
             *on = !*on;

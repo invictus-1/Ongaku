@@ -4,6 +4,7 @@
 //! pointer is elsewhere. Ctrl+M or the expand button brings the full window back where it was,
 //! maximized or full screen if it was.
 
+use ongaku_words::tr;
 use egui::{Pos2, Rect, Sense, Ui, Vec2, ViewportCommand, WindowLevel, pos2, vec2};
 use ongaku_engine::State;
 
@@ -195,31 +196,31 @@ impl App {
             (bk.title.to_string(), ch.title.clone(), pos, bk.duration)
         } else if let Some(cur) = self.current() {
             let (ai, title, artist) = {
-                let tr = &self.lib.tracks[cur];
-                (tr.album_index, tr.title.to_string(), tr.artist.to_string())
+                let trk = &self.lib.tracks[cur];
+                (trk.album_index, trk.title.to_string(), trk.artist.to_string())
             };
             self.paint_art(&ctx, &p, ai, art, radius);
             (title, artist, self.status.position, self.status.duration.unwrap_or(0.0))
         } else {
             p.rect_filled(art, radius, t.p.surface_raised);
-            ("Nothing playing".to_string(), "Ctrl+M for the full window".to_string(), 0.0, 0.0)
+            (tr("Nothing playing").to_string(), tr("Ctrl+M for the full window").to_string(), 0.0, 0.0)
         };
         // Transport on the right, then the expand button.
         let expand = Rect::from_center_size(pos2(win.right() - pad - 16.0, cy), vec2(32.0, 32.0));
-        if w::icon_button(ui, &mut self.icons, &t, "mini-expand", expand, "expand", 18.0, false).on_hover_text("Full window (Ctrl+M)").clicked() {
+        if w::icon_button(ui, &mut self.icons, &t, "mini-expand", expand, "expand", 18.0, false).on_hover_text(tr("Full window (Ctrl+M)")).clicked() {
             self.toggle_mini(&ctx);
             return win.center();
         }
         let pin = Rect::from_center_size(pos2(expand.left() - 4.0 - 16.0, cy), vec2(32.0, 32.0));
         let on = self.settings.mini.on_top;
-        let tip = if on { "On top of other windows: click to let them cover it" } else { "Keep on top of other windows" };
+        let tip = if on { tr("On top of other windows: click to let them cover it") } else { tr("Keep on top of other windows") };
         if w::icon_button(ui, &mut self.icons, &t, "mini-pin", pin, "pin", 16.0, on).on_hover_text(tip).clicked() {
             self.set_mini_on_top(&ctx, !on);
         }
         let tc = pos2(pin.left() - 8.0 - 104.0, cy);
-        let tr = self.transport(ui, tc, false);
+        let trk = self.transport(ui, tc, false);
         let tx = art.right() + 12.0;
-        let tw = (tr.left() - 12.0 - tx).max(40.0);
+        let tw = (trk.left() - 12.0 - tx).max(40.0);
         w::put(&p, w::line(&p, &title, w::font_sb(14.0), t.p.ink, tw), tx, cy - 10.0);
         w::put(&p, w::line(&p, &sub, w::font(12.0), t.p.ink_muted, tw), tx, cy + 10.0);
 

@@ -2,6 +2,7 @@
 //! songs, plays, likes). A playlist with rules stores them as JSON beside its name; its songs
 //! are never stored.
 
+use ongaku_words::{count, fill, key, tr};
 use crate::library::{Library, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -47,7 +48,7 @@ pub enum Op {
 }
 
 /// Quality's values.
-pub const QUALITY: [&str; 3] = ["Lossless", "Hi-res", "Lossy"];
+pub const QUALITY: [&str; 3] = [key("Lossless"), key("Hi-res"), key("Lossy")];
 
 impl Field {
     pub const ALL: [Field; 12] = [
@@ -67,18 +68,18 @@ impl Field {
 
     pub fn label(self) -> &'static str {
         match self {
-            Field::Title => "Title",
-            Field::Artist => "Artist",
-            Field::Album => "Album",
-            Field::AlbumArtist => "Album artist",
-            Field::Folder => "Folder",
-            Field::Year => "Year",
-            Field::Plays => "Plays",
-            Field::Length => "Length",
-            Field::Added => "Added",
-            Field::LastPlayed => "Last played",
-            Field::Liked => "Liked",
-            Field::Quality => "Quality",
+            Field::Title => key("Title"),
+            Field::Artist => key("Artist"),
+            Field::Album => key("Album"),
+            Field::AlbumArtist => key("Album artist"),
+            Field::Folder => key("Folder"),
+            Field::Year => key("Year"),
+            Field::Plays => key("Plays"),
+            Field::Length => key("Length"),
+            Field::Added => key("Added"),
+            Field::LastPlayed => key("Last played"),
+            Field::Liked => key("Liked"),
+            Field::Quality => key("Quality"),
         }
     }
 
@@ -104,9 +105,9 @@ impl Field {
     /// The word after a number value.
     pub fn unit(self) -> &'static str {
         match self {
-            Field::Plays => "plays",
-            Field::Length => "min",
-            Field::Added | Field::LastPlayed => "days",
+            Field::Plays => key("plays"),
+            Field::Length => key("min"),
+            Field::Added | Field::LastPlayed => key("days"),
             _ => "",
         }
     }
@@ -127,18 +128,18 @@ impl Field {
 impl Op {
     pub fn label(self, field: Field) -> &'static str {
         match (field.kind(), self) {
-            (Kind::Flag, Op::Is) => "yes",
-            (Kind::Flag, _) => "no",
-            (Kind::Number, Op::AtLeast) => "at least",
-            (Kind::Number, Op::AtMost) => "at most",
-            (Kind::Date, Op::InLast) => "in the last",
-            (Kind::Date, _) => "not in the last",
-            (_, Op::Contains) => "contains",
-            (_, Op::NotContains) => "doesn't contain",
-            (_, Op::Is) => "is",
-            (_, Op::IsNot) => "is not",
-            (_, Op::StartsWith) => "starts with",
-            _ => "is",
+            (Kind::Flag, Op::Is) => key("yes"),
+            (Kind::Flag, _) => key("no"),
+            (Kind::Number, Op::AtLeast) => key("at least"),
+            (Kind::Number, Op::AtMost) => key("at most"),
+            (Kind::Date, Op::InLast) => key("in the last"),
+            (Kind::Date, _) => key("not in the last"),
+            (_, Op::Contains) => key("contains"),
+            (_, Op::NotContains) => key("doesn't contain"),
+            (_, Op::Is) => key("is"),
+            (_, Op::IsNot) => key("is not"),
+            (_, Op::StartsWith) => key("starts with"),
+            _ => key("is"),
         }
     }
 }
@@ -191,7 +192,7 @@ pub enum Sort {
 
 impl Sort {
     pub const ALL: [Sort; 8] = [Sort::Library, Sort::MostPlayed, Sort::LeastPlayed, Sort::RecentlyAdded, Sort::RecentlyPlayed, Sort::Title, Sort::Newest, Sort::Random];
-    pub const LABELS: [&'static str; 8] = ["Artist and album", "Most played", "Least played", "Recently added", "Recently played", "Title", "Newest first", "Random"];
+    pub const LABELS: [&'static str; 8] = [key("Artist and album"), key("Most played"), key("Least played"), key("Recently added"), key("Recently played"), key("Title"), key("Newest first"), key("Random")];
 
     pub fn label(self) -> &'static str {
         Self::LABELS[Self::ALL.iter().position(|&s| s == self).unwrap_or(0)]
@@ -349,45 +350,84 @@ impl Smart {
             .rules
             .iter()
             .filter(|r| r.ready())
-            .map(|r| {
-                let f = r.field;
-                let name = f.label();
-                match f.kind() {
-                    Kind::Text => format!("{name} {} “{}”", r.op.label(f), r.value.trim()),
-                    // "at least 5 plays" reads better without the field's name.
-                    Kind::Number if f == Field::Plays => format!("{} {} plays", r.op.label(f), r.value.trim()),
-                    Kind::Number | Kind::Date => {
-                        let unit = f.unit();
-                        let sp = if unit.is_empty() { "" } else { " " };
-                        format!("{name} {} {}{sp}{unit}", r.op.label(f), r.value.trim())
-                    }
-                    Kind::Flag => if r.op == Op::Is { "Liked".into() } else { "Not liked".into() },
-                    Kind::Choice => format!("{name} {} {}", r.op.label(f), r.value.to_lowercase()),
-                }
-            })
+            .map(Rule::say)
             .collect();
-        let mut s = if parts.is_empty() {
-            "Every song".to_string()
-        } else {
-            let mut s = parts[0].clone();
-            for p in &parts[1..] {
-                s += if self.all { " and " } else { " or " };
-                let mut c = p.chars();
-                let first = c.next().map(|c| c.to_lowercase().to_string()).unwrap_or_default();
-                // Field names read in lower case mid-sentence; quoted values keep theirs.
-                s += &(first + c.as_str());
+        let mut s = match parts.split_first() {
+            None => tr("Every song").to_string(),
+            Some((first, more)) => {
+                let s = more.iter().fold(first.clone(), |a, b| {
+                    // Mid-sentence it goes on in lower case; quoted values keep theirs.
+                    let mut c = b.chars();
+                    let b = c.next().map(|c| lower(&c.to_string())).unwrap_or_default() + c.as_str();
+                    if self.all { fill("{a} and {b}||two rules, one after the other", &[("a", &a), ("b", &b)]) } else { fill("{a} or {b}||two rules, one after the other", &[("a", &a), ("b", &b)]) }
+                });
+                // "at least 5 plays" may lead.
+                let mut c = s.chars();
+                c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
             }
-            // "at least 5 plays" may lead.
-            let mut c = s.chars();
-            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
         };
         if self.sort != Sort::Library {
-            s += &format!(" · {}", self.sort.label().to_lowercase());
+            s += &format!(" · {}", lower(tr(self.sort.label())));
         }
         if self.limit > 0 {
-            s += &format!(" · up to {} songs", self.limit);
+            s += &format!(" · {}", count("up to {n} songs", self.limit as u64, &[]));
         }
         s
+    }
+}
+
+/// As it stands inside a sentence. German keeps its capitals.
+fn lower(s: &str) -> String {
+    if ongaku_words::lang() == ongaku_words::Lang::De { s.to_string() } else { s.to_lowercase() }
+}
+
+impl Rule {
+    /// One rule in words.
+    fn say(&self) -> String {
+        let value = self.value.trim();
+        let n = value.parse::<f64>().unwrap_or(0.0).round().max(0.0) as u64;
+        let text = |key| fill(key, &[("field", &tr(self.field.label())), ("text", &value)]);
+        let year = |key| fill(key, &[("year", &value)]);
+        match (self.field.kind(), self.op) {
+            (Kind::Text, Op::NotContains) => text(key("{field} doesn't contain “{text}”")),
+            (Kind::Text, Op::Is) => text(key("{field} is “{text}”")),
+            (Kind::Text, Op::IsNot) => text(key("{field} is not “{text}”")),
+            (Kind::Text, Op::StartsWith) => text(key("{field} starts with “{text}”")),
+            (Kind::Text, _) => text(key("{field} contains “{text}”")),
+            // "at least 5 plays" reads better without the field's name.
+            (Kind::Number, op) if self.field == Field::Plays => match op {
+                Op::AtLeast => count("at least {n} plays", n, &[]),
+                Op::AtMost => count("at most {n} plays", n, &[]),
+                Op::Is => count("exactly {n} plays", n, &[]),
+                _ => count("not exactly {n} plays", n, &[]),
+            },
+            (Kind::Number, op) if self.field == Field::Year => match op {
+                Op::AtLeast => year(key("Year at least {year}")),
+                Op::AtMost => year(key("Year at most {year}")),
+                Op::Is => year(key("Year is {year}")),
+                _ => year(key("Year is not {year}")),
+            },
+            (Kind::Number, op) => {
+                let min = |key| fill(key, &[("m", &value)]);
+                match op {
+                    Op::AtLeast => min(key("Length at least {m} min")),
+                    Op::AtMost => min(key("Length at most {m} min")),
+                    Op::Is => min(key("Length is {m} min")),
+                    _ => min(key("Length is not {m} min")),
+                }
+            }
+            (Kind::Date, op) => match (self.field == Field::Added, op == Op::InLast) {
+                (true, true) => count("Added in the last {n} days", n, &[]),
+                (true, false) => count("Not added in the last {n} days", n, &[]),
+                (false, true) => count("Played in the last {n} days", n, &[]),
+                (false, false) => count("Not played in the last {n} days", n, &[]),
+            },
+            (Kind::Flag, op) => (if op == Op::Is { tr("Liked||songs you like") } else { tr("Not liked") }).into(),
+            (Kind::Choice, op) => {
+                let q = QUALITY.iter().find(|q| **q == self.value).map_or(String::new(), |q| lower(tr(q)));
+                if op == Op::Is { fill("Quality is {quality}", &[("quality", &q)]) } else { fill("Quality is not {quality}", &[("quality", &q)]) }
+            }
+        }
     }
 }
 
@@ -405,14 +445,14 @@ fn mix(seed: u64, path: &std::path::Path) -> u64 {
 pub fn presets() -> Vec<(&'static str, Smart)> {
     let rule = |field, op, value: &str| Rule { field, op, value: value.into() };
     vec![
-        ("Heavy rotation", Smart { all: true, rules: vec![rule(Field::Plays, Op::AtLeast, "3")], sort: Sort::MostPlayed, limit: 50, seed: 1 }),
-        ("Recently added", Smart { all: true, rules: vec![rule(Field::Added, Op::InLast, "30")], sort: Sort::RecentlyAdded, limit: 0, seed: 1 }),
+        (key("Heavy rotation"), Smart { all: true, rules: vec![rule(Field::Plays, Op::AtLeast, "3")], sort: Sort::MostPlayed, limit: 50, seed: 1 }),
+        (key("Recently added"), Smart { all: true, rules: vec![rule(Field::Added, Op::InLast, "30")], sort: Sort::RecentlyAdded, limit: 0, seed: 1 }),
         (
-            "Forgotten favourites",
+            key("Forgotten favourites"),
             Smart { all: true, rules: vec![rule(Field::Plays, Op::AtLeast, "5"), rule(Field::LastPlayed, Op::NotInLast, "90")], sort: Sort::MostPlayed, limit: 100, seed: 1 },
         ),
-        ("Never played", Smart { all: true, rules: vec![rule(Field::Plays, Op::Is, "0")], sort: Sort::Random, limit: 100, seed: 1 }),
-        ("Hi-res", Smart { all: true, rules: vec![rule(Field::Quality, Op::Is, "Hi-res")], sort: Sort::Library, limit: 0, seed: 1 }),
+        (key("Never played"), Smart { all: true, rules: vec![rule(Field::Plays, Op::Is, "0")], sort: Sort::Random, limit: 100, seed: 1 }),
+        (key("Hi-res"), Smart { all: true, rules: vec![rule(Field::Quality, Op::Is, "Hi-res")], sort: Sort::Library, limit: 0, seed: 1 }),
     ]
 }
 

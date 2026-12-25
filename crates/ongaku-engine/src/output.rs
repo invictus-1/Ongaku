@@ -10,6 +10,7 @@
 //! The output follows the default device when no device is chosen, and survives a device being
 //! unplugged: it falls back to the default and returns to the chosen device when it comes back.
 
+use ongaku_words::{fill, tr};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -166,12 +167,12 @@ fn pick_device(en: &DeviceEnumerator, cfg: &OutputConfig) -> Result<(Device, Opt
         match en.get_device(id) {
             Ok(d) if d.get_state().ok() == Some(DeviceState::Active) => return Ok((d, None)),
             _ => {
-                let d = en.get_default_device(Direction::Render).context("no output device")?;
-                return Ok((d, Some("The chosen device isn't connected, so the default device is playing.".into())));
+                let d = en.get_default_device(Direction::Render).context(tr("no output device"))?;
+                return Ok((d, Some(tr("The chosen device isn't connected, so the default device is playing.").into())));
             }
         }
     }
-    Ok((en.get_default_device(Direction::Render).context("no output device")?, None))
+    Ok((en.get_default_device(Direction::Render).context(tr("no output device"))?, None))
 }
 
 impl Stream {
@@ -192,7 +193,7 @@ impl Stream {
         let wf = Sample::F32.wave_format(src.rate, src.channels);
         client
             .initialize_client(&wf, Direction::Render, StreamMode::EventsShared { autoconvert: true, buffer_duration_hns: SHARED_BUFFER_HNS }, None)
-            .context("can't open the output device")?;
+            .context(tr("can't open the output device"))?;
         Self::finish(id, client, src, Sample::F32, false, name, note)
     }
 
@@ -207,14 +208,14 @@ impl Stream {
             }
         }
         let Some((sample, wf)) = chosen else {
-            return Err(format!("The device can't play {} Hz in exclusive mode, so Windows converts it in shared mode.", src.rate));
+            return Err(fill("The device can't play {rate} Hz in exclusive mode, so Windows converts it in shared mode.", &[("rate", &src.rate)]));
         };
         let reason = |e: &WasapiError| match hresult(e) {
-            Some(AUDCLNT_E_DEVICE_IN_USE) => "Another app is using the device in exclusive mode, so this plays in shared mode.".to_string(),
+            Some(AUDCLNT_E_DEVICE_IN_USE) => tr("Another app is using the device in exclusive mode, so this plays in shared mode.").to_string(),
             Some(AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED) => {
-                "Exclusive mode is turned off for this device in Windows sound settings, so this plays in shared mode.".to_string()
+                tr("Exclusive mode is turned off for this device in Windows sound settings, so this plays in shared mode.").to_string()
             }
-            _ => format!("Exclusive mode failed ({e}), so this plays in shared mode."),
+            _ => fill("Exclusive mode failed ({error}), so this plays in shared mode.", &[("error", e)]),
         };
         let period = client.calculate_aligned_period_near(EXCLUSIVE_PERIOD_HNS, Some(128), &wf).map_err(|e| reason(&e))?;
         let mut client = client;

@@ -2,13 +2,14 @@
 //! in the middle, playlist tabs on the right, a full-width visualizer strip, then big transport
 //! buttons and the waveform seek bar. The scene's horizon sits above the strip.
 
+use ongaku_words::{count, fill, tr};
 use std::sync::Arc;
 
 use egui::{Pos2, Rect, Sense, Ui, pos2, vec2};
 
 use super::lists::{Columns, Row, Source};
 use super::{App, Tab};
-use crate::library::{clock, count, minutes};
+use crate::library::{clock, minutes};
 use crate::motion;
 use crate::theme::{SPACE_2, SPACE_3, SPACE_4, Theme, alpha};
 use crate::ui::{self as w, GlassSource};
@@ -74,7 +75,7 @@ impl App {
                 self.paint_book_art(ui.ctx(), &p, b, art, t.c.corner);
                 let resp = ui.interact(art, ui.scope_id().with("deck-art"), Sense::click());
                 w::hover_cursor(ui, &resp);
-                if resp.on_hover_text("Go to the book").clicked() {
+                if resp.on_hover_text(tr("Go to the book")).clicked() {
                     self.settings.deck = false;
                     self.go(super::View::Book(b));
                     self.save_settings();
@@ -88,7 +89,7 @@ impl App {
                 self.paint_art(ui.ctx(), &ap, a, w::scaled(art, 0.94 + 0.06 * e), t.c.corner);
                 let resp = ui.interact(art, ui.scope_id().with("deck-art"), Sense::click());
                 w::hover_cursor(ui, &resp);
-                if resp.on_hover_text("Go to album").clicked() {
+                if resp.on_hover_text(tr("Go to album")).clicked() {
                     self.settings.deck = false;
                     self.go(super::View::Album(a));
                     self.save_settings();
@@ -107,22 +108,22 @@ impl App {
                 let _unplaced = ongaku_problems::unplaced();
                 let bk = &self.lib.books[book.unwrap_or(0)];
                 let c = bk.chapter_at(self.book_pos());
-                (bk.title.to_string(), bk.author.to_string(), format!("Ch. {} {}", c + 1, bk.chapters[c].title), "", None, false)
+                (bk.title.to_string(), bk.author.to_string(), format!("{} {}", fill("Ch. {n}", &[("n", &(c + 1))]), bk.chapters[c].title), "", None, false)
             }
             Some(c) => {
-                let tr = &self.lib.tracks[c];
-                (tr.title.to_string(), tr.artist.to_string(), tr.album.to_string(), tr.codec, tr.detail(), tr.lossless())
+                let trk = &self.lib.tracks[c];
+                (trk.title.to_string(), trk.artist.to_string(), trk.album.to_string(), trk.codec, trk.detail(), trk.lossless())
             }
-            None => ("Nothing playing".into(), String::new(), String::new(), "", None, false),
+            None => (tr("Nothing playing").into(), String::new(), String::new(), "", None, false),
         };
         // The title swaps in with the theme's face, in accent ink.
         let (k, seed) = self.swap_in(ui.ctx(), "deck-title", cur.unwrap_or(usize::MAX));
         let shown = motion::fx_text(&title, (k * 1.6).min(1.0), seed);
         let mut tp = p.clone();
         tp.multiply_opacity(motion::ease_out(k));
-        let tr = w::display(&tp, &t, &shown, 22.0, x, y + 6.0 * (1.0 - motion::ease_out(k)), width, t.p.accent_ink);
-        let tr = Rect::from_min_size(pos2(tr.left(), y), tr.size());
-        y = tr.bottom() + SPACE_3;
+        let trk = w::display(&tp, &t, &shown, 22.0, x, y + 6.0 * (1.0 - motion::ease_out(k)), width, t.p.accent_ink);
+        let trk = Rect::from_min_size(pos2(trk.left(), y), trk.size());
+        y = trk.bottom() + SPACE_3;
         let second = if book.is_some() { "book" } else { "disc" };
         for (icon, text) in [("mic", artist.as_str()), (second, album.as_str())] {
             if !text.is_empty() {
@@ -135,9 +136,9 @@ impl App {
             let b = w::badge(&p, &t, codec, detail.as_deref(), x, y + 10.0, lossless);
             let ch = self.status.format.map(|f| f.channels).unwrap_or(2);
             let label = match ch {
-                1 => "Mono".to_string(),
-                2 => "Stereo".to_string(),
-                n => format!("{n} channels"),
+                1 => tr("Mono").to_string(),
+                2 => tr("Stereo").to_string(),
+                n => count("{n} channels", n as u64, &[]),
             };
             w::put(&p, w::line(&p, &label, w::font(14.0), t.p.ink_muted, 120.0), b.right() + SPACE_2, y + 10.0);
         }
@@ -211,8 +212,8 @@ impl App {
             let pos = self.book_pos();
             let _unplaced = ongaku_problems::unplaced();
             let (n, dur) = (self.lib.books[b].chapters.len(), self.lib.books[b].duration);
-            w::overline(&p, &t, "Chapters", inner.left() + 4.0, inner.top() + 18.0);
-            let total = format!("{} · {}", count(n, "chapter", "chapters"), clock(dur));
+            w::overline(&p, &t, tr("Chapters"), inner.left() + 4.0, inner.top() + 18.0);
+            let total = format!("{} · {}", count("{n} chapters", n as u64, &[]), clock(dur));
             w::put_right(&p, w::line(&p, &total, w::mono(12.0), t.p.ink_faint, 240.0), inner.right(), inner.top() + 18.0);
             let body = Rect::from_min_max(pos2(inner.left(), inner.top() + 36.0 + SPACE_2), inner.max);
             if let Some(s) = self.chapter_list(ui, body, b, pos, "deck") {
@@ -234,16 +235,16 @@ impl App {
         self.filter_field(ui, fr);
         let tracks: Vec<usize> = rows.iter().filter_map(|r| if let Row::Track(t) = r { Some(*t) } else { None }).collect();
         let dur: f64 = tracks.iter().map(|&i| self.lib.tracks[i].duration).sum();
-        let total = format!("{} · {}", count(tracks.len(), "song", "songs"), clock(dur));
+        let total = format!("{} · {}", count("{n} songs", tracks.len() as u64, &[]), clock(dur));
         w::put_right(&p, w::line(&p, &total, w::mono(12.0), t.p.ink_faint, 240.0), inner.right(), fr.center().y);
         let body = Rect::from_min_max(pos2(inner.left(), fr.bottom() + SPACE_2), inner.max);
         if rows.is_empty() {
             let msg = match (self.tab, self.deck_filter.is_empty()) {
-                (_, false) => "Nothing here matches.",
-                (Tab::Queue, _) => "Nothing queued. Double-click a song in All songs to start.",
-                (Tab::Liked, _) => "Press the heart beside a song to keep it here.",
-                (Tab::Playlist(id), _) if self.is_smart(id) => "No songs match these rules yet.",
-                _ => "Right-click any song and choose Add to playlist.",
+                (_, false) => tr("Nothing here matches."),
+                (Tab::Queue, _) => tr("Nothing queued. Double-click a song in All songs to start."),
+                (Tab::Liked, _) => tr("Press the heart beside a song to keep it here."),
+                (Tab::Playlist(id), _) if self.is_smart(id) => tr("No songs match these rules yet."),
+                _ => tr("Right-click any song and choose Add to playlist."),
             };
             w::put(&p, w::line(&p, msg, w::font(14.0), t.p.ink_muted, body.width()), body.left() + 12.0, body.top() + 28.0);
             return;
@@ -263,7 +264,7 @@ impl App {
         self.icons.paint(ui.ctx(), &p, "search", Rect::from_center_size(pos2(sr.left() + 20.0, sr.center().y), vec2(16.0, 16.0)), 16.0, t.p.ink_faint);
         let edit = egui::TextEdit::singleline(&mut self.deck_filter)
             .id(id)
-            .hint_text(egui::RichText::new("Quick search").color(t.p.ink_faint))
+            .hint_text(egui::RichText::new(tr("Quick search")).color(t.p.ink_faint))
             .frame(egui::Frame::NONE)
             .font(w::font(14.0))
             .text_color(t.p.ink);
@@ -283,16 +284,16 @@ impl App {
         let x = inner.left() + 24.0;
         let y = inner.top() + 24.0;
         if let Some((done, total)) = self.scanning {
-            w::display(&p, &t, "Reading your music", 30.0, x, y, inner.width() - 48.0, t.p.ink);
-            let msg = if total > 0 { format!("{done} of {total} files") } else { "Looking for files…".into() };
+            w::display(&p, &t, tr("Reading your music"), 30.0, x, y, inner.width() - 48.0, t.p.ink);
+            let msg = if total > 0 { count("{done} of {n} files", total as u64, &[("done", &ongaku_words::number(done as u64))]) } else { tr("Looking for files…").into() };
             w::put(&p, w::line(&p, &msg, w::font(14.0), t.p.ink_muted, 380.0), x, y + 64.0);
             return;
         }
-        w::display(&p, &t, "Add your music", 30.0, x, y, inner.width() - 48.0, t.p.ink);
-        w::put(&p, w::line(&p, "Choose a folder, or drop one on this window.", w::font(14.0), t.p.ink_muted, 400.0), x, y + 64.0);
-        let (resp, _) = w::button(ui, &mut self.icons, &t, "deck-empty-add", pos2(x, y + 92.0), "Choose folder", Some("folder"), true);
+        w::display(&p, &t, tr("Add your music"), 30.0, x, y, inner.width() - 48.0, t.p.ink);
+        w::put(&p, w::line(&p, tr("Choose a folder, or drop one on this window."), w::font(14.0), t.p.ink_muted, 400.0), x, y + 64.0);
+        let (resp, _) = w::button(ui, &mut self.icons, &t, "deck-empty-add", pos2(x, y + 92.0), tr("Choose folder"), Some("folder"), true);
         if resp.clicked()
-            && let Some(dir) = rfd::FileDialog::new().set_title("Add a music folder").pick_folder()
+            && let Some(dir) = rfd::FileDialog::new().set_title(tr("Add a music folder")).pick_folder()
         {
             self.add_folders(ui.ctx(), vec![dir]);
         }
@@ -301,8 +302,8 @@ impl App {
     /// `.og-deck-tabs`: the queue, all songs, liked songs and every playlist.
     fn deck_tabs(&mut self, ui: &mut Ui, r: Rect, src: GlassSource) {
         let t = self.t;
-        let first = if self.book.is_some() { "Now reading" } else { "Now playing" };
-        let mut tabs: Vec<(Tab, String)> = vec![(Tab::Queue, first.into()), (Tab::Lyrics, "Lyrics".into()), (Tab::Songs, "All songs".into()), (Tab::Liked, "Liked songs".into())];
+        let first = if self.book.is_some() { tr("Now reading") } else { tr("Now playing") };
+        let mut tabs: Vec<(Tab, String)> = vec![(Tab::Queue, first.into()), (Tab::Lyrics, tr("Lyrics").into()), (Tab::Songs, tr("All songs").into()), (Tab::Liked, tr("Liked songs").into())];
         tabs.extend(self.playlists.iter().map(|p| (Tab::Playlist(p.id), p.name.clone())));
         let step = 36.0 + SPACE_2;
         let list = Rect::from_min_size(r.min, vec2(r.width(), (tabs.len() as f32 * step).min(r.height() - 44.0)));
@@ -334,7 +335,7 @@ impl App {
             w::fill(p, nr, &t, t.c.corner_sm, alpha(t.p.ink, 0.06));
         }
         self.icons.paint(ui.ctx(), p, "plus", Rect::from_center_size(pos2(nr.left() + 18.0, nr.center().y), vec2(16.0, 16.0)), 16.0, t.p.ink_muted);
-        w::put(p, w::line(p, "New playlist", w::font(14.0), t.p.ink_muted, nr.width() - 40.0), nr.left() + 36.0, nr.center().y);
+        w::put(p, w::line(p, tr("New playlist"), w::font(14.0), t.p.ink_muted, nr.width() - 40.0), nr.left() + 36.0, nr.center().y);
         if resp.clicked() {
             let id = self.new_playlist(&[]);
             pick = Some(Tab::Playlist(id));
@@ -375,7 +376,7 @@ impl App {
             }
         }
         self.output_button(ui, out);
-        let resp = w::icon_button(ui, &mut self.icons, &t, "deck-themes", menu, "palette", 18.0, false).on_hover_text("Themes and layout");
+        let resp = w::icon_button(ui, &mut self.icons, &t, "deck-themes", menu, "palette", 18.0, false).on_hover_text(tr("Themes and layout"));
         let mut pick: Option<usize> = None;
         let mut modern = false;
         let mut settings = false;
@@ -398,10 +399,10 @@ impl App {
                 }
             });
             ui.separator();
-            if ui.button("Modern layout").clicked() {
+            if ui.button(tr("Modern layout")).clicked() {
                 modern = true;
             }
-            if ui.button("Settings…").clicked() {
+            if ui.button(tr("Settings…")).clicked() {
                 settings = true;
             }
         });

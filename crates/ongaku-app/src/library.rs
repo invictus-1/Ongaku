@@ -1,6 +1,7 @@
 //! The library in memory: tracks, albums, artists and folders, built on a worker thread from the
 //! store, then kept up to date by a rescan that reads tags only for new or changed files.
 
+use ongaku_words::{fill, key, tr};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -841,7 +842,7 @@ pub fn build(roots: Vec<PathBuf>, mut tracks: Vec<Track>, plays: &HashMap<PathBu
                 al.year = t.year;
             }
             if t.album_artist.is_empty() && *al.artist != *t.artist && !al.artist.is_empty() {
-                al.artist = names.get(&Text::from("Various artists"));
+                al.artist = names.get(&Text::from(tr(VARIOUS)));
             }
         }
         al.tracks = members;
@@ -869,7 +870,7 @@ pub fn build(roots: Vec<PathBuf>, mut tracks: Vec<Track>, plays: &HashMap<PathBu
     let mut by_artist: HashMap<Text, usize> = HashMap::new();
     let mut artists: Vec<Artist> = Vec::new();
     let mut artist_of = |name: &Text, artists: &mut Vec<Artist>| -> Option<usize> {
-        if name.is_empty() || &**name == "Various artists" {
+        if name.is_empty() || &**name == VARIOUS || &**name == tr(VARIOUS) {
             return None;
         }
         Some(*by_artist.entry(name.clone()).or_insert_with(|| {
@@ -1001,7 +1002,7 @@ fn make_book(key: u64, members: &[usize], tracks: &[Track], moved: bool) -> Book
                 // Audio before the first marked chapter belongs to it.
                 let at = if k == 0 { 0.0 } else { c.start };
                 let end = own.get(k + 1).map_or(t.duration, |n| n.start.min(t.duration));
-                let name = if c.title.trim().is_empty() { format!("Chapter {}", chapters.len() + 1) } else { c.title.trim().to_string() };
+                let name = if c.title.trim().is_empty() { fill("Chapter {n}", &[("n", &(chapters.len() + 1))]) } else { c.title.trim().to_string() };
                 chapters.push(BookChapter { title: name, start: start + at, duration: (end - at).max(0.0) });
             }
         }
@@ -1190,6 +1191,9 @@ pub fn cover_bytes(file: &Path) -> Option<Vec<u8>> {
     None
 }
 
+/// The artist of an album by several.
+pub const VARIOUS: &str = key("Various artists");
+
 pub fn clock(secs: f64) -> String {
     let s = secs.max(0.0) as u64;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
@@ -1197,25 +1201,12 @@ pub fn clock(secs: f64) -> String {
 
 pub fn minutes(secs: f64) -> String {
     let m = (secs / 60.0).round() as u64;
-    if m >= 60 { format!("{} hr {} min", m / 60, m % 60) } else { format!("{m} min") }
-}
-
-/// "1 song", "12 songs".
-pub fn count(n: usize, one: &str, many: &str) -> String {
-    format!("{} {}", grouped(n), if n == 1 { one } else { many })
+    if m >= 60 { fill("{h} hr {m} min", &[("h", &ongaku_words::number(m / 60)), ("m", &(m % 60))]) } else { fill("{m} min", &[("m", &m)]) }
 }
 
 /// 100021 as "100,021".
 pub fn grouped(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+    ongaku_words::number(n as u64)
 }
 
 #[cfg(test)]
@@ -1344,7 +1335,7 @@ pub(crate) mod tests {
         let n = lib.expect("a library to show").tracks.len();
         assert!(n > 100 && n < 300, "{n}");
         let words = said.iter().find_map(|m| if let LibMsg::Unread(u) = m { Some(u.words()) } else { None }).expect("it says so");
-        assert!(words.contains(&format!("{} songs couldn't be read", 300 - n)) && words.contains("library.damaged.db"), "{words}");
+        assert!(words.contains(&format!("couldn't be read: {} songs.", 300 - n)) && words.contains("library.damaged.db"), "{words}");
         std::fs::rename(dir.join("away"), &music).unwrap();
         let (lib, _) = scan_one(&dir, &music, false, false);
         assert_eq!(lib.expect("a library to show").tracks.len(), 300, "the scan finds the others again");
@@ -1452,7 +1443,7 @@ pub(crate) mod tests {
         let h = l.index.search("lanterns");
         assert_eq!(&*l.tracks[h.songs[0]].title, "Lanterns on the Water");
         assert_eq!(l.index.search("hana").artists.len(), 2);
-        assert_eq!(count(100_021, "song", "songs"), "100,021 songs");
+        assert_eq!(ongaku_words::count("{n} songs", 100_021, &[]), "100,021 songs");
         assert_eq!(grouped(999), "999");
     }
 

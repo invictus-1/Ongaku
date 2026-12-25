@@ -353,10 +353,11 @@ pub fn at_sign_out(hwnd: isize, last: fn()) {
 /// Ongaku, its setup and its uninstaller work with files, shortcuts and settings that any program of
 /// this person can change, so none of them goes on with "Run as administrator". The code to end with
 /// right away, or None to go on. Ask before anything is read, written or handed over.
-pub fn refused(quiet: bool) -> Option<i32> {
+/// `words` are the message, in the language of whoever reads it.
+pub fn refused(quiet: bool, words: &str) -> Option<i32> {
     let (say, code) = refusal(quiet, raised())?;
     if say {
-        normal_start();
+        normal_start(words);
     }
     Some(code)
 }
@@ -377,7 +378,7 @@ fn nothing_of_ongaku_runs_as_administrator() {
 }
 
 /// One message, also when Explorer starts one Ongaku for each selected song.
-fn normal_start() {
+fn normal_start(words: &str) {
     #[link(name = "user32")]
     extern "system" {
         fn MessageBoxW(owner: *mut c_void, text: *const u16, title: *const u16, kind: u32) -> i32;
@@ -392,7 +393,7 @@ fn normal_start() {
     const FOREGROUND: u32 = 0x10000;
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let (name, title) = (wide("Local\\Ongaku normal start"), wide("Ongaku"));
-    let text = wide("Close this window and open Ongaku normally, without Run as administrator. This also applies to setup and removal.");
+    let text = wide(words);
     // Windows takes the mutex back when the program ends.
     unsafe {
         let _shown = CreateMutexW(std::ptr::null(), 0, name.as_ptr());

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 
 use ongaku_problems::{Detail, Problem, note};
+use ongaku_words::{fill, tr};
 
 pub const REPO: &str = "invictus-1/Ongaku";
 /// The suite's signing key, the public half. Seikatsu checks with the same one.
@@ -103,11 +104,11 @@ pub fn latest() -> Result<Option<Release>, String> {
     match status {
         200 => parse(&body).map(Some).ok_or_else(|| {
             note(Problem::UpdateCheck, Detail::None);
-            "GitHub's answer didn't make sense".into()
+            tr("GitHub's answer didn't make sense").into()
         }),
         404 => Ok(None),
-        403 | 429 => Err("GitHub asks to wait a while before checking again".into()),
-        s => Err(format!("GitHub answered {s}")),
+        403 | 429 => Err(tr("GitHub asks to wait a while before checking again").into()),
+        s => Err(fill("GitHub answered {code}", &[("code", &s)])),
     }
 }
 
@@ -117,13 +118,13 @@ pub fn destination() -> Result<PathBuf, String> {
     let new = exe.with_extension("exe.new");
     // Never truncate a previous download or a link while checking the destination.
     if new.try_exists().unwrap_or(true) {
-        return Err("An update file is already there. Restart Ongaku before trying again.".into());
+        return Err(tr("An update file is already there. Restart Ongaku before trying again.").into());
     }
     // A folder Ongaku can't write to (Program Files) can't take a new exe: say so before downloading.
     // create_new never truncates or follows an existing name; the empty file goes again at once.
     if let Err(e) = std::fs::File::create_new(&new) {
         note(Problem::UpdateSave, &e);
-        return Err(format!("Ongaku can't write to its own folder ({}). Download the new version from GitHub instead.", exe.parent().map(|p| p.display().to_string()).unwrap_or_default()));
+        return Err(fill("Ongaku can't write to its own folder ({folder}). Download the new version from GitHub instead.", &[("folder", &exe.parent().map(|p| p.display().to_string()).unwrap_or_default())]));
     }
     let _ = std::fs::remove_file(&new);
     Ok(new)
@@ -138,20 +139,20 @@ pub fn download(a: &Asset, version: &str, dest: &Path, progress: &AtomicU64) -> 
     let (status, body) = crate::net::get(&a.url, a.size as usize, Some(progress)).map_err(cut)?;
     if status != 200 {
         note(Problem::UpdateDownload, Detail::Http(status as u16));
-        return Err(format!("GitHub answered {status}"));
+        return Err(fill("GitHub answered {code}", &[("code", &status)]));
     }
     if body.len() as u64 != a.size {
         note(Problem::UpdateDownload, Detail::None);
-        return Err("the download was cut short".into());
+        return Err(tr("the download was cut short").into());
     }
     if crate::net::sha256(&body).as_ref() != Some(&a.sha256) {
         note(Problem::UpdateDamaged, Detail::None);
-        return Err("the download doesn't match GitHub's checksum".into());
+        return Err(tr("the download doesn't match GitHub's checksum").into());
     }
     let (status, sig) = crate::net::get(&format!("{}.sig", a.url), 4000, None).map_err(cut)?;
     if status != 200 || !genuine(&body, &sig, version) {
         note(Problem::UpdateUnsafe, Detail::None);
-        return Err("the download isn't signed by Ongaku's maker, so it was thrown away".into());
+        return Err(tr("the download isn't signed by Ongaku's maker, so it was thrown away").into());
     }
     let save = || -> std::io::Result<()> {
         let mut f = std::fs::File::create_new(dest)?;
@@ -161,7 +162,7 @@ pub fn download(a: &Asset, version: &str, dest: &Path, progress: &AtomicU64) -> 
     };
     save().map_err(|e| {
         note(Problem::UpdateSave, &e);
-        format!("couldn't save it: {e}")
+        fill("couldn't save it: {error}", &[("error", &e)])
     })
 }
 
@@ -233,12 +234,12 @@ pub fn swap(new: &Path, exe: &Path) -> Result<(), String> {
     let _ = std::fs::remove_file(&old);
     std::fs::rename(exe, &old).map_err(|e| {
         note(Problem::UpdateSave, &e);
-        format!("couldn't move the old version aside: {e}")
+        fill("couldn't move the old version aside: {error}", &[("error", &e)])
     })?;
     if let Err(e) = std::fs::rename(new, exe) {
         let _ = std::fs::rename(&old, exe);
         note(Problem::UpdateSave, &e);
-        return Err(format!("couldn't put the new version in place: {e}"));
+        return Err(fill("couldn't put the new version in place: {error}", &[("error", &e)]));
     }
     Ok(())
 }

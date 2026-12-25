@@ -1,6 +1,7 @@
 //! A smart playlist's rules on its page: a strip that reads them as a sentence, and the editor
 //! it opens into. Every change is saved at once and the list below picks again.
 
+use ongaku_words::{count, fill, tr};
 use egui::{Rect, Response, Sense, Ui, pos2, vec2};
 
 use super::App;
@@ -64,11 +65,11 @@ impl App {
             w::glass(ui.painter(), src, r, &t, t.c.corner, false);
             let p = ui.painter().clone();
             self.icons.paint(ui.ctx(), &p, "tune", Rect::from_center_size(pos2(r.left() + 26.0, r.center().y), vec2(18.0, 18.0)), 18.0, t.p.accent_ink);
-            let (b, br) = w::button(ui, &mut self.icons, &t, "smart-edit", pos2(r.right() - 150.0, r.center().y - 18.0), "Edit rules", Some("pencil"), false);
+            let (b, br) = w::button(ui, &mut self.icons, &t, "smart-edit", pos2(r.right() - 150.0, r.center().y - 18.0), tr("Edit rules"), Some("pencil"), false);
             let mut right = br.left();
             if rules.sort == Sort::Random {
                 let mr = Rect::from_min_size(pos2(br.left() - 44.0, r.center().y - 18.0), vec2(36.0, 36.0));
-                if w::icon_button(ui, &mut self.icons, &t, "smart-mix", mr, "shuffle", 18.0, false).on_hover_text("Deal a new mix").clicked() {
+                if w::icon_button(ui, &mut self.icons, &t, "smart-mix", mr, "shuffle", 18.0, false).on_hover_text(tr("Deal a new mix")).clicked() {
                     edits.push(Edit::Mix);
                 }
                 right = mr.left();
@@ -87,19 +88,19 @@ impl App {
             let p = ui.painter().clone();
             let (x0, mut y) = (r.left() + 20.0, r.top() + 20.0);
             // Match all / any, then the order, the limit and Done on the right.
-            let g = w::line(&p, "Songs that match", w::font(13.0), t.p.ink_muted, 200.0);
+            let g = w::line(&p, tr("Songs that match||then all or any, then: of these rules"), w::font(13.0), t.p.ink_muted, 200.0);
             let gw = g.size().x;
             w::put(&p, g, x0, y + 16.0);
-            let (pick, cr) = chip(ui, &mut self.icons, &t, sid.with("all"), pos2(x0 + gw + 10.0, y), 90.0, if rules.all { "all" } else { "any" }, &["all", "any"], if rules.all { 0 } else { 1 });
+            let (pick, cr) = chip(ui, &mut self.icons, &t, sid.with("all"), pos2(x0 + gw + 10.0, y), 90.0, if rules.all { tr("all||of these rules") } else { tr("any||of these rules") }, &[tr("all||of these rules"), tr("any||of these rules")], if rules.all { 0 } else { 1 });
             if let Some(i) = pick {
                 edits.push(Edit::All(i == 0));
             }
-            w::put(&p, w::line(&p, "of these rules", w::font(13.0), t.p.ink_muted, 200.0), cr.right() + 10.0, y + 16.0);
-            let (done, dr) = w::button(ui, &mut self.icons, &t, "smart-done", pos2(r.right() - 20.0 - 92.0, y - 2.0), "Done", Some("check"), true);
+            w::put(&p, w::line(&p, tr("of these rules||after: songs that match all, or any"), w::font(13.0), t.p.ink_muted, 200.0), cr.right() + 10.0, y + 16.0);
+            let (done, dr) = w::button(ui, &mut self.icons, &t, "smart-done", pos2(r.right() - 20.0 - 92.0, y - 2.0), tr("Done"), Some("check"), true);
             if done.clicked() {
                 self.smart_edit = None;
             }
-            let limits: Vec<String> = smart::LIMITS.iter().map(|&n| if n == 0 { "No limit".to_string() } else { format!("Up to {n} songs") }).collect();
+            let limits: Vec<String> = smart::LIMITS.iter().map(|&n| if n == 0 { tr("No limit").to_string() } else { count("Up to {n} songs", n as u64, &[]) }).collect();
             let lrefs: Vec<&str> = limits.iter().map(|s| s.as_str()).collect();
             let li = smart::LIMITS.iter().position(|&n| n == rules.limit).unwrap_or(0);
             let lx = if low > 0.0 { r.right() - 20.0 } else { dr.left() - 16.0 } - 150.0;
@@ -110,31 +111,31 @@ impl App {
             }
             let si = Sort::ALL.iter().position(|&s| s == rules.sort).unwrap_or(0);
             let sx = lr.left() - 10.0 - 170.0;
-            let (pick, sr) = chip(ui, &mut self.icons, &t, sid.with("sort"), pos2(sx, y), 170.0, Sort::LABELS[si], &Sort::LABELS, si);
+            let (pick, sr) = chip(ui, &mut self.icons, &t, sid.with("sort"), pos2(sx, y), 170.0, tr(Sort::LABELS[si]), &Sort::LABELS.map(tr), si);
             if let Some(i) = pick {
                 edits.push(Edit::Sort(Sort::ALL[i]));
             }
-            w::put_right(&p, w::line(&p, "Order", w::font(13.0), t.p.ink_muted, 100.0), sr.left() - 10.0, y + 16.0);
+            w::put_right(&p, w::line(&p, tr("Order||of a smart playlist"), w::font(13.0), t.p.ink_muted, 100.0), sr.left() - 10.0, y + 16.0);
             if rules.sort == Sort::Random {
                 let mr = Rect::from_min_size(pos2(sr.left() - 70.0 - 40.0, y - 2.0), vec2(36.0, 36.0));
-                if w::icon_button(ui, &mut self.icons, &t, "smart-mix-e", mr, "shuffle", 18.0, false).on_hover_text("Deal a new mix").clicked() {
+                if w::icon_button(ui, &mut self.icons, &t, "smart-mix-e", mr, "shuffle", 18.0, false).on_hover_text(tr("Deal a new mix")).clicked() {
                     edits.push(Edit::Mix);
                 }
             }
             y += 32.0 + 16.0;
             p.line_segment([pos2(x0, y - 8.0), pos2(r.right() - 20.0, y - 8.0)], egui::Stroke::new(1.0, t.p.line));
             // One row a rule: field, way of comparing, value, and a remove button.
-            let names: Vec<&str> = Field::ALL.iter().map(|f| f.label()).collect();
+            let names: Vec<&str> = Field::ALL.iter().map(|f| tr(f.label())).collect();
             for (i, rule) in rules.rules.iter().enumerate() {
                 let cy = y + ROW / 2.0;
                 let at = |x: f32| pos2(x, cy - 16.0);
                 let fi = Field::ALL.iter().position(|&f| f == rule.field).unwrap_or(0);
-                let (pick, fr) = chip(ui, &mut self.icons, &t, sid.with(("field", i)), at(x0), 150.0, rule.field.label(), &names, fi);
+                let (pick, fr) = chip(ui, &mut self.icons, &t, sid.with(("field", i)), at(x0), 150.0, tr(rule.field.label()), &names, fi);
                 if let Some(k) = pick {
                     edits.push(Edit::Field(i, Field::ALL[k]));
                 }
                 let ops = rule.field.ops();
-                let opn: Vec<&str> = ops.iter().map(|o| o.label(rule.field)).collect();
+                let opn: Vec<&str> = ops.iter().map(|o| tr(o.label(rule.field))).collect();
                 let oi = ops.iter().position(|&o| o == rule.op).unwrap_or(0);
                 let (pick, or) = chip(ui, &mut self.icons, &t, sid.with(("op", i)), at(fr.right() + 8.0), 150.0, opn[oi], &opn, oi);
                 if let Some(k) = pick {
@@ -145,7 +146,7 @@ impl App {
                     Kind::Flag => {}
                     Kind::Choice => {
                         let ci = smart::QUALITY.iter().position(|&q| q == rule.value).unwrap_or(0);
-                        let (pick, vr) = chip(ui, &mut self.icons, &t, sid.with(("choice", i)), at(x), 130.0, smart::QUALITY[ci], &smart::QUALITY, ci);
+                        let (pick, vr) = chip(ui, &mut self.icons, &t, sid.with(("choice", i)), at(x), 130.0, tr(smart::QUALITY[ci]), &smart::QUALITY.map(tr), ci);
                         if let Some(k) = pick {
                             edits.push(Edit::Value(i, smart::QUALITY[k].into()));
                         }
@@ -158,7 +159,7 @@ impl App {
                         w::fill(&p, vr, &t, t.c.corner_sm, t.p.surface_sunken);
                         w::edge(&p, vr, &t, t.c.corner_sm, egui::Stroke::new(1.0, if bad { t.p.danger } else { t.p.line }));
                         let mut text = rule.value.clone();
-                        let hint = if kind == Kind::Text { "Type to match" } else { "" };
+                        let hint = if kind == Kind::Text { tr("Type to match") } else { "" };
                         let edit = egui::TextEdit::singleline(&mut text)
                             .id(sid.with(("value", i)))
                             .frame(egui::Frame::NONE)
@@ -170,19 +171,19 @@ impl App {
                             edits.push(Edit::Value(i, text));
                         }
                         x = vr.right() + 10.0;
-                        let unit = rule.field.unit();
+                        let unit = tr(rule.field.unit());
                         if !unit.is_empty() {
                             x = w::put(&p, w::line(&p, unit, w::font(13.0), t.p.ink_muted, 80.0), x, cy).right() + 8.0;
                         }
                     }
                 }
                 let xr = Rect::from_min_size(pos2(x.max(r.left() + 640.0), cy - 16.0), vec2(32.0, 32.0));
-                if rules.rules.len() > 1 && w::icon_button(ui, &mut self.icons, &t, &format!("smart-rm-{i}"), xr, "close", 16.0, false).on_hover_text("Remove this rule").clicked() {
+                if rules.rules.len() > 1 && w::icon_button(ui, &mut self.icons, &t, &format!("smart-rm-{i}"), xr, "close", 16.0, false).on_hover_text(tr("Remove this rule")).clicked() {
                     edits.push(Edit::Remove(i));
                 }
                 y += ROW;
             }
-            let (add, _) = w::button(ui, &mut self.icons, &t, "smart-add", pos2(x0, y + 4.0), "Add rule", Some("plus"), false);
+            let (add, _) = w::button(ui, &mut self.icons, &t, "smart-add", pos2(x0, y + 4.0), tr("Add rule"), Some("plus"), false);
             if add.clicked() {
                 edits.push(Edit::Add);
             }
@@ -228,12 +229,12 @@ impl App {
         let presets = smart::presets();
         egui::Popup::menu(resp).show(|ui| {
             ui.set_min_width(220.0);
-            if ui.button("Start from scratch").clicked() {
+            if ui.button(tr("Start from scratch")).clicked() {
                 pick = Some(None);
             }
             ui.separator();
             for (i, (name, _)) in presets.iter().enumerate() {
-                if ui.button(*name).clicked() {
+                if ui.button(tr(name)).clicked() {
                     pick = Some(Some(i));
                 }
             }
@@ -242,11 +243,11 @@ impl App {
         let (name, rules) = match which {
             Some(i) => {
                 let (n, r) = presets[i].clone();
-                (n.to_string(), r)
+                (tr(n).to_string(), r)
             }
             None => {
-                let n = (1..).find(|n| !self.playlists.iter().any(|p| p.name == format!("Smart playlist {n}"))).unwrap_or(1);
-                (format!("Smart playlist {n}"), Smart::default())
+                let n = (1..).find(|n| !self.playlists.iter().any(|p| p.name == fill("Smart playlist {n}", &[("n", &n)]))).unwrap_or(1);
+                (fill("Smart playlist {n}", &[("n", &n)]), Smart::default())
             }
         };
         let id = self.push_playlist(crate::store::Playlist { name, rules: Some(rules), ..Default::default() });

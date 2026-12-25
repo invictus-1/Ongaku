@@ -2,6 +2,7 @@
 //! hand in Settings › Updates), a card offering a newer release (Update now, Later, Skip this
 //! version), and the release downloaded and put in place, then a restart.
 
+use ongaku_words::{decimal, fill, key, tr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,7 +17,7 @@ use crate::theme::{SPACE_2, SPACE_3, SPACE_4};
 use crate::ui as w;
 
 /// Said once when SQLite finds damage deeper inside a library that opened.
-const DEEPER: &str = "Part of Ongaku's library, or its backup, is damaged, so some likes, playlists or book places may be missing. Your music and book files themselves are fine. Settings › Problems has more.";
+const DEEPER: &str = key("Part of Ongaku's library, or its backup, is damaged, so some likes, playlists or book places may be missing. Your music and book files themselves are fine. Settings › Problems has more.");
 use crate::update::{self, Release};
 
 /// A check by itself happens at most this often (twice a day).
@@ -104,7 +105,7 @@ impl App {
         // Damage SQLite found later, deeper inside a library that opened: once, when nothing else is
         // being said.
         if self.perf.frames > 30 && !self.testing && self.toast.is_none() && !self.unread.any() && crate::store::damage_news() {
-            self.toast(DEEPER, Some(super::Undo::Backups));
+            self.toast(tr(DEEPER), Some(super::Undo::Backups));
         }
         // At start, then every ten minutes: a quiet check once the last is twelve hours old, so
         // an Ongaku left open for days still hears of a new release.
@@ -230,14 +231,17 @@ impl App {
         w::edge(&p, card, &t, t.c.corner, Stroke::new(1.0, t.p.line_strong));
         let x = card.left() + pad;
         let mut y = card.top() + pad;
-        w::overline(&p, &t, "Update available", x, y + 7.0);
+        w::overline(&p, &t, tr("Update available"), x, y + 7.0);
         let close = Rect::from_center_size(pos2(card.right() - pad - 8.0, y + 7.0), vec2(28.0, 28.0));
-        let mut later = w::icon_button(ui, &mut self.icons, &t, "update-card-close", close, "close", 14.0, false).on_hover_text("Later").clicked();
+        let mut later = w::icon_button(ui, &mut self.icons, &t, "update-card-close", close, "close", 14.0, false).on_hover_text(tr("Later")).clicked();
         y += 14.0 + 8.0;
         let title = w::display(&p, &t, &format!("Ongaku {label}"), 24.0, x, y, inner_w, t.p.accent_ink);
         y = title.bottom() + 6.0;
         let (a, b, c) = update::current();
-        let when = if rel.date.is_empty() { format!("You have {a}.{b}.{c}") } else { format!("You have {a}.{b}.{c} · released {}", super::stats::nice_date(&rel.date)) };
+        let when = {
+            let have = fill("You have {version}", &[("version", &format!("{a}.{b}.{c}"))]);
+            if rel.date.is_empty() { have } else { format!("{have} · {}", fill("released {date}", &[("date", &super::stats::nice_date(&rel.date))])) }
+        };
         w::put(&p, w::line(&p, &when, w::font(12.0), t.p.ink_faint, inner_w), x, y + 8.0);
         y += 16.0;
         if !shown.is_empty() {
@@ -248,7 +252,7 @@ impl App {
                 y += gh + 4.0;
             }
             if more {
-                w::put(&p, w::line(&p, "…and more in Settings › Updates", w::font(12.0), t.p.ink_faint, inner_w), x, y + 8.0);
+                w::put(&p, w::line(&p, tr("…and more in Settings › Updates"), w::font(12.0), t.p.ink_faint, inner_w), x, y + 8.0);
                 y += 20.0;
             }
         }
@@ -256,21 +260,21 @@ impl App {
         let mut skip = false;
         match state {
             None => {
-                let (go, gr) = w::button(ui, &mut self.icons, &t, "update-card-go", pos2(x, y), "Update now", Some("check"), true);
-                if go.on_hover_text("Downloads it, then restarts Ongaku").clicked() {
+                let (go, gr) = w::button(ui, &mut self.icons, &t, "update-card-go", pos2(x, y), tr("Update now"), Some("check"), true);
+                if go.on_hover_text(tr("Downloads it, then restarts Ongaku")).clicked() {
                     self.updates.auto = true;
                     self.start_download(&ctx, &rel);
                 }
-                let (l, _) = w::button(ui, &mut self.icons, &t, "update-card-later", pos2(gr.right() + SPACE_2, y), "Later", None, false);
+                let (l, _) = w::button(ui, &mut self.icons, &t, "update-card-later", pos2(gr.right() + SPACE_2, y), tr("Later"), None, false);
                 later |= l.clicked();
                 // Skip: a quiet link at the right.
-                let sg = w::line(&p, "Skip this version", w::font(12.0), t.p.ink_faint, 160.0);
+                let sg = w::line(&p, tr("Skip this version"), w::font(12.0), t.p.ink_faint, 160.0);
                 let sr = Rect::from_min_size(pos2(card.right() - pad - sg.size().x, y + 18.0 - sg.size().y / 2.0), sg.size()).expand(4.0);
                 let resp = ui.interact(sr, ui.scope_id().with("update-card-skip"), Sense::click());
                 w::hover_cursor(ui, &resp);
                 let col = if resp.hovered() { t.p.ink } else { t.p.ink_faint };
-                w::put(&p, w::line(&p, "Skip this version", w::font(12.0), col, 160.0), sr.left() + 4.0, sr.center().y);
-                skip = resp.on_hover_text("No card for this version; Settings › Updates still has it").clicked();
+                w::put(&p, w::line(&p, tr("Skip this version"), w::font(12.0), col, 160.0), sr.left() + 4.0, sr.center().y);
+                skip = resp.on_hover_text(tr("No card for this version; Settings › Updates still has it")).clicked();
             }
             Some((None, got, size)) => {
                 let bar = Rect::from_min_size(pos2(x, y + 14.0), vec2(inner_w - 120.0, 8.0));
@@ -278,30 +282,30 @@ impl App {
                 let k = if size > 0 { (got as f32 / size as f32).clamp(0.0, 1.0) } else { 0.0 };
                 w::fill(&p, Rect::from_min_size(bar.min, vec2(bar.width() * k, bar.height())), &t, 4.0, t.p.accent);
                 let mb = |b: u64| b as f64 / 1_048_576.0;
-                w::put(&p, w::line(&p, &format!("{:.1} of {:.1} MB", mb(got), mb(size.max(asset.size))), w::mono(12.0), t.p.ink_muted, 120.0), bar.right() + 12.0, bar.center().y);
-                let what = if self.updates.auto { "Downloading, then Ongaku restarts" } else { "Downloading" };
+                w::put(&p, w::line(&p, &fill("{done} of {total} MB", &[("done", &decimal(mb(got), 1)), ("total", &decimal(mb(size.max(asset.size)), 1))]), w::mono(12.0), t.p.ink_muted, 120.0), bar.right() + 12.0, bar.center().y);
+                let what = if self.updates.auto { tr("Downloading, then Ongaku restarts") } else { tr("Downloading") };
                 w::put(&p, w::line(&p, what, w::font(12.0), t.p.ink_faint, inner_w), x, y + 36.0 + 12.0);
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
             Some((Some(Ok(file)), _, _)) => {
                 // In, but not on its way (downloaded from Settings): finish here too.
-                let label = "Restart to finish";
+                let label = tr("Restart to finish");
                 let (go, gr) = w::button(ui, &mut self.icons, &t, "update-card-restart", pos2(x, y), label, Some("check"), true);
                 if go.clicked() {
                     self.finish_update(&ctx, file);
                 }
-                let (l, _) = w::button(ui, &mut self.icons, &t, "update-card-later", pos2(gr.right() + SPACE_2, y), "Later", None, false);
+                let (l, _) = w::button(ui, &mut self.icons, &t, "update-card-later", pos2(gr.right() + SPACE_2, y), tr("Later"), None, false);
                 later |= l.clicked();
             }
             Some((Some(Err(e)), _, _)) => {
-                let (again, gr) = w::button(ui, &mut self.icons, &t, "update-card-again", pos2(x, y), "Try again", Some("chevron-down"), true);
+                let (again, gr) = w::button(ui, &mut self.icons, &t, "update-card-again", pos2(x, y), tr("Try again"), Some("chevron-down"), true);
                 if again.clicked() {
                     self.updates.auto = true;
                     self.start_download(&ctx, &rel);
                 }
-                let (l, _) = w::button(ui, &mut self.icons, &t, "update-card-later", pos2(gr.right() + SPACE_2, y), "Later", None, false);
+                let (l, _) = w::button(ui, &mut self.icons, &t, "update-card-later", pos2(gr.right() + SPACE_2, y), tr("Later"), None, false);
                 later |= l.clicked();
-                w::put(&p, w::line(&p, &format!("Couldn't update: {e}"), w::font(12.0), t.p.danger, inner_w), x, y + 36.0 + 14.0);
+                w::put(&p, w::line(&p, &fill("Couldn't update: {why}", &[("why", &e)]), w::font(12.0), t.p.danger, inner_w), x, y + 36.0 + 14.0);
             }
         }
         if later {
@@ -345,7 +349,7 @@ impl App {
             update::swap(&file, &start)
         } else {
             note(Problem::UpdateDamaged, Detail::None);
-            Err("the download changed after it was checked, so it wasn't used".into())
+            Err(tr("the download changed after it was checked, so it wasn't used").into())
         };
         if let Err(e) = placed {
             d.done = Some(Err(e));
@@ -356,8 +360,8 @@ impl App {
         let Some(_held) = update::checked(&start, &d.asset) else {
             note(Problem::UpdateDamaged, Detail::None);
             let restored = std::fs::rename(start.with_extension("exe.old"), &start).is_ok();
-            let why = if restored { "The update could not be verified. The old version is back." }
-                else { "The update could not be verified or rolled back. Leave Ongaku open and reinstall from the release page." };
+            let why = if restored { tr("The update could not be verified. The old version is back.") }
+                else { tr("The update could not be verified or rolled back. Leave Ongaku open and reinstall from the release page.") };
             d.done = Some(Err(why.into()));
             return;
         };
@@ -365,7 +369,7 @@ impl App {
             Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(e) => {
                 if let Some(d) = &mut self.updates.download {
-                    d.done = Some(Err(format!("couldn't start it: {e}")));
+                    d.done = Some(Err(fill("couldn't start it: {error}", &[("error", &e)])));
                 }
             }
         }
@@ -374,41 +378,41 @@ impl App {
     pub(crate) fn prefs_updates(&mut self, ui: &mut Ui) {
         let t = self.t;
         let ctx = ui.ctx().clone();
-        self.section_title(ui, "This version");
+        self.section_title(ui, tr("This version"));
         let (a, b, c) = update::current();
         let status = match (&self.updates.checking, &self.updates.result) {
-            (Some(_), _) => "Asking GitHub…".to_string(),
-            (_, None) => "Not checked yet.".to_string(),
-            (_, Some((Err(e), _))) => format!("Couldn't check: {e}."),
-            (_, Some((Ok(None), _))) => "No releases on GitHub yet.".to_string(),
-            (_, Some((Ok(Some(r)), _))) if r.newer() => format!("Ongaku {} is out.", r.label()),
-            (_, Some((Ok(Some(_)), _))) => "Ongaku is up to date.".to_string(),
+            (Some(_), _) => tr("Asking GitHub…").to_string(),
+            (_, None) => tr("Not checked yet.").to_string(),
+            (_, Some((Err(e), _))) => fill("Couldn't check: {why}.", &[("why", &e)]),
+            (_, Some((Ok(None), _))) => tr("No releases on GitHub yet.").to_string(),
+            (_, Some((Ok(Some(r)), _))) if r.newer() => fill("Ongaku {version} is out.", &[("version", &r.label())]),
+            (_, Some((Ok(Some(_)), _))) => tr("Ongaku is up to date.").to_string(),
         };
         let r = self.pref_row(ui, &format!("Ongaku {a}.{b}.{c}"), &status, 150.0);
         let busy = self.updates.checking.is_some();
-        let (resp, _) = w::button(ui, &mut self.icons, &t, "check-updates", pos2(r.right() - 136.0, r.top()), if busy { "Checking…" } else { "Check now" }, Some("chevron-right"), false);
+        let (resp, _) = w::button(ui, &mut self.icons, &t, "check-updates", pos2(r.right() - 136.0, r.top()), if busy { tr("Checking…") } else { tr("Check now") }, Some("chevron-right"), false);
         if resp.clicked() && !busy {
             self.check_updates(&ctx, false);
         }
         if self.toggle_row(
             ui,
             "check-updates-start",
-            "Check for updates",
-            "Twice a day while Ongaku is open, ask GitHub for the newest release, and offer it if there is one. Nothing about you or your music is sent.",
+            tr("Check for updates"),
+            tr("Twice a day while Ongaku is open, ask GitHub for the newest release, and offer it if there is one. Nothing about you or your music is sent."),
             self.settings.startup.check_updates,
         ) {
             self.settings.startup.check_updates = !self.settings.startup.check_updates;
         }
-        let about = "Free under the GPLv3 with extra terms, from github.com/invictus-1/Ongaku. If you paid someone for it, the money didn't go to the people who made it.";
-        let r = self.pref_row(ui, "Licences", about, 170.0);
-        let (resp, _) = w::button(ui, &mut self.icons, &t, "licences", pos2(r.right() - 156.0, r.top()), "Open licences", Some("folder"), false);
+        let about = tr("Free under the GPLv3 with extra terms, from github.com/invictus-1/Ongaku. If you paid someone for it, the money didn't go to the people who made it.");
+        let r = self.pref_row(ui, tr("Licences"), about, 170.0);
+        let (resp, _) = w::button(ui, &mut self.icons, &t, "licences", pos2(r.right() - 156.0, r.top()), tr("Open licences"), Some("folder"), false);
         if resp.clicked() {
             let dir = crate::store::data_dir().join("licenses");
             match crate::licences::write(&dir) {
                 Ok(()) => crate::shell::open(dir),
                 Err(e) => {
                     ongaku_problems::not_written(&e);
-                    self.toast(&format!("Couldn't write the licences: {e}"), None);
+                    self.toast(&fill("Couldn't write the licences: {error}", &[("error", &e)]), None);
                 }
             }
         }
@@ -431,7 +435,7 @@ impl App {
         let mut y = card.top() + 20.0;
         let title = w::display(&p, &t, &format!("Ongaku {}", rel.label()), 26.0, x, y, wdt - 40.0, t.p.accent_ink);
         y = title.bottom() + 8.0;
-        let when = if rel.date.is_empty() { rel.name.clone() } else { format!("{} · released {}", rel.name, super::stats::nice_date(&rel.date)) };
+        let when = if rel.date.is_empty() { rel.name.clone() } else { format!("{} · {}", rel.name, fill("released {date}", &[("date", &super::stats::nice_date(&rel.date))])) };
         w::put(&p, w::line(&p, &when, w::font(12.0), t.p.ink_faint, wdt - 40.0), x, y + 7.0);
         y += 22.0 + SPACE_3;
         for g in galleys {
@@ -440,7 +444,7 @@ impl App {
             y += h + 4.0;
         }
         if notes.len() > shown.len() {
-            w::put(&p, w::line(&p, "…and more on GitHub.", w::font(12.0), t.p.ink_faint, 300.0), x, y + 8.0);
+            w::put(&p, w::line(&p, tr("…and more on GitHub."), w::font(12.0), t.p.ink_faint, 300.0), x, y + 8.0);
             y += 22.0;
         }
         y += SPACE_3;
@@ -448,11 +452,11 @@ impl App {
         let page = rel.page.clone();
         let gh_x = match (&rel.asset, self.updates.download.as_ref().map(|d| (d.done.clone(), d.got.load(Ordering::Relaxed), d.size))) {
             (None, _) => {
-                w::put(&p, w::line(&p, "This release has nothing for Ongaku to install.", w::font(13.0), t.p.ink_muted, 360.0), x, y + 18.0);
+                w::put(&p, w::line(&p, tr("This release has nothing for Ongaku to install."), w::font(13.0), t.p.ink_muted, 360.0), x, y + 18.0);
                 x + 370.0
             }
             (Some(_), None) => {
-                let label = "Download and update";
+                let label = tr("Download and update");
                 let (go, gr) = w::button(ui, &mut self.icons, &t, "update-go", at, label, Some("chevron-down"), true);
                 if go.clicked() {
                     self.start_download(&ctx, &rel);
@@ -466,11 +470,11 @@ impl App {
                 let k = if size > 0 { (got as f32 / size as f32).clamp(0.0, 1.0) } else { 0.0 };
                 w::fill(&p, Rect::from_min_size(bar.min, vec2(bar.width() * k, bar.height())), &t, 4.0, t.p.accent);
                 let mb = |b: u64| b as f64 / 1_048_576.0;
-                w::put(&p, w::line(&p, &format!("{:.1} of {:.1} MB", mb(got), mb(size.max(a.size))), w::mono(12.0), t.p.ink_muted, 200.0), bar.right() + 12.0, bar.center().y);
+                w::put(&p, w::line(&p, &fill("{done} of {total} MB", &[("done", &decimal(mb(got), 1)), ("total", &decimal(mb(size.max(a.size)), 1))]), w::mono(12.0), t.p.ink_muted, 200.0), bar.right() + 12.0, bar.center().y);
                 bar.right() + 160.0
             }
             (Some(_), Some((Some(Ok(file)), _, _))) => {
-                let label = "Restart to finish";
+                let label = tr("Restart to finish");
                 let (go, gr) = w::button(ui, &mut self.icons, &t, "update-restart", at, label, Some("check"), true);
                 if go.clicked() {
                     self.finish_update(&ctx, file);
@@ -478,7 +482,7 @@ impl App {
                 gr.right() + SPACE_2
             }
             (Some(_), Some((Some(Err(e)), _, _))) => {
-                let (again, gr) = w::button(ui, &mut self.icons, &t, "update-again", at, "Try again", Some("chevron-down"), false);
+                let (again, gr) = w::button(ui, &mut self.icons, &t, "update-again", at, tr("Try again"), Some("chevron-down"), false);
                 if again.clicked() {
                     self.start_download(&ctx, &rel);
                 }
@@ -487,7 +491,7 @@ impl App {
             }
         };
         if !page.is_empty() {
-            let (gh, _) = w::button(ui, &mut self.icons, &t, "update-page", pos2(gh_x, y), "See on GitHub", None, false);
+            let (gh, _) = w::button(ui, &mut self.icons, &t, "update-page", pos2(gh_x, y), tr("See on GitHub"), None, false);
             if gh.clicked() && page.starts_with("https://github.com/") {
                 crate::shell::open(&page);
             }

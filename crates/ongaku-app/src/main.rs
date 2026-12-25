@@ -49,7 +49,9 @@ fn main() -> eframe::Result {
     let t0 = Instant::now();
     dlls::from_system();
     // Before anything is read or written, and before an Ongaku already running is looked for.
-    if let Some(code) = ongaku_problems::refused(false) {
+    // Windows' language, until the settings are read below.
+    ongaku_words::speak(None);
+    if let Some(code) = ongaku_problems::refused(false, ongaku_words::tr("Close this window and open Ongaku normally, without Run as administrator. This also applies to setup and removal.")) {
         std::process::exit(code);
     }
     perf::start(t0);
@@ -57,6 +59,11 @@ fn main() -> eframe::Result {
     let whole = |a: std::ffi::OsString| if a.to_string_lossy().starts_with("--") { a } else { std::path::absolute(&a).map_or(a, |p| p.into_os_string()) };
     let open: Vec<std::ffi::OsString> = std::env::args_os().skip(1).map(whole).collect();
     let selftest = std::env::var_os("ONGAKU_SELFTEST").map(PathBuf::from);
+    match (&selftest, std::env::var("ONGAKU_LANG")) {
+        // A self-test in one language, whatever this PC speaks.
+        (Some(_), tag) => ongaku_words::set(tag.ok().and_then(|t| ongaku_words::Lang::from_tag(&t)).unwrap_or(ongaku_words::Lang::En)),
+        _ => settings::speak(settings::dir().as_deref()),
+    }
     if let Some(dir) = &selftest
         && std::env::var_os("ONGAKU_DATA").is_none()
     {

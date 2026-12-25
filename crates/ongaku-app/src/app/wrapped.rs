@@ -2,15 +2,15 @@
 //! worker thread; the slides step on with ← and →, a click, or the dots along the top, and the
 //! last one is a card that can be saved as a picture or turned into a playlist.
 
+use ongaku_words::{count, decimal, fill, key, month, month_short, number, percent, sentences, tr, weekday};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crossbeam_channel::Receiver;
 use egui::{CornerRadius, Painter, Rect, Sense, Ui, pos2, vec2};
 
-use super::stats::{MONTHS, WEEKDAYS, nice_date, span, streaks};
+use super::stats::{nice_date, span, streaks};
 use super::{App, View};
-use crate::library::count;
 use crate::motion;
 use crate::store::Recap;
 use crate::theme::{Theme, alpha};
@@ -102,67 +102,54 @@ fn faded(p: &Painter, a: f32) -> Painter {
     q
 }
 
-/// "1,234".
-fn thousands(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
 /// Hours, or minutes under two hours: "212 hours", "84 minutes".
 fn hours(secs: f64) -> String {
     let h = secs / 3600.0;
-    if h >= 2.0 { format!("{} hours", thousands(h.round() as u64)) } else { format!("{} minutes", (secs / 60.0).round() as u64) }
+    if h >= 2.0 { count("{n} hours", h.round() as u64, &[]) } else { count("{n} minutes", (secs / 60.0).round() as u64, &[]) }
 }
 
 /// What kind of listener the year shows, as a title and a line about it.
 fn persona(r: &Recap, top_artist: Option<&(String, f64)>, top_song: Option<(&str, u32)>, artists: usize) -> (String, String) {
     let total: f64 = r.hours.iter().sum();
     if total <= 0.0 {
-        return ("Just getting started".into(), "Play a few albums and this fills in.".into());
+        return (tr("Just getting started").into(), tr("Play a few albums and this fills in.").into());
     }
     let share = |hs: &[usize]| hs.iter().map(|&h| r.hours[h]).sum::<f64>() / total;
     let late = share(&[22, 23, 0, 1, 2, 3]);
     let early = share(&[5, 6, 7, 8]);
     let weekend = (r.weekdays[0] + r.weekdays[6]) / total;
-    let pct = |x: f64| format!("{:.0}%", 100.0 * x);
+    let pct = |x: f64| percent(100.0 * x);
     if late >= 0.3 {
-        return ("Night owl".into(), format!("{} of your listening happened after 10 pm.", pct(late)));
+        return (tr("Night owl").into(), fill("{share} of your listening happened after 10 pm.", &[("share", &pct(late))]));
     }
     if early >= 0.25 {
-        return ("Early riser".into(), format!("{} of your listening happened before 9 am.", pct(early)));
+        return (tr("Early riser").into(), fill("{share} of your listening happened before 9 am.", &[("share", &pct(early))]));
     }
     if let Some((name, secs)) = top_artist
         && secs / total >= 0.25
     {
-        return ("Devoted".into(), format!("{} of your time went to {name}.", pct(secs / total)));
+        return (tr("Devoted").into(), fill("{share} of your time went to {name}.", &[("share", &pct(secs / total)), ("name", &name)]));
     }
     if let Some((title, n)) = top_song
         && n >= 25
     {
-        return ("On repeat".into(), format!("You played {title} {n} times."));
+        return (tr("On repeat").into(), count("You played {title} {n} times.", n as u64, &[("title", &title)]));
     }
     if artists >= 40 {
-        return ("Explorer".into(), format!("{artists} different artists made it into your year."));
+        return (tr("Explorer||someone who finds new artists").into(), count("{n} different artists made it into your year.", artists as u64, &[]));
     }
     if weekend >= 0.4 {
-        return ("Weekend listener".into(), format!("{} of your listening fell on Saturdays and Sundays.", pct(weekend)));
+        return (tr("Weekend listener").into(), fill("{share} of your listening fell on Saturdays and Sundays.", &[("share", &pct(weekend))]));
     }
     let peak = (0..24).max_by(|&a, &b| r.hours[a].total_cmp(&r.hours[b])).unwrap_or(12);
-    ("All-day listener".into(), format!("Your music ran through the whole day, peaking around {peak}:00."))
+    (tr("All-day listener").into(), fill("Your music ran through the whole day, peaking around {time}.", &[("time", &format!("{peak}:00"))]))
 }
 
 /// "Other years": one chip per year with music; returns the one clicked.
 fn years(ui: &Ui, t: &Theme, v: &WrappedView, at: egui::Pos2) -> Option<i32> {
     let p = ui.painter();
     let (mut x, y) = (at.x, at.y);
-    w::overline(p, t, "Other years", x, y);
+    w::overline(p, t, tr("Other years"), x, y);
     x += 110.0;
     let mut pick = None;
     for &yr in v.r.years.iter().take(6) {
@@ -319,8 +306,8 @@ impl App {
         {
             self.wrapped_saved = None;
             match res {
-                Ok(name) => self.toast(&format!("Saved to Pictures as {name}"), None),
-                Err(e) => self.toast(&format!("Couldn't save the picture: {e}"), None),
+                Ok(name) => self.toast(&fill("Saved to Pictures as {name}", &[("name", &name)]), None),
+                Err(e) => self.toast(&fill("Couldn't save the picture: {why}", &[("why", &tr(e))]), None),
             }
         }
         if !self.wrapped_failed && self.wrapped.as_ref().is_none_or(|v| v.asked != asked) {
@@ -331,7 +318,7 @@ impl App {
         w::glass(&p, src, inner, &t, t.c.corner, true);
         let Some(v) = self.wrapped.take().filter(|v| v.asked == asked) else {
             let year = if asked == 0 { self.this_year() } else { asked };
-            let note = if self.wrapped_job.is_some() { format!("Adding up {year}…") } else { "Wrapped couldn't read your listening. Go back to Stats and try again.".into() };
+            let note = if self.wrapped_job.is_some() { fill("Adding up {year}…", &[("year", &year)]) } else { tr("Wrapped couldn't read your listening. Go back to Stats and try again.").into() };
             w::display(&p, &t, &note, 28.0, inner.left() + 56.0, inner.center().y - 20.0, inner.width() - 112.0, t.p.ink_muted);
             return;
         };
@@ -406,7 +393,7 @@ impl App {
 
         // Along the bottom: how to move on, and where we are.
         let foot = inner.bottom() - 28.0;
-        let hint = if at + 1 < n { "← → or click to move on" } else { "← to look back" };
+        let hint = if at + 1 < n { tr("← → or click to move on") } else { tr("← to look back") };
         w::put(&p, w::line(&p, hint, w::font(12.0), t.p.ink_faint, 300.0), inner.left() + 32.0, foot);
         w::put_right(&p, w::line(&p, &format!("{} / {n}", at + 1), w::mono(12.0), t.p.ink_faint, 100.0), inner.right() - 32.0, foot);
 
@@ -415,26 +402,26 @@ impl App {
         match slide {
             Slide::Empty => {
                 let e = faded(&p, reveal(k, 0));
-                w::overline(&e, &t, "Not much to wrap yet", c.left(), c.top() + 40.0);
+                w::overline(&e, &t, tr("Not much to wrap yet"), c.left(), c.top() + 40.0);
                 w::display(&e, &t, &v.year.to_string(), 120.0, c.left(), c.top() + 64.0, c.width(), t.p.accent_ink);
                 let e = faded(&p, reveal(k, 1));
-                w::put(&e, w::line(&e, &format!("Ongaku hasn't heard enough music in {} to look back on.", v.year), w::font(20.0), t.p.ink, c.width()), c.left(), c.top() + 230.0);
-                w::put(&e, w::line(&e, "Play some favourites and come back: every song counts from its first 30 seconds.", w::font(15.0), t.p.ink_muted, c.width()), c.left(), c.top() + 264.0);
+                w::put(&e, w::line(&e, &fill("Ongaku hasn't heard enough music in {year} to look back on.", &[("year", &v.year)]), w::font(20.0), t.p.ink, c.width()), c.left(), c.top() + 230.0);
+                w::put(&e, w::line(&e, tr("Play some favourites and come back: every song counts from its first 30 seconds."), w::font(15.0), t.p.ink_muted, c.width()), c.left(), c.top() + 264.0);
                 if v.r.years.iter().any(|&y| y != v.year) {
                     act = years(ui, &t, &v, pos2(c.left(), (c.top() + 320.0).min(c.bottom() - 18.0))).map(Act::Year);
                 }
             }
             Slide::Intro => {
                 let e = faded(&p, reveal(k, 0));
-                w::overline(&e, &t, "Your year in music", c.left(), c.top() + 30.0);
+                w::overline(&e, &t, tr("Your year in music"), c.left(), c.top() + 30.0);
                 let size = (c.height() * 0.42).clamp(96.0, 260.0);
                 let y = c.top() + 50.0 + 24.0 * (1.0 - reveal(k, 0));
                 w::display(&e, &t, &v.year.to_string(), size, c.left() - size * 0.04, y, c.width(), t.p.accent_ink);
                 let base = y + size * 1.2 + 16.0;
                 let e = faded(&p, reveal(k, 2));
-                w::put(&e, w::line(&e, &format!("{} of music across {}.", hours(v.r.music), count(v.r.days.len(), "day", "days")), w::font_sb(26.0), t.p.ink, c.width()), c.left(), base);
+                w::put(&e, w::line(&e, &count("{time} of music across {n} days.", v.r.days.len() as u64, &[("time", &hours(v.r.music))]), w::font_sb(26.0), t.p.ink, c.width()), c.left(), base);
                 let e = faded(&p, reveal(k, 3));
-                let line = format!("{} plays · {} · {}", thousands(v.r.plays), count(v.songs, "song", "songs"), count(v.artists, "artist", "artists"));
+                let line = format!("{} · {} · {}", count("{n} plays", v.r.plays, &[]), count("{n} songs", v.songs as u64, &[]), count("{n} artists", v.artists as u64, &[]));
                 w::put(&e, w::line(&e, &line, w::font(17.0), t.p.ink_muted, c.width()), c.left(), base + 40.0);
                 // Other years with music.
                 if v.r.years.len() > 1 {
@@ -443,23 +430,23 @@ impl App {
             }
             Slide::Time => {
                 let e = faded(&p, reveal(k, 0));
-                w::overline(&e, &t, "Time well spent", c.left(), c.top() + 30.0);
+                w::overline(&e, &t, tr("Time well spent"), c.left(), c.top() + 30.0);
                 let count_up = motion::ease_out(((k - 0.05) / 0.8).clamp(0.0, 1.0));
                 let mins = (v.r.music / 60.0 * count_up as f64).round() as u64;
                 let size = (c.height() * 0.3).clamp(80.0, 190.0);
-                w::display(&e, &t, &thousands(mins), size, c.left() - size * 0.03, c.top() + 56.0, c.width(), t.p.accent_ink);
+                w::display(&e, &t, &number(mins), size, c.left() - size * 0.03, c.top() + 56.0, c.width(), t.p.accent_ink);
                 let y = c.top() + 56.0 + size * 1.2 + 10.0;
-                w::put(&e, w::line(&e, "minutes of music", w::font_sb(26.0), t.p.ink, c.width()), c.left(), y);
+                w::put(&e, w::line(&e, tr("minutes of music||under a big number"), w::font_sb(26.0), t.p.ink, c.width()), c.left(), y);
                 let e = faded(&p, reveal(k, 2));
                 let days = v.r.music / 86_400.0;
-                let feel = if days >= 1.0 { format!("That's {:.1} days, back to back.", days) } else { format!("That's {} back to back.", span(v.r.music)) };
+                let feel = if days >= 1.0 { fill("That's {days} days, back to back.", &[("days", &decimal(days, 1))]) } else { fill("That's {time} back to back.", &[("time", &span(v.r.music))]) };
                 w::put(&e, w::line(&e, &feel, w::font(19.0), t.p.ink_muted, c.width()), c.left(), y + 46.0);
                 let e = faded(&p, reveal(k, 3));
-                let mut facts = vec![(count(v.r.days.len(), "day", "days"), "with music".to_string()), (count(v.streak as usize, "day", "days"), "longest run in a row".into())];
+                let mut facts = vec![(count("{n} days", v.r.days.len() as u64, &[]), tr("with music||under a number of days").to_string()), (count("{n} days", v.streak as u64, &[]), tr("longest run in a row||under a number of days").into())];
                 if v.r.last_year > 60.0 {
                     let change = 100.0 * (v.r.music - v.r.last_year) / v.r.last_year;
-                    let text = if change >= 0.0 { format!("+{change:.0}%") } else { format!("{change:.0}%") };
-                    facts.push((text, format!("on {}", v.year - 1)));
+                    let text = if change >= 0.0 { format!("+{}", percent(change)) } else { percent(change) };
+                    facts.push((text, fill("compared with {year}", &[("year", &(v.year - 1))])));
                 }
                 let fw = (c.width() / 3.0).min(300.0);
                 for (i, (big, small)) in facts.iter().enumerate() {
@@ -479,21 +466,21 @@ impl App {
                 let x = c.left() + side + 56.0;
                 let tw = c.right() - x;
                 let e = faded(&p, reveal(k, 1));
-                w::overline(&e, &t, "Your song of the year", x, c.center().y - 120.0);
-                let tr = &self.lib.tracks[i];
-                let size = fit(&e, &t, &tr.title, 64.0, 34.0, tw);
-                let r = w::display(&e, &t, &tr.title, size, x, c.center().y - 100.0, tw, t.p.ink);
+                w::overline(&e, &t, tr("Your song of the year"), x, c.center().y - 120.0);
+                let trk = &self.lib.tracks[i];
+                let size = fit(&e, &t, &trk.title, 64.0, 34.0, tw);
+                let r = w::display(&e, &t, &trk.title, size, x, c.center().y - 100.0, tw, t.p.ink);
                 let e = faded(&p, reveal(k, 2));
-                w::put(&e, w::line(&e, tr.credited(), w::font(22.0), t.p.ink_muted, tw), x, r.bottom() + 20.0);
-                w::put(&e, w::line(&e, &format!("{} · {}", count(plays as usize, "play", "plays"), span(secs)), w::mono(15.0), t.p.accent_ink, tw), x, r.bottom() + 56.0);
-                let (b, _) = w::button(ui, &mut self.icons, &t, "wrapped-play-song", pos2(x, r.bottom() + 88.0), "Play it", Some("play"), true);
+                w::put(&e, w::line(&e, trk.credited(), w::font(22.0), t.p.ink_muted, tw), x, r.bottom() + 20.0);
+                w::put(&e, w::line(&e, &format!("{} · {}", count("{n} plays", plays as u64, &[]), span(secs)), w::mono(15.0), t.p.accent_ink, tw), x, r.bottom() + 56.0);
+                let (b, _) = w::button(ui, &mut self.icons, &t, "wrapped-play-song", pos2(x, r.bottom() + 88.0), tr("Play it"), Some("play"), true);
                 if b.clicked() {
                     act = Some(Act::Play(vec![i], 0));
                 }
             }
             Slide::Songs => {
                 let e = faded(&p, reveal(k, 0));
-                w::overline(&e, &t, "Your top songs", c.left(), c.top() + 30.0);
+                w::overline(&e, &t, tr("Your top songs"), c.left(), c.top() + 30.0);
                 let rows = v.top_songs.len().min(5);
                 let rh = ((c.height() - 70.0) / 5.0).min(104.0);
                 let list: Vec<usize> = v.top_songs.iter().map(|s| s.0).collect();
@@ -515,24 +502,24 @@ impl App {
                     let art = Rect::from_center_size(pos2(row.left() + 84.0 + side / 2.0, cy), vec2(side, side));
                     self.paint_art_zoom(&ctx, &e, self.lib.tracks[i].album_index, art, t.c.corner_sm, 1.0);
                     let tx = art.right() + 20.0;
-                    let tail = w::line(&e, &count(plays as usize, "play", "plays"), w::mono(14.0), t.p.ink_muted, 200.0);
+                    let tail = w::line(&e, &count("{n} plays", plays as u64, &[]), w::mono(14.0), t.p.ink_muted, 200.0);
                     let tail_w = tail.size().x;
                     w::put_right(&e, tail, row.right() - 16.0, cy);
-                    let tr = &self.lib.tracks[i];
+                    let trk = &self.lib.tracks[i];
                     let tw = row.right() - tx - tail_w - 40.0;
-                    w::put(&e, w::line(&e, &tr.title, w::font_sb(20.0), t.p.ink, tw), tx, cy - 11.0);
-                    w::put(&e, w::line(&e, tr.credited(), w::font(15.0), t.p.ink_muted, tw), tx, cy + 13.0);
+                    w::put(&e, w::line(&e, &trk.title, w::font_sb(20.0), t.p.ink, tw), tx, cy - 11.0);
+                    w::put(&e, w::line(&e, trk.credited(), w::font(15.0), t.p.ink_muted, tw), tx, cy + 13.0);
                 }
             }
             Slide::Artists => {
                 let (name, secs) = &v.top_artists[0];
                 let total = v.r.music.max(1.0);
                 let e = faded(&p, reveal(k, 0));
-                w::overline(&e, &t, "Your artist of the year", c.left(), c.top() + 30.0);
+                w::overline(&e, &t, tr("Your artist of the year"), c.left(), c.top() + 30.0);
                 let size = fit(&e, &t, name, (c.height() * 0.16).clamp(48.0, 96.0), 36.0, c.width());
                 let r = w::display(&e, &t, name, size, c.left(), c.top() + 50.0, c.width(), t.p.accent_ink);
                 let e = faded(&p, reveal(k, 1));
-                let line = format!("{} together · {:.0}% of your listening", span(*secs), 100.0 * secs / total);
+                let line = format!("{} · {}", fill("{time} together", &[("time", &span(*secs))]), fill("{share} of your listening", &[("share", &percent(100.0 * secs / total))]));
                 w::put(&e, w::line(&e, &line, w::font(19.0), t.p.ink_muted, c.width()), c.left(), r.bottom() + 18.0);
                 // The rest of the five, as bars against the first.
                 let top = secs.max(1.0);
@@ -550,11 +537,11 @@ impl App {
                     e.rect_filled(Rect::from_min_size(track.min, vec2(fill, 5.0)), 2.5, t.p.accent);
                 }
                 let e = faded(&p, reveal(k, 6));
-                w::put(&e, w::line(&e, &format!("{} in all this year.", count(v.artists, "artist", "artists")), w::font(14.0), t.p.ink_faint, c.width()), c.left(), c.bottom() - 6.0);
+                w::put(&e, w::line(&e, &count("{n} artists in all this year.", v.artists as u64, &[]), w::font(14.0), t.p.ink_faint, c.width()), c.left(), c.bottom() - 6.0);
             }
             Slide::Albums => {
                 let e = faded(&p, reveal(k, 0));
-                w::overline(&e, &t, "Albums on repeat", c.left(), c.top() + 30.0);
+                w::overline(&e, &t, tr("Albums on repeat"), c.left(), c.top() + 30.0);
                 let m = v.top_albums.len().max(1);
                 let gap = 24.0;
                 let side = ((c.width() - gap * (m as f32 - 1.0)) / m as f32).min(c.height() - 170.0).max(80.0);
@@ -581,42 +568,42 @@ impl App {
             Slide::Months => {
                 let best = (0..12).max_by(|&a, &b| v.r.months[a].total_cmp(&v.r.months[b])).unwrap_or(0);
                 let e = faded(&p, reveal(k, 0));
-                w::overline(&e, &t, "Month by month", c.left(), c.top() + 30.0);
-                let head = format!("{} was your month", MONTHS[best]);
+                w::overline(&e, &t, tr("Month by month"), c.left(), c.top() + 30.0);
+                let head = fill("{month} was your month", &[("month", &month(best))]);
                 let r = w::display(&e, &t, &head, fit(&e, &t, &head, 52.0, 32.0, c.width()), c.left(), c.top() + 50.0, c.width(), t.p.ink);
                 let e = faded(&p, reveal(k, 1));
-                let mut line = format!("{} of music in {}.", span(v.r.months[best]), MONTHS[best]);
+                let mut line = fill("{time} of music in that month.", &[("time", &span(v.r.months[best]))]);
                 if let Some((d, secs)) = &v.r.top_day {
-                    line += &format!(" Your biggest day was {}, with {}.", nice_date(d), span(*secs));
+                    line = sentences(&[&line, &fill("Your biggest day was {date}, with {time}.", &[("date", &nice_date(d)), ("time", &span(*secs))])]);
                 }
                 w::put(&e, w::line(&e, &line, w::font(18.0), t.p.ink_muted, c.width()), c.left(), r.bottom() + 16.0);
                 let plot = Rect::from_min_max(pos2(c.left(), r.bottom() + 60.0), pos2(c.right(), c.bottom() - 28.0));
-                let labels: Vec<String> = MONTHS.iter().map(|m| m[..3].to_string()).collect();
-                bars(ui, &p, &t, plot, &v.r.months, &labels, Some(best), k, id.with("months"), |i, x| format!("{} · {}", MONTHS[i], span(x)));
+                let labels: Vec<String> = (0..12).map(month_short).collect();
+                bars(ui, &p, &t, plot, &v.r.months, &labels, Some(best), k, id.with("months"), |i, x| format!("{} · {}", month(i), span(x)));
             }
             Slide::Persona => {
                 let e = faded(&p, reveal(k, 0));
-                w::overline(&e, &t, "Your listening personality", c.left(), c.top() + 30.0);
+                w::overline(&e, &t, tr("Your listening personality"), c.left(), c.top() + 30.0);
                 let size = fit(&e, &t, &v.persona.0, (c.height() * 0.17).clamp(52.0, 110.0), 40.0, c.width());
                 let r = w::display(&e, &t, &v.persona.0, size, c.left(), c.top() + 50.0, c.width(), t.p.accent_ink);
                 let e = faded(&p, reveal(k, 1));
                 w::put(&e, w::line(&e, &v.persona.1, w::font(20.0), t.p.ink, c.width()), c.left(), r.bottom() + 18.0);
                 let fav = (0..7).max_by(|&a, &b| v.r.weekdays[a].total_cmp(&v.r.weekdays[b])).unwrap_or(0);
-                w::put(&e, w::line(&e, &format!("Your favourite day to listen was {}.", WEEKDAYS[fav]), w::font(16.0), t.p.ink_muted, c.width()), c.left(), r.bottom() + 50.0);
+                w::put(&e, w::line(&e, &fill("Your favourite day to listen: {day}.", &[("day", &weekday(fav))]), w::font(16.0), t.p.ink_muted, c.width()), c.left(), r.bottom() + 50.0);
                 let plot = Rect::from_min_max(pos2(c.left(), r.bottom() + 96.0), pos2(c.right(), c.bottom() - 28.0));
                 let labels: Vec<String> = (0..24).map(|h| if h % 6 == 0 { format!("{h}:00") } else { String::new() }).collect();
                 let peak = (0..24).max_by(|&a, &b| v.r.hours[a].total_cmp(&v.r.hours[b]));
-                bars(ui, &p, &t, plot, &v.r.hours, &labels, peak, k, id.with("hours"), |h, x| format!("{h}:00 to {}:00 · {}", (h + 1) % 24, span(x)));
+                bars(ui, &p, &t, plot, &v.r.hours, &labels, peak, k, id.with("hours"), |h, x| format!("{} · {}", fill("{from} to {to}||times of the day", &[("from", &format!("{h}:00")), ("to", &format!("{}:00", (h + 1) % 24))]), span(x)));
             }
             Slide::Books => {
                 let e = faded(&p, reveal(k, 0));
-                w::overline(&e, &t, "Between the songs", c.left(), c.top() + 30.0);
+                w::overline(&e, &t, tr("Between the songs"), c.left(), c.top() + 30.0);
                 let size = (c.height() * 0.3).clamp(80.0, 180.0);
                 let count_up = motion::ease_out(((k - 0.05) / 0.8).clamp(0.0, 1.0)) as f64;
                 let h = v.r.book_secs / 3600.0 * count_up;
-                let big = if v.r.book_secs >= 7200.0 { format!("{:.0}", h) } else { format!("{:.0}", h * 60.0) };
+                let big = number(if v.r.book_secs >= 7200.0 { h } else { h * 60.0 }.round() as u64);
                 w::display(&e, &t, &big, size, c.left() - size * 0.03, c.top() + 56.0, c.width(), t.p.book_ink);
-                let unit = if v.r.book_secs >= 7200.0 { "hours of audiobooks" } else { "minutes of audiobooks" };
+                let unit = if v.r.book_secs >= 7200.0 { tr("hours of audiobooks||under a big number") } else { tr("minutes of audiobooks||under a big number") };
                 let e = faded(&p, reveal(k, 1));
                 let y = c.top() + 56.0 + size * 1.2 + 10.0;
                 w::put(&e, w::line(&e, unit, w::font_sb(26.0), t.p.ink, c.width()), c.left(), y);
@@ -629,7 +616,7 @@ impl App {
                     let bk = &self.lib.books[b];
                     let x = art.right() + 28.0;
                     let tw = c.right() - x;
-                    w::overline(&e, &t, "Most of it with", x, art.top() + 14.0);
+                    w::overline(&e, &t, tr("Most of it with||over the audiobook heard most"), x, art.top() + 14.0);
                     w::put(&e, w::line(&e, &bk.title, w::font_sb(24.0), t.p.ink, tw), x, art.top() + 46.0);
                     w::put(&e, w::line(&e, &bk.author, w::font(16.0), t.p.ink_muted, tw), x, art.top() + 76.0);
                     w::put(&e, w::line(&e, &span(heard), w::mono(14.0), t.p.book_ink, tw), x, art.top() + 104.0);
@@ -663,12 +650,12 @@ impl App {
                 }
                 let fx = art.right() + 20.0;
                 let fw = card.right() - pad - fx;
-                w::overline(&e, &t, "Minutes", fx, art.top() + 12.0);
-                w::display(&e, &t, &thousands((v.r.music / 60.0).round() as u64), if low { 24.0 } else { 34.0 }, fx, art.top() + if low { 18.0 } else { 24.0 }, fw, t.p.ink);
+                w::overline(&e, &t, tr("Minutes"), fx, art.top() + 12.0);
+                w::display(&e, &t, &number((v.r.music / 60.0).round() as u64), if low { 24.0 } else { 34.0 }, fx, art.top() + if low { 18.0 } else { 24.0 }, fw, t.p.ink);
                 let py = art.top() + if low { 58.0 } else { 96.0 };
-                w::overline(&e, &t, "Personality", fx, py);
+                w::overline(&e, &t, tr("Personality"), fx, py);
                 w::put(&e, w::line(&e, &v.persona.0, w::font_sb(18.0), t.p.ink, fw), fx, py + if low { 20.0 } else { 24.0 });
-                let cols = [("Top songs", v.top_songs.iter().take(5).map(|s| self.lib.tracks[s.0].title.to_string()).collect::<Vec<_>>()), ("Top artists", v.top_artists.iter().map(|a| a.0.clone()).collect())];
+                let cols = [(tr("Top songs"), v.top_songs.iter().take(5).map(|s| self.lib.tracks[s.0].title.to_string()).collect::<Vec<_>>()), (tr("Top artists"), v.top_artists.iter().map(|a| a.0.clone()).collect())];
                 let colw = (iw - 16.0) / 2.0;
                 let ly = art.bottom() + if low { 22.0 } else { 36.0 };
                 let lh = ((card.bottom() - 70.0 - ly) / 5.0).clamp(18.0, 30.0);
@@ -679,35 +666,35 @@ impl App {
                         w::put(&e, w::line(&e, &format!("{}  {item}", j + 1), w::font(14.0), t.p.ink, colw), cx, ly + 26.0 + j as f32 * lh);
                     }
                 }
-                let foot = format!("{} · {} · {}", count(v.r.days.len(), "day", "days"), count(v.songs, "song", "songs"), count(v.artists, "artist", "artists"));
+                let foot = format!("{} · {} · {}", count("{n} days", v.r.days.len() as u64, &[]), count("{n} songs", v.songs as u64, &[]), count("{n} artists", v.artists as u64, &[]));
                 w::put(&e, w::line(&e, &foot, w::mono(12.0), t.p.ink_muted, iw), x, card.bottom() - 26.0);
                 self.wrapped_card = card;
 
                 // Beside it: what to do with the year.
                 let bx = card.right() + 48.0;
                 let e = faded(&p, reveal(k, 2));
-                w::overline(&e, &t, "Keep it", bx, card.top() + 32.0);
-                w::put(&e, w::line(&e, "That was your year.", w::font_sb(if c.right() - bx < 260.0 { 20.0 } else { 24.0 }), t.p.ink, c.right() - bx), bx, card.top() + 66.0);
+                w::overline(&e, &t, tr("Keep it"), bx, card.top() + 32.0);
+                w::put(&e, w::line(&e, tr("That was your year."), w::font_sb(if c.right() - bx < 260.0 { 20.0 } else { 24.0 }), t.p.ink, c.right() - bx), bx, card.top() + 66.0);
                 if let (Some(f), Some((_, d))) = (v.first, v.r.first.as_ref()) {
-                    let line = format!("It began with {} on {}.", self.lib.tracks[f].title, nice_date(d));
+                    let line = fill("It began on {date} with {title}.", &[("date", &nice_date(d)), ("title", &self.lib.tracks[f].title)]);
                     let mut job = egui::text::LayoutJob::simple(line, w::font(15.0), t.p.ink_muted, (c.right() - bx).max(80.0));
                     job.wrap.max_rows = 2;
                     e.galley(pos2(bx, card.top() + 86.0), e.layout_job(job), t.p.ink_muted);
                 }
                 let mut y = card.top() + 140.0;
-                let (b, r) = w::button(ui, &mut self.icons, &t, "wrapped-save", pos2(bx, y), "Save as picture", Some("check"), true);
+                let (b, r) = w::button(ui, &mut self.icons, &t, "wrapped-save", pos2(bx, y), tr("Save as picture"), Some("check"), true);
                 if b.clicked() {
                     act = Some(Act::Save);
                 }
                 y = r.bottom() + 12.0;
                 if !v.top_songs.is_empty() {
-                    let label = format!("Play your top {}", v.top_songs.len());
+                    let label = count("Play your top {n}||songs", v.top_songs.len() as u64, &[]);
                     let (b, r) = w::button(ui, &mut self.icons, &t, "wrapped-play", pos2(bx, y), &label, Some("play"), false);
                     if b.clicked() {
                         act = Some(Act::Play(v.top_songs.iter().map(|s| s.0).collect(), 0));
                     }
                     y = r.bottom() + 12.0;
-                    let (b, _) = w::button(ui, &mut self.icons, &t, "wrapped-list", pos2(bx, y), "Make it a playlist", Some("playlist"), false);
+                    let (b, _) = w::button(ui, &mut self.icons, &t, "wrapped-list", pos2(bx, y), tr("Make it a playlist"), Some("playlist"), false);
                     if b.clicked() {
                         act = Some(Act::Playlist(v.top_songs.iter().map(|s| s.0).collect(), v.year));
                     }
@@ -725,12 +712,12 @@ impl App {
             }
             Some(Act::Playlist(list, y)) => {
                 let id = self.new_playlist(&list);
-                let name = format!("Top songs of {y}");
+                let name = fill("Top songs of {year}", &[("year", &y)]);
                 if let Some(p) = self.playlists.iter_mut().find(|p| p.id == id) {
                     p.name = name.clone();
                 }
                 self.save_playlist(id);
-                self.toast(&format!("Made the playlist {name}"), None);
+                self.toast(&fill("Made the playlist {name}", &[("name", &name)]), None);
             }
             Some(Act::Save) => self.save_wrapped_picture(&ctx, year),
             None => {}
@@ -740,7 +727,7 @@ impl App {
     /// Takes the next frame, cuts the card out of it, and writes it to Pictures.
     fn save_wrapped_picture(&mut self, ctx: &egui::Context, year: i32) {
         let Some(dir) = pictures_dir() else {
-            self.toast("Couldn't find the Pictures folder.", None);
+            self.toast(tr("Couldn't find the Pictures folder."), None);
             return;
         };
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -763,7 +750,7 @@ impl App {
                     }
                 }
                 let res = (|| {
-                    let buf = image::RgbaImage::from_raw(wd as u32, ht as u32, px).ok_or("the card was off screen")?;
+                    let buf = image::RgbaImage::from_raw(wd as u32, ht as u32, px).ok_or(key("the card was off screen"))?;
                     let _ = std::fs::create_dir_all(&dir);
                     let mut name = format!("Ongaku Wrapped {year}.png");
                     let mut n = 2;
@@ -775,11 +762,11 @@ impl App {
                         if let image::ImageError::IoError(e) = &e {
                             ongaku_problems::not_written(e);
                         }
-                        "the file couldn't be written"
+                        key("the file couldn't be written")
                     })?;
                     Ok::<_, &str>(name)
                 })();
-                let _ = tx.send(res.map_err(str::to_string));
+                let _ = tx.send(res);
             });
         })));
         ctx.request_repaint();

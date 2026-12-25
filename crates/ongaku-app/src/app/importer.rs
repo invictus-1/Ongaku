@@ -2,6 +2,7 @@
 //! playlists. Playlists keep file paths, so songs outside the library are kept and show up as
 //! soon as their folders are added, which the report offers in one click.
 
+use ongaku_words::{count, fill, tr};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -61,6 +62,8 @@ impl App {
         let mut changed = Vec::new();
         // Two lists with one name in a single import (two "playlist.m3u") both come over.
         let mut used: HashSet<String> = HashSet::new();
+        // As it stands in brackets behind the name.
+        let from = if from == "AIMP" { from } else { tr("imported||behind a playlist's name, in brackets") };
         for mut f in found {
             let base = f.name.clone();
             let mut n = 2;
@@ -148,7 +151,7 @@ impl App {
         }
         self.smart_gen += 1;
         if !changed.is_empty() {
-            self.toast(&format!("{} brought up to date", crate::library::count(changed.len(), "playlist", "playlists")), Some(Undo::Lists(changed)));
+            self.toast(&count("{n} playlists brought up to date", changed.len() as u64, &[]), Some(Undo::Lists(changed)));
         }
         r
     }
@@ -166,7 +169,7 @@ impl App {
     /// The Import section of Settings › Library.
     pub(super) fn prefs_import(&mut self, ui: &mut Ui) {
         let t = self.t;
-        self.section_title(ui, "Import");
+        self.section_title(ui, tr("Import"));
         let stale = self.prefs.aimp.as_ref().is_none_or(|(at, _)| at.elapsed().as_secs() >= 60);
         if stale {
             let found = import::aimp_dir().as_deref().map(import::aimp_playlists).unwrap_or_default();
@@ -174,27 +177,26 @@ impl App {
         }
         let found = self.prefs.aimp.as_ref().map(|(_, f)| f.clone()).unwrap_or_default();
         let desc = if found.is_empty() {
-            "No AIMP playlists were found on this PC. A playlist file works too (below).".to_string()
+            tr("No AIMP playlists were found on this PC. A playlist file works too (below).").to_string()
         } else {
             let songs: usize = found.iter().map(|f| f.items.len()).sum();
-            format!(
-                "{} and {} in AIMP. They come over as Ongaku playlists, and importing again brings them up to date.",
-                crate::library::count(found.len(), "playlist", "playlists"),
-                crate::library::count(songs, "song", "songs")
+            fill(
+                "In AIMP: {playlists}, {songs}. They come over as Ongaku playlists, and importing again brings them up to date.",
+                &[("playlists", &count("{n} playlists", found.len() as u64, &[])), ("songs", &count("{n} songs", songs as u64, &[]))],
             )
         };
-        let r = self.pref_row(ui, "Playlists from AIMP", &desc, 130.0);
+        let r = self.pref_row(ui, tr("Playlists from AIMP"), &desc, 130.0);
         if !found.is_empty() {
-            let (resp, _) = w::button(ui, &mut self.icons, &t, "import-aimp", pos2(r.right() - 120.0, r.top()), "Import", Some("playlist"), true);
+            let (resp, _) = w::button(ui, &mut self.icons, &t, "import-aimp", pos2(r.right() - 120.0, r.top()), tr("Import"), Some("playlist"), true);
             if resp.clicked() {
                 let rep = self.import_playlists(found, "AIMP");
                 self.prefs.import = Some(rep);
             }
         }
-        let r = self.pref_row(ui, "A playlist file", "An .m3u or .m3u8 from any player, or an AIMP .aimppl4.", 130.0);
-        let (resp, _) = w::button(ui, &mut self.icons, &t, "import-file", pos2(r.right() - 120.0, r.top()), "Choose…", Some("folder"), false);
+        let r = self.pref_row(ui, tr("A playlist file"), tr("An .m3u or .m3u8 from any player, or an AIMP .aimppl4."), 130.0);
+        let (resp, _) = w::button(ui, &mut self.icons, &t, "import-file", pos2(r.right() - 120.0, r.top()), tr("Choose…"), Some("folder"), false);
         if resp.clicked()
-            && let Some(files) = rfd::FileDialog::new().set_title("Import playlists").add_filter("Playlists", &["m3u", "m3u8", "aimppl4"]).pick_files()
+            && let Some(files) = rfd::FileDialog::new().set_title(tr("Import playlists")).add_filter(tr("Playlists"), &["m3u", "m3u8", "aimppl4"]).pick_files()
         {
             let found: Vec<Found> = files.iter().filter_map(|f| import::read_file(f)).filter(|f| !f.items.is_empty()).collect();
             let rep = self.import_playlists(found, "imported");
@@ -206,32 +208,35 @@ impl App {
         let Some(rep) = self.prefs.import.clone() else { return };
         // The report: what came over, and what's needed for the rest to show up.
         let mut lines = vec![match (rep.added, rep.updated, rep.same) {
-            (0, 0, 0) => "Nothing to import.".to_string(),
+            (0, 0, 0) => tr("Nothing to import.").to_string(),
             (a, u, s) => {
                 let mut parts = Vec::new();
                 if a > 0 {
-                    parts.push(format!("{} added", crate::library::count(a, "playlist", "playlists")));
+                    parts.push(count("{n} playlists added", a as u64, &[]));
                 }
                 if u > 0 {
-                    parts.push(format!("{u} brought up to date"));
+                    parts.push(count("{n} brought up to date", u as u64, &[]));
                 }
                 if s > 0 {
-                    parts.push(format!("{s} already the same"));
+                    parts.push(count("{n} already the same", s as u64, &[]));
                 }
-                format!("{}: {}.", if rep.from == "AIMP" { "From AIMP" } else { "Imported" }, parts.join(", "))
+                {
+                    let parts = parts.join(tr(", ||between the parts of a list"));
+                    if rep.from == "AIMP" { fill("From AIMP: {what}.", &[("what", &parts)]) } else { fill("Imported: {what}.", &[("what", &parts)]) }
+                }
             }
         }];
         if rep.looking.is_some() {
-            lines.push("Looking for songs outside your folders…".to_string());
+            lines.push(tr("Looking for songs outside your folders…").to_string());
         }
         if rep.remote > 0 {
-            lines.push(format!("{} on other computers. Add their folder to hear them.", crate::library::count(rep.remote, "song is", "songs are")));
+            lines.push(count("{n} songs are on other computers. Add their folder to hear them.", rep.remote as u64, &[]));
         }
         if rep.gone > 0 {
-            lines.push(format!("{} no longer where they were, and are left out until they're back.", crate::library::count(rep.gone, "song is", "songs are")));
+            lines.push(count("{n} songs are no longer where they were, and are left out until they're back.", rep.gone as u64, &[]));
         }
         if rep.outside > 0 {
-            lines.push(format!("{} in folders Ongaku doesn't read yet:", crate::library::count(rep.outside, "song is", "songs are")));
+            lines.push(count("{n} songs are in folders Ongaku doesn't read yet:", rep.outside as u64, &[]));
         }
         let shown = rep.folders.len().min(6);
         let h = 20.0 * (lines.len() + shown + usize::from(rep.folders.len() > shown)) as f32 + if rep.folders.is_empty() { 16.0 } else { 64.0 };
@@ -248,11 +253,11 @@ impl App {
             y += 20.0;
         }
         if rep.folders.len() > shown {
-            w::put(p, w::line(p, &format!("and {} more", rep.folders.len() - shown), w::font(12.0), t.p.ink_faint, r.width() - 48.0), r.left() + 32.0, y);
+            w::put(p, w::line(p, &count("and {n} more", (rep.folders.len() - shown) as u64, &[]), w::font(12.0), t.p.ink_faint, r.width() - 48.0), r.left() + 32.0, y);
             y += 20.0;
         }
         if !rep.folders.is_empty() {
-            let label = if rep.folders.len() == 1 { "Add this folder".to_string() } else { format!("Add these {} folders", rep.folders.len()) };
+            let label = if rep.folders.len() == 1 { tr("Add this folder").to_string() } else { count("Add these {n} folders", rep.folders.len() as u64, &[]) };
             let (resp, _) = w::button(ui, &mut self.icons, &t, "import-add", pos2(r.left() + 16.0, y), &label, Some("plus"), true);
             if resp.clicked() {
                 let ctx = ui.ctx().clone();
@@ -262,7 +267,7 @@ impl App {
                     r.folders.clear();
                     r.outside = 0;
                 }
-                self.toast("Adding the folders: the songs show up in the playlists as they're read", None);
+                self.toast(tr("Adding the folders: the songs show up in the playlists as they're read"), None);
             }
         }
     }

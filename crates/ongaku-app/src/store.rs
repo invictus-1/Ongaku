@@ -2,6 +2,7 @@
 //! playlists, play counts and the last session. Each thread that needs it opens its own
 //! connection; writes are small and quick.
 
+use ongaku_words::{count, fill, key, sentences, tr};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -210,8 +211,8 @@ fn take_chosen(dir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(dir.join(CHOICE)).ok()?;
     let (name, stamp) = text.split_once('\n').unwrap_or((&text, ""));
     let done = |kept: Option<String>| {
-        let kept = kept.map_or(String::new(), |k| format!(" The one before it is kept as {k}, under Settings › Library › Backups."));
-        format!("Ongaku uses the library you chose.{kept}")
+        let kept = kept.map_or(String::new(), |k| fill("The one before it is kept as {name}, under Settings › Library › Backups.", &[("name", &k)]));
+        sentences(&[tr("Ongaku uses the library you chose."), &kept])
     };
     let file = dir.join("library.db");
     // A start that was cut off just before the choice was crossed off.
@@ -225,7 +226,7 @@ fn take_chosen(dir: &Path) -> Option<String> {
                 log::warn!("the chosen backup: {e:#}");
                 note(Problem::LibraryOpen, e.downcast_ref::<std::io::Error>().map_or(Detail::None, Detail::from));
                 remove_library(&dir.join("library.part"));
-                "The library you chose couldn't be used, so nothing was changed.".into()
+                tr("The library you chose couldn't be used, so nothing was changed.").into()
             }
         }
     };
@@ -568,8 +569,13 @@ struct Later {
     why: &'static str,
 }
 
-const FULL_DISK: &str = "The disk is full, so Ongaku can't save your changes just now. It keeps them and tries again by itself.";
-const NOT_SAVED: &str = "Ongaku can't save your changes just now. It keeps them and tries again by itself.";
+/// Why a backup took the library's place.
+const DAMAGED: &str = key("The library file was damaged.");
+const GONE: &str = key("The library file was gone.");
+const EMPTIED: &str = key("The library had lost its listening history.");
+
+const FULL_DISK: &str = key("The disk is full, so Ongaku can't save your changes just now. It keeps them and tries again by itself.");
+const NOT_SAVED: &str = key("Ongaku can't save your changes just now. It keeps them and tries again by itself.");
 
 /// What could be read of a table.
 pub struct Found<T> {
@@ -615,17 +621,31 @@ impl Unread {
 
     /// For the person: what is missing, and where the damaged library is.
     pub fn words(&self) -> String {
-        let parts: Vec<String> = self.parts.iter().map(|&(one, many, n)| n.map_or_else(|| format!("some {many}"), |n| crate::library::count(n, one, many))).collect();
-        let list = match parts.split_last() {
-            Some((last, [])) => last.clone(),
-            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
-            None => String::new(),
-        };
+        let parts: Vec<String> = self
+            .parts
+            .iter()
+            .map(|&(one, many, n)| match (one, n) {
+                ("like", Some(n)) => count("{n} likes", n as u64, &[]),
+                ("like", None) => tr("some likes").into(),
+                ("playlist", Some(n)) => count("{n} playlists", n as u64, &[]),
+                ("playlist", None) => tr("some playlists").into(),
+                ("book's place", Some(n)) => count("{n} book places", n as u64, &[]),
+                ("book's place", None) => tr("some book places").into(),
+                ("bookmark", Some(n)) => count("{n} bookmarks", n as u64, &[]),
+                ("bookmark", None) => tr("some bookmarks").into(),
+                ("play count", Some(n)) => count("{n} play counts", n as u64, &[]),
+                ("play count", None) => tr("some play counts").into(),
+                ("song", Some(n)) => count("{n} songs", n as u64, &[]),
+                ("song", None) => tr("some songs").into(),
+                _ => many.to_string(),
+            })
+            .collect();
         let kept = match &self.kept {
-            Some(name) => format!("The damaged library is kept as {name}."),
-            None => "Nothing new is saved until a copy of the damaged library can be made: check that the disk isn't full.".into(),
+            Some(name) => fill("The damaged library is kept as {name}.", &[("name", name)]),
+            None => tr("Nothing new is saved until a copy of the damaged library can be made: check that the disk isn't full.").into(),
         };
-        format!("Part of Ongaku's library is damaged: {list} couldn't be read. Everything else is here, and your music files are fine. {kept}")
+        let lost = fill("Part of Ongaku's library is damaged, and this couldn't be read: {list}. Everything else is here, and your music files are fine.", &[("list", &ongaku_words::list(&parts))]);
+        sentences(&[&lost, &kept])
     }
 }
 
@@ -917,7 +937,7 @@ impl Store {
         if gone && !backups(dir).is_empty() {
             // A repair that was cut off had moved it away already.
             let moved = std::fs::read_dir(dir).into_iter().flatten().flatten().any(|f| f.file_name().to_string_lossy().starts_with("library.damaged"));
-            return Self::from_backup(dir, "gone", if moved { "The library file was damaged" } else { "The library file was gone" });
+            return Self::from_backup(dir, "gone", if moved { DAMAGED } else { GONE });
         }
         let opened = std::fs::create_dir_all(dir).map_err(anyhow::Error::from).and_then(|_| Self::open_at(&file));
         let e = match opened {
@@ -926,13 +946,13 @@ impl Store {
                 // An Ongaku before 0.5.0 began anew here, or a repair didn't work the last time.
                 (known, Some(0)) if backups(dir).first().and_then(|b| Kept::of(b)).is_some_and(|b| b.heard > known.max(0)) => {
                     drop(s);
-                    return Self::from_backup(dir, "emptied", "The library had lost its listening history");
+                    return Self::from_backup(dir, "emptied", EMPTIED);
                 }
                 // The same, and it was used since. Both have something, so a person has to look.
                 (known, Some(heard)) if heard > 0 && Kept::of(&bak).is_some_and(|b| b.heard > known.max(heard)) => {
                     let Ok(name) = set_aside(dir) else { return (Some(s), None) };
                     note(Problem::LibraryLess, Detail::None);
-                    return (Some(s), Some(format!("The library holds less than its last backup, so something may have been lost. That backup is kept beside it as {name}.")));
+                    return (Some(s), Some(fill("The library holds less than its last backup, so something may have been lost. That backup is kept beside it as {name}.", &[("name", &name)])));
                 }
                 _ => return (Some(s), None),
             },
@@ -942,21 +962,21 @@ impl Store {
         let damaged = e.downcast_ref::<rusqlite::Error>().and_then(|e| e.sqlite_error_code()).is_some_and(|c| matches!(c, DatabaseCorrupt | NotADatabase));
         if !damaged {
             note(Problem::LibraryOpen, Detail::None);
-            return (None, Some(format!("Ongaku couldn't open its library ({e}). Likes, playlists and book places from this session won't be kept.")));
+            return (None, Some(fill("Ongaku couldn't open its library ({error}). Likes, playlists and book places from this session won't be kept.", &[("error", &e)])));
         }
-        Self::from_backup(dir, "damaged", "The library file was damaged")
+        Self::from_backup(dir, "damaged", DAMAGED)
     }
 
     /// Puts the best backup in the library's place, or starts a new library if there is none that
     /// works. What was there is kept as `library.<word>.db`. If the disk or another program is in the
     /// way, nothing is opened, so that the next start can try again.
-    fn from_backup(dir: &Path, word: &str, why: &str) -> (Option<Self>, Option<String>) {
+    fn from_backup(dir: &Path, word: &str, why: &'static str) -> (Option<Self>, Option<String>) {
         let back = put_back(dir, word);
         let store = back.as_ref().ok().and_then(|_| Self::open_at(&dir.join("library.db")).ok());
         let (Ok((back, name)), Some(store)) = (back, store) else {
             remove_library(&dir.join("library.part"));
             note(Problem::LibraryOpen, Detail::None);
-            let said = format!("{why}, and nothing could be put in its place just now. Likes, playlists and book places from this session won't be kept. Check that the disk isn't full. Ongaku tries again at the next start.");
+            let said = sentences(&[tr(why), tr("Nothing could be put in its place just now. Likes, playlists and book places from this session won't be kept. Check that the disk isn't full. Ongaku tries again at the next start.")]);
             return (None, Some(said));
         };
         if word == "emptied" && matches!(back, Back::None) {
@@ -964,9 +984,9 @@ impl Store {
         }
         note(if word == "damaged" { Problem::LibraryReplaced } else { Problem::LibraryGone }, Detail::None);
         let what = match back {
-            Back::Yesterdays => "the last daily backup is back in place",
-            Back::Older => "an earlier backup is back in place",
-            Back::None => "Ongaku started a new one",
+            Back::Yesterdays => tr("The last daily backup is back in place."),
+            Back::Older => tr("An earlier backup is back in place."),
+            Back::None => tr("Ongaku started a new library."),
         };
         let kept = if word == "gone" {
             String::new()
@@ -974,9 +994,9 @@ impl Store {
             if let Ok(mut s) = SET_ASIDE.lock() {
                 *s = Some(dir.join(&name));
             }
-            format!(" The {word} one is kept as {name}.")
+            fill("What was there is kept as {name}.", &[("name", &name)])
         };
-        (Some(store), Some(format!("{why}, so {what}.{kept}")))
+        (Some(store), Some(sentences(&[tr(why), what, &kept])))
     }
 
     /// How much listening the fullest library had when the listener chose this one; -1 if nobody did.
@@ -1120,7 +1140,7 @@ impl Store {
             return None;
         }
         later.told = waits;
-        Some(if waits { later.why } else { "Everything is saved again." })
+        Some(if waits { tr(later.why) } else { tr("Everything is saved again.") })
     }
 
     fn write_down(&self, c: &Change) -> Result<()> {
@@ -2028,7 +2048,7 @@ mod tests {
             let (s, said) = Store::open_or_repair(&dir);
             let s = s.unwrap();
             assert_eq!(s.kept(), Some(FULL));
-            assert_eq!(said.unwrap(), "The library file was gone, so the last daily backup is back in place.");
+            assert_eq!(said.unwrap(), "The library file was gone. The last daily backup is back in place.");
             age(&bak);
             s.daily_backup_in(&dir);
             assert_eq!(Kept::of(&bak), Some(FULL));
@@ -2059,7 +2079,7 @@ mod tests {
         Store::open_at(&file).unwrap().set_liked(Path::new("new"), true);
         let (s, said) = Store::open_or_repair(&dir);
         assert_eq!(s.unwrap().kept(), Some(FULL));
-        assert_eq!(said.unwrap(), "The library had lost its listening history, so the last daily backup is back in place. The emptied one is kept as library.emptied.db.");
+        assert_eq!(said.unwrap(), "The library had lost its listening history. The last daily backup is back in place. What was there is kept as library.emptied.db.");
         assert_eq!(Kept::of(&dir.join("library.emptied.db")), Some(Kept { heard: 0, made: 1 }));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2073,7 +2093,7 @@ mod tests {
         let (s, said) = Store::open_or_repair(&dir);
         let s = s.unwrap();
         assert_eq!(s.kept(), Some(Kept { heard: 0, made: 0 }));
-        assert_eq!(said.unwrap(), "The library file was gone, so Ongaku started a new one.");
+        assert_eq!(said.unwrap(), "The library file was gone. Ongaku started a new library.");
         assert!(!dir.join("library.part").exists());
         // Someone may still get something out of it.
         age(&bak);
@@ -2112,7 +2132,7 @@ mod tests {
             assert_eq!(Kept::of(&bak), Some(FULL));
             let (s, said) = Store::open_or_repair(&dir);
             assert_eq!(s.unwrap().kept(), Some(FULL));
-            assert!(said.unwrap().contains("the last daily backup is back in place"));
+            assert!(said.unwrap().contains("The last daily backup is back in place"));
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2145,7 +2165,7 @@ mod tests {
         remove_library(&file);
         let (s, said) = Store::open_or_repair(&dir);
         let s = s.unwrap();
-        assert!(said.unwrap().contains("the last daily backup"));
+        assert!(said.unwrap().contains("The last daily backup"));
         s.set_liked(Path::new("b"), true);
         assert_eq!(s.kept(), Some(Kept { made: 3, ..FULL }));
         drop(s);
@@ -2246,7 +2266,7 @@ mod tests {
         std::fs::remove_file(&bak).unwrap();
         let (s, said) = Store::open_or_repair(&dir);
         assert_eq!(s.unwrap().kept(), Some(FULL));
-        assert!(said.unwrap().contains("an earlier backup"));
+        assert!(said.unwrap().contains("An earlier backup"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2436,7 +2456,7 @@ mod tests {
     fn a_repair_cut_off_says_what_it_was_about() {
         let dir = a_listeners_folder("words");
         std::fs::rename(dir.join("library.db"), dir.join("library.damaged.db")).unwrap();
-        assert_eq!(Store::open_or_repair(&dir).1.unwrap(), "The library file was damaged, so the last daily backup is back in place.");
+        assert_eq!(Store::open_or_repair(&dir).1.unwrap(), "The library file was damaged. The last daily backup is back in place.");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2473,7 +2493,7 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("library.damaged.db")).unwrap(), before);
         assert_eq!(s.keep_copy(&dir).as_deref(), Some("library.damaged.db"));
         assert!(!dir.join("library.damaged-2.db").exists());
-        assert_eq!(u.words(), format!("Part of Ongaku's library is damaged: {lost} likes couldn't be read. Everything else is here, and your music files are fine. The damaged library is kept as library.damaged.db."));
+        assert_eq!(u.words(), format!("Part of Ongaku's library is damaged, and this couldn't be read: {lost} likes. Everything else is here, and your music files are fine. The damaged library is kept as library.damaged.db."));
         drop(s);
         let _ = std::fs::remove_dir_all(dir);
     }

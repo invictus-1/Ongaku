@@ -1,26 +1,27 @@
 //! Hotkeys: every action can be rebound (Settings › Keys), inside Ongaku and, if the listener
 //! turns them on, everywhere in Windows. Media keys and the Windows media overlay always work.
 
+use ongaku_words::key;
 use std::collections::BTreeMap;
 
 use egui::Key;
 
 /// (id, label, default inside Ongaku, default everywhere). An empty default means unbound.
 pub const ACTIONS: [(&str, &str, &str, &str); 14] = [
-    ("toggle", "Play or pause", "Space", "Ctrl+Alt+Space"),
-    ("next", "Next song, or chapter", "Ctrl+Right", "Ctrl+Alt+Right"),
-    ("previous", "Previous song, or chapter", "Ctrl+Left", "Ctrl+Alt+Left"),
-    ("forward", "Forward 5 seconds", "Right", ""),
-    ("back", "Back 5 seconds", "Left", ""),
-    ("volume_up", "Volume up", "Ctrl+Up", "Ctrl+Alt+Up"),
-    ("volume_down", "Volume down", "Ctrl+Down", "Ctrl+Alt+Down"),
-    ("bookmark", "Bookmark, in a book", "B", ""),
-    ("search", "Search", "Ctrl+K", ""),
-    ("mini", "Mini player", "Ctrl+M", "Ctrl+Alt+M"),
-    ("lyrics", "Lyrics", "L", ""),
-    ("layout", "Modern or Deck", "Ctrl+D", ""),
-    ("settings", "Settings", "Ctrl+Comma", ""),
-    ("fullscreen", "Full screen", "F11", ""),
+    ("toggle", key("Play or pause"), "Space", "Ctrl+Alt+Space"),
+    ("next", key("Next song, or chapter"), "Ctrl+Right", "Ctrl+Alt+Right"),
+    ("previous", key("Previous song, or chapter"), "Ctrl+Left", "Ctrl+Alt+Left"),
+    ("forward", key("Forward 5 seconds"), "Right", ""),
+    ("back", key("Back 5 seconds"), "Left", ""),
+    ("volume_up", key("Volume up"), "Ctrl+Up", "Ctrl+Alt+Up"),
+    ("volume_down", key("Volume down"), "Ctrl+Down", "Ctrl+Alt+Down"),
+    ("bookmark", key("Bookmark, in a book"), "B", ""),
+    ("search", key("Search"), "Ctrl+K", ""),
+    ("mini", key("Mini player"), "Ctrl+M", "Ctrl+Alt+M"),
+    ("lyrics", key("Lyrics"), "L", ""),
+    ("layout", key("Modern or Deck"), "Ctrl+D", ""),
+    ("settings", key("Settings"), "Ctrl+Comma", ""),
+    ("fullscreen", key("Full screen"), "F11", ""),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,0 +1,234 @@
+{
+  "Add these {n} folders": [
+    "Add these {n} folder",
+    "Add these {n} folders"
+  ],
+  "Added in the last {n} days": [
+    "Added in the last {n} day",
+    "Added in the last {n} days"
+  ],
+  "Added {n} songs to the queue": [
+    "Added {n} song to the queue",
+    "Added {n} songs to the queue"
+  ],
+  "Back {n} seconds": [
+    "Back {n} second",
+    "Back {n} seconds"
+  ],
+  "Forward {n} seconds": [
+    "Forward {n} second",
+    "Forward {n} seconds"
+  ],
+  "Longest: {n} days": [
+    "Longest: {n} day",
+    "Longest: {n} days"
+  ],
+  "Not added in the last {n} days": [
+    "Not added in the last {n} day",
+    "Not added in the last {n} days"
+  ],
+  "Not played in the last {n} days": [
+    "Not played in the last {n} day",
+    "Not played in the last {n} days"
+  ],
+  "Play your top {n}||songs": [
+    "Play your top {n}",
+    "Play your top {n}"
+  ],
+  "Played in the last {n} days": [
+    "Played in the last {n} day",
+    "Played in the last {n} days"
+  ],
+  "Reading {done} of {n} files": [
+    "Reading {done} of {n} file",
+    "Reading {done} of {n} files"
+  ],
+  "The last daily backup is {n} days old. Check that the disk isn't full.": [
+    "The last daily backup is {n} day old. Check that the disk isn't full.",
+    "The last daily backup is {n} days old. Check that the disk isn't full."
+  ],
+  "Up to {n} songs": [
+    "Up to {n} song",
+    "Up to {n} songs"
+  ],
+  "You played {title} {n} times.": [
+    "You played {title} {n} time.",
+    "You played {title} {n} times."
+  ],
+  "and {n} more": [
+    "and {n} more",
+    "and {n} more"
+  ],
+  "at least {n} plays": [
+    "at least {n} play",
+    "at least {n} plays"
+  ],
+  "at most {n} plays": [
+    "at most {n} play",
+    "at most {n} plays"
+  ],
+  "exactly {n} plays": [
+    "exactly {n} play",
+    "exactly {n} plays"
+  ],
+  "not exactly {n} plays": [
+    "not exactly {n} play",
+    "not exactly {n} plays"
+  ],
+  "up to {n} songs": [
+    "up to {n} song",
+    "up to {n} songs"
+  ],
+  "{done} of {n} files": [
+    "{done} of {n} file",
+    "{done} of {n} files"
+  ],
+  "{n} albums": [
+    "{n} album",
+    "{n} albums"
+  ],
+  "{n} already the same": [
+    "{n} already the same",
+    "{n} already the same"
+  ],
+  "{n} artists": [
+    "{n} artist",
+    "{n} artists"
+  ],
+  "{n} artists in all this year.": [
+    "{n} artist in all this year.",
+    "{n} artists in all this year."
+  ],
+  "{n} book places": [
+    "{n} book place",
+    "{n} book places"
+  ],
+  "{n} bookmarks": [
+    "{n} bookmark",
+    "{n} bookmarks"
+  ],
+  "{n} books": [
+    "{n} book",
+    "{n} books"
+  ],
+  "{n} books finished": [
+    "{n} book finished",
+    "{n} books finished"
+  ],
+  "{n} brought up to date": [
+    "{n} brought up to date",
+    "{n} brought up to date"
+  ],
+  "{n} channels": [
+    "{n} channel",
+    "{n} channels"
+  ],
+  "{n} chapters": [
+    "{n} chapter",
+    "{n} chapters"
+  ],
+  "{n} days": [
+    "{n} day",
+    "{n} days"
+  ],
+  "{n} days ago": [
+    "{n} day ago",
+    "{n} days ago"
+  ],
+  "{n} different artists made it into your year.": [
+    "{n} different artist made it into your year.",
+    "{n} different artists made it into your year."
+  ],
+  "{n} folders": [
+    "{n} folder",
+    "{n} folders"
+  ],
+  "{n} hours": [
+    "{n} hour",
+    "{n} hours"
+  ],
+  "{n} in progress": [
+    "{n} in progress",
+    "{n} in progress"
+  ],
+  "{n} likes": [
+    "{n} like",
+    "{n} likes"
+  ],
+  "{n} minutes": [
+    "{n} minute",
+    "{n} minutes"
+  ],
+  "{n} months ago": [
+    "{n} month ago",
+    "{n} months ago"
+  ],
+  "{n} play counts": [
+    "{n} play count",
+    "{n} play counts"
+  ],
+  "{n} playlists": [
+    "{n} playlist",
+    "{n} playlists"
+  ],
+  "{n} playlists added": [
+    "{n} playlist added",
+    "{n} playlists added"
+  ],
+  "{n} playlists brought up to date": [
+    "{n} playlist brought up to date",
+    "{n} playlists brought up to date"
+  ],
+  "{n} plays": [
+    "{n} play",
+    "{n} plays"
+  ],
+  "{n} songs": [
+    "{n} song",
+    "{n} songs"
+  ],
+  "{n} songs added": [
+    "{n} song added",
+    "{n} songs added"
+  ],
+  "{n} songs are in folders Ongaku doesn't read yet:": [
+    "{n} song is in a folder Ongaku doesn't read yet:",
+    "{n} songs are in folders Ongaku doesn't read yet:"
+  ],
+  "{n} songs are no longer where they were, and are left out until they're back.": [
+    "{n} song is no longer where it was, and is left out until it's back.",
+    "{n} songs are no longer where they were, and are left out until they're back."
+  ],
+  "{n} songs are on other computers. Add their folder to hear them.": [
+    "{n} song is on another computer. Add its folder to hear it.",
+    "{n} songs are on other computers. Add their folder to hear them."
+  ],
+  "{n} songs removed": [
+    "{n} song removed",
+    "{n} songs removed"
+  ],
+  "{n} songs updated": [
+    "{n} song updated",
+    "{n} songs updated"
+  ],
+  "{n} songs will play next": [
+    "{n} song will play next",
+    "{n} songs will play next"
+  ],
+  "{n} times": [
+    "{n} time",
+    "{n} times"
+  ],
+  "{n} weeks ago": [
+    "{n} week ago",
+    "{n} weeks ago"
+  ],
+  "{n} years ago": [
+    "{n} year ago",
+    "{n} years ago"
+  ],
+  "{time} of music across {n} days.": [
+    "{time} of music across {n} day.",
+    "{time} of music across {n} days."
+  ]
+}

@@ -35,6 +35,11 @@ impl Thumbs {
         self.inner.set_playing(playing);
     }
 
+    /// The names of the buttons again, in a new language.
+    pub fn rename(&mut self) {
+        self.inner.rename();
+    }
+
     /// True when Explorer has restarted and the buttons must be added again (the app calls
     /// this every frame; it is cheap).
     pub fn refresh(&mut self) {
@@ -48,6 +53,7 @@ impl Thumbs {
         None
     }
     pub fn set_playing(&mut self, _playing: bool) {}
+    pub fn rename(&mut self) {}
     pub fn refresh(&mut self) {}
 }
 
@@ -61,6 +67,7 @@ mod imp {
         DefSubclassProc, ITaskbarList3, SetWindowSubclass, TaskbarList, THB_FLAGS, THB_ICON, THB_TOOLTIP, THBF_ENABLED, THBN_CLICKED, THUMBBUTTON,
     };
     use windows::Win32::UI::WindowsAndMessaging::{CreateIcon, DestroyIcon, GetSystemMetrics, HICON, RegisterWindowMessageW, SM_CXSMICON, WM_COMMAND};
+    use ongaku_words::tr;
     use windows::core::w;
 
     use super::{ACTIONS, SINK};
@@ -98,7 +105,7 @@ mod imp {
         }
 
         fn buttons(&self) -> [THUMBBUTTON; 3] {
-            let tips = ["Previous", if self.playing { "Pause" } else { "Play" }, "Next"];
+            let tips = [tr("Previous||song"), if self.playing { tr("Pause") } else { tr("Play") }, tr("Next||song")];
             let icons = [self.icons[0], if self.playing { self.icons[2] } else { self.icons[1] }, self.icons[3]];
             std::array::from_fn(|i| {
                 let mut b = THUMBBUTTON { dwMask: THB_ICON | THB_TOOLTIP | THB_FLAGS, iId: i as u32, hIcon: icons[i], dwFlags: THBF_ENABLED, ..Default::default() };
@@ -120,6 +127,10 @@ mod imp {
                 self.playing = playing;
                 let _ = unsafe { self.list.ThumbBarUpdateButtons(self.hwnd, &self.buttons()) };
             }
+        }
+
+        pub(super) fn rename(&mut self) {
+            let _ = unsafe { self.list.ThumbBarUpdateButtons(self.hwnd, &self.buttons()) };
         }
 
         pub(super) fn refresh(&mut self) {

@@ -1,0 +1,11 @@
+[package]
+name = "ongaku-words"
+description = "What Ongaku says, in seven languages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# For the tests of the other parts: each thread has a language of its own, English at first, and one more is made up.
+test = []

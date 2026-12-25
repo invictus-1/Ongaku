@@ -2,6 +2,7 @@
 //! rows mixed in where a view wants them, keyboard selection, the row menu and, in playlists,
 //! drag to reorder.
 
+use ongaku_words::{count, tr};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use egui::{Rect, Sense, Ui, UiBuilder, pos2, vec2};
 use ongaku_engine::State;
 
 use super::{App, View};
-use crate::library::{clock, count};
+use crate::library::{clock};
 use crate::theme::{ROW_H, ROW_H_COMPACT, alpha};
 use crate::ui::{self as w, GlassSource};
 
@@ -164,7 +165,7 @@ impl App {
             return;
         }
         let head = Rect::from_min_size(inner.min, vec2(inner.width(), 32.0));
-        let labels = ["#", "Title", "Artist", "Album", "Format", "Time", ""];
+        let labels = ["#", tr("Title||of a song"), tr("Artist"), tr("Album"), tr("Format"), tr("Time||how long a song is"), ""];
         // In Songs, a heading sorts by its column; a second click turns the order around.
         use crate::settings::SongSort;
         let sorts = [None, Some(SongSort::Title), Some(SongSort::Artist), Some(SongSort::Album), None, Some(SongSort::Length), None];
@@ -249,9 +250,9 @@ impl App {
                             let al = &self.lib.albums[a];
                             let p = ui.painter();
                             let g = w::line(p, &al.title, w::font_sb(13.0), t.p.ink, rr.width() * 0.6);
-                            let tr = w::put(p, g, x(0) + 8.0, cy + 2.0);
+                            let trk = w::put(p, g, x(0) + 8.0, cy + 2.0);
                             let sub = w::line(p, &al.artist, w::font(12.0), t.p.ink_muted, rr.width() * 0.3);
-                            w::put(p, sub, tr.right() + 8.0, cy + 2.0);
+                            w::put(p, sub, trk.right() + 8.0, cy + 2.0);
                             w::put_right(p, w::line(p, &clock(al.duration), w::mono(12.0), t.p.ink_faint, 80.0), x(5) + xs[5].1, cy + 2.0);
                             p.line_segment([pos2(rr.left(), rr.bottom() - 4.0), pos2(rr.right(), rr.bottom() - 4.0)], egui::Stroke::new(1.0, t.p.line));
                             if resp.double_clicked() {
@@ -269,13 +270,13 @@ impl App {
                             self.icons.paint(ui.ctx(), ui.painter(), "folder", Rect::from_center_size(pos2(x(0) + 16.0, cy), vec2(18.0, 18.0)), 18.0, t.p.ink_muted);
                             let p = ui.painter();
                             w::put(p, w::line(p, &fo.name, w::font_sb(14.0), t.p.ink, xs[1].1 + xs[2].1), x(1), cy);
-                            w::put_right(p, w::line(p, &count(fo.total, "song", "songs"), w::font(12.0), t.p.ink_faint, 160.0), x(5) + xs[5].1, cy);
+                            w::put_right(p, w::line(p, &count("{n} songs", fo.total as u64, &[]), w::font(12.0), t.p.ink_faint, 160.0), x(5) + xs[5].1, cy);
                             if resp.clicked() {
                                 acts.push(Act::OpenFolder(f));
                             }
                             let path = fo.path.clone();
                             resp.context_menu(|ui| {
-                                if ui.button("Show in Explorer").clicked() {
+                                if ui.button(tr("Show in Explorer")).clicked() {
                                     acts.push(Act::Reveal(path.clone()));
                                     ui.close();
                                 }
@@ -299,7 +300,7 @@ impl App {
                             }
                             let p = ui.painter();
                             w::put(p, w::line(p, &name, w::font_sb(14.0), t.p.ink, xs[1].1 + xs[2].1), x(1), cy);
-                            let sub = if n_albums > 0 { format!("{} · {}", count(n_albums, "album", "albums"), count(n_songs, "song", "songs")) } else { count(n_songs, "song", "songs") };
+                            let sub = if n_albums > 0 { format!("{} · {}", count("{n} albums", n_albums as u64, &[]), count("{n} songs", n_songs as u64, &[])) } else { count("{n} songs", n_songs as u64, &[]) };
                             w::put_right(p, w::line(p, &sub, w::font(12.0), t.p.ink_faint, 240.0), x(5) + xs[5].1, cy);
                             if resp.clicked() {
                                 acts.push(Act::Go(View::Artist(a)));
@@ -313,7 +314,7 @@ impl App {
                             }
                             w::hover_cursor(ui, &resp);
                             let (name, n, icon) = if pid < 0 {
-                                ("Liked songs".to_string(), self.liked_order.len(), "heart-filled")
+                                (tr("Liked songs").to_string(), self.liked_order.len(), "heart-filled")
                             } else {
                                 let pl = self.playlists.iter().find(|p| p.id == pid);
                                 let smart = pl.is_some_and(|p| p.rules.is_some());
@@ -323,13 +324,13 @@ impl App {
                             self.icons.paint(ui.ctx(), ui.painter(), icon, Rect::from_center_size(pos2(x(0) + 16.0, cy), vec2(18.0, 18.0)), 18.0, if pid < 0 { t.p.accent_ink } else { t.p.ink_muted });
                             let p = ui.painter();
                             w::put(p, w::line(p, &name, w::font_sb(14.0), t.p.ink, xs[1].1 + xs[2].1), x(1), cy);
-                            w::put_right(p, w::line(p, &count(n, "song", "songs"), w::font(12.0), t.p.ink_faint, 160.0), x(5) + xs[5].1, cy);
+                            w::put_right(p, w::line(p, &count("{n} songs", n as u64, &[]), w::font(12.0), t.p.ink_faint, 160.0), x(5) + xs[5].1, cy);
                             if resp.clicked() {
                                 acts.push(Act::Go(if pid < 0 { View::Liked } else { View::Playlist(pid) }));
                             }
                         }
                         Row::Track(ti) => {
-                            let tr = &self.lib.tracks[ti];
+                            let trk = &self.lib.tracks[ti];
                             let is_cur = match source {
                                 Source::Queue => qpos == Some(row),
                                 _ => current == Some(ti),
@@ -354,27 +355,27 @@ impl App {
                             } else if is_cur {
                                 w::live(ui.painter(), &t, num.center(), time, playing);
                             } else {
-                                let n = if matches!(source, Source::Library) && matches!(self.view, View::Album(_)) && tr.number > 0 { tr.number as usize } else { row + 1 - heads };
+                                let n = if matches!(source, Source::Library) && matches!(self.view, View::Album(_)) && trk.number > 0 { trk.number as usize } else { row + 1 - heads };
                                 let g = w::line(ui.painter(), &n.to_string(), w::mono(12.0), t.p.ink_faint, xs[0].1);
                                 w::put(ui.painter(), g, num.left() + 8.0, cy);
                             }
                             let p = ui.painter();
                             let title_c = if is_cur { t.p.accent_ink } else { t.p.ink };
-                            w::put(p, w::line(p, &tr.title, w::font_sb(14.0), title_c, xs[1].1), x(1), cy);
-                            w::put(p, w::line(p, &tr.artist, w::font(14.0), t.p.ink_muted, xs[2].1), x(2), cy);
+                            w::put(p, w::line(p, &trk.title, w::font_sb(14.0), title_c, xs[1].1), x(1), cy);
+                            w::put(p, w::line(p, &trk.artist, w::font(14.0), t.p.ink_muted, xs[2].1), x(2), cy);
                             if cols.album {
-                                w::put(p, w::line(p, &tr.album, w::font(14.0), t.p.ink_muted, xs[3].1), x(3), cy);
+                                w::put(p, w::line(p, &trk.album, w::font(14.0), t.p.ink_muted, xs[3].1), x(3), cy);
                             }
-                            w::badge(p, &t, tr.codec, tr.detail().as_deref(), x(4), cy, tr.lossless());
-                            w::put_right(p, w::line(p, &clock(tr.duration), w::mono(12.0), t.p.ink_faint, xs[5].1), x(5) + xs[5].1, cy);
-                            let liked = self.liked.contains(&tr.path);
+                            w::badge(p, &t, trk.codec, trk.detail().as_deref(), x(4), cy, trk.lossless());
+                            w::put_right(p, w::line(p, &clock(trk.duration), w::mono(12.0), t.p.ink_faint, xs[5].1), x(5) + xs[5].1, cy);
+                            let liked = self.liked.contains(&trk.path);
                             if (hovered || liked) && dragging.is_none() {
                                 let lr = Rect::from_center_size(pos2(x(6) + 16.0, cy), vec2(32.0, 32.0));
                                 let r = ui.interact(lr, ui.scope_id().with(("like", id, row)), Sense::click());
                                 let c = if liked { t.p.accent_ink } else if r.hovered() { t.p.ink } else { t.p.ink_muted };
                                 self.icons.paint(ui.ctx(), ui.painter(), if liked { "heart-filled" } else { "heart" }, lr, 16.0, c);
                                 if r.clicked() {
-                                    acts.push(Act::Like(tr.path.clone()));
+                                    acts.push(Act::Like(trk.path.clone()));
                                 }
                             }
                             if reorder {
@@ -398,7 +399,7 @@ impl App {
                             } else if resp.clicked() {
                                 acts.push(Act::Select(row));
                             }
-                            let (path, album, artist) = (tr.path.clone(), tr.album_index, tr.credited().clone());
+                            let (path, album, artist) = (trk.path.clone(), trk.album_index, trk.credited().clone());
                             resp.context_menu(|ui| row_menu(ui, ti, row, source, &path, album, &artist, &playlists, &mut acts));
                         }
                     }
@@ -538,23 +539,23 @@ impl App {
 #[allow(clippy::too_many_arguments)]
 fn row_menu(ui: &mut Ui, ti: usize, row: usize, source: Source, path: &std::path::Path, album: usize, artist: &str, playlists: &[(i64, String)], acts: &mut Vec<Act>) {
     ui.set_min_width(200.0);
-    if ui.button("Play").clicked() {
+    if ui.button(tr("Play")).clicked() {
         acts.push(Act::Play(row));
         ui.close();
     }
     if !matches!(source, Source::Queue | Source::QueuePart) {
-        if ui.button("Play next").clicked() {
+        if ui.button(tr("Play next")).clicked() {
             acts.push(Act::PlayNext(vec![ti]));
             ui.close();
         }
-        if ui.button("Add to queue").clicked() {
+        if ui.button(tr("Add to queue")).clicked() {
             acts.push(Act::AddToQueue(vec![ti]));
             ui.close();
         }
     }
-    ui.menu_button("Add to playlist", |ui| {
+    ui.menu_button(tr("Add to playlist"), |ui| {
         ui.set_min_width(180.0);
-        if ui.button("New playlist").clicked() {
+        if ui.button(tr("New playlist")).clicked() {
             acts.push(Act::NewPlaylist(vec![ti]));
             ui.close();
         }
@@ -569,22 +570,22 @@ fn row_menu(ui: &mut Ui, ti: usize, row: usize, source: Source, path: &std::path
         }
     });
     ui.separator();
-    if ui.button("Go to album").clicked() {
+    if ui.button(tr("Go to album")).clicked() {
         acts.push(Act::Go(View::Album(album)));
         ui.close();
     }
-    if !artist.is_empty() && ui.button("Go to artist").clicked() {
+    if !artist.is_empty() && ui.button(tr("Go to artist")).clicked() {
         acts.push(Act::GoArtist(artist.into()));
         ui.close();
     }
-    if ui.button("Show in Explorer").clicked() {
+    if ui.button(tr("Show in Explorer")).clicked() {
         acts.push(Act::Reveal(path.to_path_buf()));
         ui.close();
     }
     let remove = match source {
-        Source::Playlist(_) => Some("Remove from playlist"),
-        Source::Queue | Source::QueuePart => Some("Remove from queue"),
-        Source::Liked => Some("Remove from liked songs"),
+        Source::Playlist(_) => Some(tr("Remove from playlist")),
+        Source::Queue | Source::QueuePart => Some(tr("Remove from queue")),
+        Source::Liked => Some(tr("Remove from liked songs")),
         Source::Library => None,
     };
     if let Some(label) = remove {

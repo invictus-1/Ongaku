@@ -14,6 +14,7 @@ path = "src/main.rs"
 ongaku-engine = { path = "../ongaku-engine" }
 ongaku-media = { path = "../ongaku-media" }
 ongaku-problems = { path = "../ongaku-problems" }
+ongaku-words = { path = "../ongaku-words" }
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "clipboard"] }
 egui = "0.37.0"
 resvg = { version = "0.48", default-features = false, features = ["text"] }
@@ -29,6 +30,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 raw-window-handle = "0.6"
 minisign-verify = "0.2"
+
+[dev-dependencies]
+ongaku-words = { path = "../ongaku-words", features = ["test"] }
 
 [build-dependencies]
 serde_json = "1"

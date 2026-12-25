@@ -88,7 +88,14 @@ pub fn install_fonts(ctx: &egui::Context) {
     }
     // 音楽 and the music notes come from Windows' own fonts.
     let dir = std::path::PathBuf::from(std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into())).join("Fonts");
-    let fallbacks: Vec<String> = [("cjk", "YuGothB.ttc"), ("cjk-m", "YuGothM.ttc"), ("symbols", "seguisym.ttf")]
+    let mut scripts = vec![("cjk", "YuGothB.ttc"), ("cjk-m", "YuGothM.ttc"), ("symbols", "seguisym.ttf")];
+    // The language's own signs first; the drawn 音楽 is the same in both.
+    match ongaku_words::lang() {
+        ongaku_words::Lang::Zh => scripts.splice(0..0, [("chinese-b", "msyhbd.ttc"), ("chinese", "msyh.ttc")]).for_each(drop),
+        ongaku_words::Lang::Ko => scripts.splice(0..0, [("korean-b", "malgunbd.ttf"), ("korean", "malgun.ttf")]).for_each(drop),
+        _ => {}
+    }
+    let fallbacks: Vec<String> = scripts
         .into_iter()
         .filter_map(|(k, f)| {
             let bytes = std::fs::read(dir.join(f)).ok()?;
@@ -100,7 +107,15 @@ pub fn install_fonts(ctx: &egui::Context) {
             Some(k.to_string())
         })
         .collect();
-    let chain = |first: &str| -> Vec<String> { std::iter::once(first.to_string()).chain(fallbacks.iter().cloned()).collect() };
+    // Running text takes the medium cuts, titles and buttons the bold ones. Bricolage has no
+    // Cyrillic, so Geist stands behind it.
+    let chain = |first: &str| -> Vec<String> {
+        let bold = first != "sans";
+        let behind = if first.starts_with("display") { vec!["sans-semibold".to_string()] } else { Vec::new() };
+        let cuts = |b: bool| fallbacks.iter().filter(move |k| (k.as_str() == "cjk" || k.ends_with("-b")) == b && k.as_str() != "symbols").cloned();
+        let last = fallbacks.iter().filter(|k| k.as_str() == "symbols").cloned();
+        std::iter::once(first.to_string()).chain(behind).chain(cuts(bold)).chain(cuts(!bold)).chain(last).collect()
+    };
     defs.families.insert(FontFamily::Proportional, chain("sans"));
     defs.families.insert(FontFamily::Monospace, chain("mono"));
     for (key, _, _) in FACES {

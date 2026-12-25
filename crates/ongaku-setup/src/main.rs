@@ -24,11 +24,19 @@ mod look;
 
 use std::path::PathBuf;
 
+use ongaku_words::{fill, sentences, tr};
+
 fn main() -> eframe::Result {
     dlls::from_system();
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     let has = |a: &str| args.iter().any(|x| x == a);
-    if let Some(code) = ongaku_problems::refused(has("--quiet")) {
+    // Windows' language; the self-test speaks the one it is told, else English.
+    if std::env::var_os("ONGAKU_SETUP_SELFTEST").is_some() {
+        ongaku_words::set(std::env::var("ONGAKU_LANG").ok().and_then(|t| ongaku_words::Lang::from_tag(&t)).unwrap_or(ongaku_words::Lang::En));
+    } else {
+        ongaku_words::speak(None);
+    }
+    if let Some(code) = ongaku_problems::refused(has("--quiet"), tr("Close this window and open Ongaku normally, without Run as administrator. This also applies to setup and removal.")) {
         std::process::exit(code);
     }
     let selftest = std::env::var_os("ONGAKU_SETUP_SELFTEST").map(PathBuf::from);
@@ -85,7 +93,7 @@ fn main() -> eframe::Result {
     }
 
     let viewport = egui::ViewportBuilder::default()
-        .with_title(if uninstall { "Uninstall Ongaku" } else { "Ongaku Setup" })
+        .with_title(if uninstall { tr("Uninstall Ongaku") } else { tr("Ongaku Setup") })
         .with_inner_size([760.0, 480.0])
         .with_resizable(false)
         .with_maximize_button(false)
@@ -108,15 +116,15 @@ fn main() -> eframe::Result {
 fn without_window(uninstall: bool, e: &eframe::Error) {
     use rfd::{MessageButtons, MessageDialog, MessageDialogResult};
     let places = install::Places::real();
-    let (what, done) = if uninstall { ("Uninstall", "uninstalled") } else { ("Install", "installed") };
-    let text = format!("This PC's graphics driver can't show the setup window ({e}).\n\n{what} Ongaku without it?");
-    if MessageDialog::new().set_title("Ongaku Setup").set_description(text).set_buttons(MessageButtons::YesNo).show() != MessageDialogResult::Yes {
+    let why = fill("This PC's graphics driver can't show the setup window ({error}).", &[("error", &e)]);
+    let text = format!("{why}\n\n{}", if uninstall { tr("Uninstall Ongaku without it?") } else { tr("Install Ongaku without it?") });
+    if MessageDialog::new().set_title(tr("Ongaku Setup")).set_description(text).set_buttons(MessageButtons::YesNo).show() != MessageDialogResult::Yes {
         return;
     }
     let job = install::Shared::default();
     let result = if uninstall { install::uninstall(&places, false, &job) } else { install::install(&places, install::Options::usual(&places), None, &job) };
-    let text = result.map_or_else(|e| e, |()| format!("Ongaku is {done}. {}", job.lock().unwrap().left));
-    MessageDialog::new().set_title("Ongaku Setup").set_description(text).show();
+    let text = result.map_or_else(|e| e, |()| sentences(&[if uninstall { tr("Ongaku is uninstalled.") } else { tr("Ongaku is installed.") }, &job.lock().unwrap().left]));
+    MessageDialog::new().set_title(tr("Ongaku Setup")).set_description(text).show();
 }
 
 /// A running exe can't be deleted, but it can be moved. The uninstaller steps aside into Windows'

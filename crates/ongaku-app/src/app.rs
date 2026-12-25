@@ -15,6 +15,7 @@ mod updates;
 mod views;
 mod wrapped;
 
+use ongaku_words::{count, fill, tr};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -280,7 +281,7 @@ pub struct App {
     wrapped_failed: bool,
     wrapped_slide: usize,
     wrapped_goto: Option<&'static str>,
-    wrapped_saved: Option<Receiver<Result<String, String>>>,
+    wrapped_saved: Option<Receiver<Result<String, &'static str>>>,
     wrapped_card: Rect,
     /// When the self-test's slide was shown, so its shot waits for the slide's entrance.
     wrapped_shown: Option<Instant>,
@@ -765,8 +766,8 @@ impl App {
                 let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
                 if !full {
-                    let key = crate::keys::bindings(&self.settings.keys.app, false).into_iter().find(|b| b.0 == "fullscreen").and_then(|b| b.1).map_or_else(|| "F11".to_string(), |c| c.label());
-                    self.toast(&format!("Full screen: {key} to leave"), None);
+                    let key = crate::keys::bindings(&self.settings.keys.app, false).into_iter().find(|b| b.0 == "fullscreen").and_then(|b| b.1).map_or_else(|| "F11".to_string(), |c| ongaku_words::keys(&c.label()));
+                    self.toast(&fill("Full screen: {key} to leave", &[("key", &key)]), None);
                 }
             }
             "layout" => {
@@ -861,7 +862,7 @@ impl App {
             self.tried = None;
         }
         let stuck = self.settings_stuck.get();
-        let settings = (stuck != self.settings_told).then_some(if stuck { "Ongaku can't save your settings just now. It tries again by itself." } else { "Your settings are saved again." });
+        let settings = (stuck != self.settings_told).then_some(if stuck { tr("Ongaku can't save your settings just now. It tries again by itself.") } else { tr("Your settings are saved again.") });
         self.settings_told = stuck;
         if let Some(news) = self.store.as_ref().and_then(|s| s.saving_news()).or(settings) {
             self.toast(news, None);
@@ -1032,7 +1033,7 @@ impl App {
         let _unplaced = ongaku_problems::unplaced();
         let busy = self.book_index().is_some() && self.status.state != State::Stopped;
         if busy {
-            self.toast("A book is playing. Double-click a song to switch to music.", None);
+            self.toast(tr("A book is playing. Double-click a song to switch to music."), None);
         }
         busy
     }
@@ -1054,7 +1055,7 @@ impl App {
         let at = at.min(self.queue.len());
         self.queue.splice(at..at, tracks);
         self.queue_edited();
-        self.toast(&format!("{} will play next", crate::library::count(n, "song", "songs")), None);
+        self.toast(&count("{n} songs will play next", n as u64, &[]), None);
     }
 
     pub(crate) fn add_to_queue(&mut self, tracks: Vec<usize>) {
@@ -1067,7 +1068,7 @@ impl App {
         let n = tracks.len();
         self.queue.extend(tracks);
         self.queue_edited();
-        self.toast(&format!("Added {} to the queue", crate::library::count(n, "song", "songs")), None);
+        self.toast(&count("Added {n} songs to the queue", n as u64, &[]), None);
     }
 
     pub(crate) fn remove_from_queue(&mut self, pos: usize) {
@@ -1078,7 +1079,7 @@ impl App {
         }
         let gone = self.queue.remove(pos);
         self.queue_edited();
-        self.toast("Removed from queue", Some(Undo::Queue(self.lib.tracks[gone].path.clone(), pos)));
+        self.toast(tr("Removed from queue"), Some(Undo::Queue(self.lib.tracks[gone].path.clone(), pos)));
     }
 
     fn on_track(&mut self, i: usize) {
@@ -1131,8 +1132,8 @@ impl App {
         let (album, path) = (self.lib.tracks[cur].album_index, self.lib.tracks[cur].path.clone());
         let art = self.cover(album).and_then(crate::art::cached_large).or_else(|| self.overlay_cover(&path));
         let Some(m) = &self.media else { return };
-        let tr = &self.lib.tracks[cur];
-        let _ = m.set_track(&MediaTrack { title: &tr.title, artist: &tr.artist, album: &tr.album, art: art.as_deref() });
+        let trk = &self.lib.tracks[cur];
+        let _ = m.set_track(&MediaTrack { title: &trk.title, artist: &trk.artist, album: &trk.album, art: art.as_deref() });
         let _ = m.set_playback(match self.status.state {
             _ if starting => Playback::Playing,
             State::Playing => Playback::Playing,
@@ -1193,7 +1194,7 @@ impl App {
             self.liked.remove(path);
             self.liked_order.retain(|p| p != path);
             if self.view == View::Liked {
-                self.toast("Removed from liked songs", Some(Undo::Liked(path.to_path_buf())));
+                self.toast(tr("Removed from liked songs"), Some(Undo::Liked(path.to_path_buf())));
             }
         }
         if let Some(s) = &self.store {
@@ -1211,8 +1212,8 @@ impl App {
 
     pub(crate) fn new_playlist(&mut self, tracks: &[usize]) -> i64 {
         let _unplaced = ongaku_problems::unplaced();
-        let n = (1..).find(|n| !self.playlists.iter().any(|p| p.name == format!("Playlist {n}"))).unwrap_or(1);
-        let p = Playlist { name: format!("Playlist {n}"), items: tracks.iter().map(|&i| self.lib.tracks[i].path.clone()).collect(), ..Default::default() };
+        let n = (1..).find(|n| !self.playlists.iter().any(|p| p.name == fill("Playlist {n}", &[("n", &n)]))).unwrap_or(1);
+        let p = Playlist { name: fill("Playlist {n}", &[("n", &n)]), items: tracks.iter().map(|&i| self.lib.tracks[i].path.clone()).collect(), ..Default::default() };
         self.push_playlist(p)
     }
 
@@ -1248,7 +1249,7 @@ impl App {
         p.items.extend(paths);
         let name = p.name.clone();
         self.save_playlist(id);
-        self.toast(&format!("Added to {name}"), None);
+        self.toast(&fill("Added to {name}", &[("name", &name)]), None);
     }
 
     /// The place in the playlist's items of its `row`th song on screen: songs the library can't
@@ -1268,7 +1269,7 @@ impl App {
         let before = p.items.clone();
         p.items.remove(row);
         self.save_playlist(id);
-        self.toast("Removed from playlist", Some(Undo::Items(id, before)));
+        self.toast(tr("Removed from playlist"), Some(Undo::Items(id, before)));
     }
 
     pub(crate) fn move_in_playlist(&mut self, id: i64, from: usize, to: usize) {
@@ -1298,7 +1299,7 @@ impl App {
         if self.tab == Tab::Playlist(id) {
             self.tab = Tab::Queue;
         }
-        self.toast(&format!("Deleted {}", p.name), Some(Undo::Playlist(p, pos)));
+        self.toast(&fill("Deleted {name}", &[("name", &p.name)]), Some(Undo::Playlist(p, pos)));
     }
 
     pub(crate) fn start_rename(&mut self, id: i64) {
@@ -1550,11 +1551,11 @@ impl App {
                     let _unplaced = ongaku_problems::unplaced();
                     let name = if let Some(b) = self.book_index() { self.lib.books[b].title.to_string() } else { String::new() };
                     let name = if !name.is_empty() { name } else { self.queue.get(index).map(|&i| self.lib.tracks[i].title.to_string()).unwrap_or_default() };
-                    self.toast(&format!("Couldn't play {name}: {error}"), None);
+                    self.toast(&fill("Couldn't play {name}: {error}", &[("name", &name), ("error", &error)]), None);
                 }
                 Event::OutputError { error, code } => {
                     note(Problem::Sound, code.map_or(Detail::None, Detail::System));
-                    self.toast(&format!("Audio output: {error}"), None);
+                    self.toast(&fill("Audio output: {error}", &[("error", &error)]), None);
                 }
                 Event::OutputChanged(o) => {
                     if let Some(n) = &o.note {
@@ -1698,12 +1699,12 @@ impl App {
             }
         }
         if let Some(p) = unknown {
-            self.toast(&format!("Ongaku doesn't play {}", p.file_name().unwrap_or(p.as_os_str()).to_string_lossy()), None);
+            self.toast(&fill("Ongaku doesn't play {file}", &[("file", &p.file_name().unwrap_or(p.as_os_str()).to_string_lossy())]), None);
         }
         if !lists.is_empty() {
             let found: Vec<_> = lists.iter().filter_map(|f| crate::import::read_file(f)).filter(|f| !f.items.is_empty()).collect();
             if found.is_empty() {
-                self.toast("No songs in that playlist", None);
+                self.toast(tr("No songs in that playlist"), None);
             } else {
                 let report = self.import_playlists(found, "imported");
                 self.prefs.import = Some(report);
@@ -1750,7 +1751,7 @@ impl App {
         }
         self.play_when_loaded.clear();
         if list.is_empty() {
-            self.toast("Ongaku couldn't read that song", None);
+            self.toast(tr("Ongaku couldn't read that song"), None);
         } else {
             self.play_list_keep(list, 0);
         }
@@ -2066,10 +2067,10 @@ impl App {
         }
         let p = ui.painter().clone();
         let label = match &toast.undo {
-            Some(Undo::Seek(to)) => format!("Back to {}", crate::library::clock(*to)),
-            Some(Undo::Backups) => "Show backups".to_string(),
-            Some(Undo::ShowOld(_)) => "Show the old library".to_string(),
-            Some(_) => "Undo".to_string(),
+            Some(Undo::Seek(to)) => fill("Back to {time}", &[("time", &crate::library::clock(*to))]),
+            Some(Undo::Backups) => tr("Show backups").to_string(),
+            Some(Undo::ShowOld(_)) => tr("Show the old library").to_string(),
+            Some(_) => tr("Undo").to_string(),
             None => String::new(),
         };
         let lg = w::line(&p, &label, w::font_sb(13.0), t.p.accent_ink, 200.0);
@@ -2461,6 +2462,46 @@ fn os_animations() -> bool {
 
 // ---------- self-test ----------
 
+/// ONGAKU_FIT: which texts on this page are cut short, run over their place or lie over one another.
+fn fit_report(ctx: &egui::Context, page: &str) -> String {
+    fn texts(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<(egui::Rect, egui::Rect, String, bool)>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, clip, out)),
+            egui::Shape::Text(t) if t.opacity_factor > 0.05 && !t.galley.text().trim().is_empty() => {
+                let r = t.galley.rect.translate(t.pos.to_vec2());
+                if clip.intersects(r) {
+                    out.push((r, clip, t.galley.text().replace('\n', " / "), t.galley.elided));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut log = String::new();
+    for layer in ctx.memory(|m| m.layer_ids().collect::<Vec<_>>()) {
+        let mut found = Vec::new();
+        ctx.graphics(|g| {
+            for s in g.get(layer).into_iter().flat_map(|l| l.all_entries()) {
+                texts(&s.shape, s.clip_rect, &mut found);
+            }
+        });
+        for (i, (r, clip, text, cut)) in found.iter().enumerate() {
+            if *cut {
+                log += &format!("fit {page} cut: {text}\n");
+            }
+            if r.right() > clip.right() + 1.0 || r.left() < clip.left() - 1.0 {
+                log += &format!("fit {page} out: {text}\n");
+            }
+            for (other, _, more, _) in &found[i + 1..] {
+                let both = r.shrink(2.0).intersect(other.shrink(2.0));
+                if both.width() > 1.0 && both.height() > 1.0 && text != more {
+                    log += &format!("fit {page} over: {text} | {more}\n");
+                }
+            }
+        }
+    }
+    log
+}
+
 /// Brings the window back from minimized after `wait`, from another thread.
 #[cfg(windows)]
 fn restore_after(hwnd: isize, wait: Duration) {
@@ -2474,15 +2515,19 @@ fn restore_after(hwnd: isize, wait: Duration) {
 #[cfg(not(windows))]
 fn restore_after(_hwnd: isize, _wait: Duration) {}
 
-/// "Library: 3 songs added, 1 removed": what a watched folder's change did.
+/// "Library: 3 songs added and 1 song removed": what a watched folder's change did.
 fn watch_note(added: usize, removed: usize, updated: usize) -> String {
     let mut parts: Vec<String> = Vec::new();
-    for (n, what) in [(added, "added"), (removed, "removed"), (updated, "updated")] {
-        if n > 0 {
-            parts.push(if parts.is_empty() { format!("{n} {} {what}", if n == 1 { "song" } else { "songs" }) } else { format!("{n} {what}") });
-        }
+    if added > 0 {
+        parts.push(count("{n} songs added", added as u64, &[]));
     }
-    format!("Library: {}", parts.join(", "))
+    if removed > 0 {
+        parts.push(count("{n} songs removed", removed as u64, &[]));
+    }
+    if updated > 0 {
+        parts.push(count("{n} songs updated", updated as u64, &[]));
+    }
+    fill("Library: {what}", &[("what", &ongaku_words::list(&parts))])
 }
 
 impl App {
@@ -3006,6 +3051,9 @@ Name=Rainy evening
                 if every { format!("{name}-{}.png", self.t.id) } else { format!("view-{name}.png") }
             };
             st.log += &format!("{name}: scene rendered in {:.1} ms\n", self.scene.last_render_ms);
+            if std::env::var_os("ONGAKU_FIT").is_some() {
+                st.log += &fit_report(ctx, &name);
+            }
             let (dir, shots) = (st.dir.clone(), st.shots.clone());
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
                 let (dir, name, shots) = (dir.clone(), name.clone(), shots.clone());

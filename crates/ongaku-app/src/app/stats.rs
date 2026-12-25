@@ -4,6 +4,7 @@
 //! time can be totalled by hour, day, month and year in local time. A song counts as played
 //! once it has been heard for 30 seconds (half of a shorter one); seeking past it doesn't count.
 
+use ongaku_words::{count, fill, month, month_short, percent, tr, weekday, weekday_short};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -12,7 +13,6 @@ use egui::{CornerRadius, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 use ongaku_engine::State;
 
 use super::App;
-use crate::library::count;
 use crate::store::Stats;
 use crate::theme::{SPACE_4, alpha};
 use crate::ui::{self as w, GlassSource};
@@ -64,11 +64,11 @@ pub(crate) fn span(secs: f64) -> String {
     let s = secs.max(0.0).round() as u64;
     if s >= 3600 {
         let (h, m) = (s / 3600, s % 3600 / 60);
-        if m == 0 || h >= 100 { format!("{h} h") } else { format!("{h} h {m} m") }
+        if m == 0 || h >= 100 { fill("{h} h", &[("h", &ongaku_words::number(h))]) } else { fill("{h} h {m} m", &[("h", &h), ("m", &m)]) }
     } else if s >= 60 {
-        format!("{} m", s / 60)
+        fill("{m} m", &[("m", &(s / 60))])
     } else {
-        format!("{s} s")
+        fill("{s} s", &[("s", &s)])
     }
 }
 
@@ -101,14 +101,11 @@ pub(super) fn streaks(days: &[String], today: &str) -> (u32, u32) {
     (current, longest)
 }
 
-pub(super) const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-pub(super) const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-
 /// "2026-12-04" as "4 Dec 2026".
 pub(super) fn nice_date(d: &str) -> String {
     let m: usize = d.get(5..7).and_then(|m| m.parse().ok()).unwrap_or(1);
     let day: u32 = d.get(8..10).and_then(|x| x.parse().ok()).unwrap_or(1);
-    format!("{day} {} {}", &MONTHS[(m + 11) % 12][..3], d.get(0..4).unwrap_or(""))
+    ongaku_words::date(d.get(0..4).unwrap_or(""), (m + 11) % 12, day)
 }
 
 impl App {
@@ -284,16 +281,16 @@ impl App {
         ui.ctx().request_repaint_after(Duration::from_secs(15));
         let t = self.t;
         let Some(v) = self.stats_view.take() else {
-            let note = if self.stats_job.is_some() { "Adding up your listening…" } else { "Stats need the library store, which couldn't be opened." };
-            self.header(ui, inner, "Library", "Stats", note, false);
+            let note = if self.stats_job.is_some() { tr("Adding up your listening…") } else { tr("Stats need the library store, which couldn't be opened.") };
+            self.header(ui, inner, tr("Library"), tr("Stats"), note, false);
             return;
         };
         let s = &v.s;
         let sub = match &s.since {
-            Some(d) => format!("Listening since {} · {}", nice_date(d), count(s.plays[4] as usize, "play", "plays")),
-            None => "Ongaku starts counting with the next song you play.".to_string(),
+            Some(d) => format!("{} · {}", fill("Listening since {date}", &[("date", &nice_date(d))]), count("{n} plays", s.plays[4] as u64, &[])),
+            None => tr("Ongaku starts counting with the next song you play.").to_string(),
         };
-        let bottom = self.header_with(ui, inner, "Library", "Stats", &sub, true, 220.0);
+        let bottom = self.header_with(ui, inner, tr("Library"), tr("Stats"), &sub, true, 220.0);
         // Wrapped, for the year so far, once there is something to look back on.
         // In January, and until this year has some music in it, that is last year's.
         let before = s.music[4] - s.music[3] >= 60.0;
@@ -301,7 +298,7 @@ impl App {
         if s.music[3] >= 60.0 || last {
             let year = s.today.get(..4).and_then(|y| y.parse::<i32>().ok()).unwrap_or_else(|| self.this_year()) - i32::from(last);
             let sub = self.header_sub;
-            let (b, _) = w::button(ui, &mut self.icons, &t, "open-wrapped", pos2(sub.right() + 16.0, sub.center().y - 18.0), &format!("Your {year} Wrapped"), Some("chart"), true);
+            let (b, _) = w::button(ui, &mut self.icons, &t, "open-wrapped", pos2(sub.right() + 16.0, sub.center().y - 18.0), &fill("Your {year} Wrapped", &[("year", &year)]), Some("chart"), true);
             if b.clicked() {
                 self.wrapped_slide = 0;
                 self.wrapped = None;
@@ -334,12 +331,12 @@ impl App {
 
                 // The five periods.
                 let tw = (wd - 4.0 * gap) / 5.0;
-                for (i, label) in ["This hour", "Today", "This month", "This year", "All time"].iter().enumerate() {
+                for (i, label) in [tr("This hour"), tr("Today"), tr("This month"), tr("This year"), tr("All time")].iter().enumerate() {
                     let r = Rect::from_min_size(pos2(x0 + i as f32 * (tw + gap), y), vec2(tw, 112.0));
                     w::glass(&p, src, r, &t, t.c.corner, true);
                     w::overline(&p, &t, label, r.left() + 16.0, r.top() + 22.0);
                     w::display_fit(&p, &t, &span(s.music[i]), 28.0, 16.0, r.left() + 16.0, r.top() + 38.0, tw - 32.0, if i == 4 { t.p.accent_ink } else { t.p.ink });
-                    w::put(&p, w::line(&p, &count(s.plays[i] as usize, "play", "plays"), w::font(12.0), t.p.ink_muted, tw - 32.0), r.left() + 16.0, r.bottom() - 18.0);
+                    w::put(&p, w::line(&p, &count("{n} plays", s.plays[i] as u64, &[]), w::font(12.0), t.p.ink_muted, tw - 32.0), r.left() + 16.0, r.bottom() - 18.0);
                 }
                 y += 112.0 + 24.0;
 
@@ -347,9 +344,9 @@ impl App {
                 let lw = (wd * 0.56).floor();
                 let left = Rect::from_min_size(pos2(x0, y), vec2(lw, lists_h));
                 w::glass(&p, src, left, &t, t.c.corner, true);
-                w::overline(&p, &t, "Most played", left.left() + 16.0, left.top() + 24.0);
+                w::overline(&p, &t, tr("Most played"), left.left() + 16.0, left.top() + 24.0);
                 if v.top_songs.is_empty() {
-                    w::put(&p, w::line(&p, "Songs you play show up here.", w::font(13.0), t.p.ink_faint, lw - 32.0), left.left() + 16.0, left.top() + 64.0);
+                    w::put(&p, w::line(&p, tr("Songs you play show up here."), w::font(13.0), t.p.ink_faint, lw - 32.0), left.left() + 16.0, left.top() + 64.0);
                 }
                 let list: Vec<usize> = v.top_songs.iter().map(|x| x.0).collect();
                 for (k, &(i, n, secs)) in v.top_songs.iter().enumerate() {
@@ -365,18 +362,18 @@ impl App {
                     let cy = row.center().y;
                     let rank = w::line(&p, &format!("{}", k + 1), w::mono(12.0), t.p.ink_faint, 30.0);
                     w::put_right(&p, rank, row.left() + 28.0, cy);
-                    let tr = &self.lib.tracks[i];
-                    let tail = format!("{} · {}", count(n as usize, "play", "plays"), span(secs));
+                    let trk = &self.lib.tracks[i];
+                    let tail = format!("{} · {}", count("{n} plays", n as u64, &[]), span(secs));
                     let tg = w::line(&p, &tail, w::mono(12.0), t.p.ink_muted, 200.0);
                     let tail_w = tg.size().x;
                     w::put_right(&p, tg, row.right() - 12.0, cy);
                     let text_w = row.width() - 48.0 - tail_w - 24.0;
-                    w::put(&p, w::line(&p, &tr.title, w::font_sb(14.0), t.p.ink, text_w), row.left() + 44.0, cy - 8.0);
-                    w::put(&p, w::line(&p, tr.credited(), w::font(12.0), t.p.ink_muted, text_w), row.left() + 44.0, cy + 9.0);
+                    w::put(&p, w::line(&p, &trk.title, w::font_sb(14.0), t.p.ink, text_w), row.left() + 44.0, cy - 8.0);
+                    w::put(&p, w::line(&p, trk.credited(), w::font(12.0), t.p.ink_muted, text_w), row.left() + 44.0, cy + 9.0);
                 }
                 let rw = wd - lw - gap;
                 let half = (lists_h - gap) / 2.0;
-                for (n, title) in ["Top artists", "Top albums"].iter().enumerate() {
+                for (n, title) in [tr("Top artists"), tr("Top albums")].iter().enumerate() {
                     let r = Rect::from_min_size(pos2(x0 + lw + gap, y + n as f32 * (half + gap)), vec2(rw, half));
                     w::glass(&p, src, r, &t, t.c.corner, true);
                     w::overline(&p, &t, title, r.left() + 16.0, r.top() + 24.0);
@@ -386,7 +383,7 @@ impl App {
                         v.top_albums.iter().map(|a| (self.lib.albums[a.0].title.to_string(), a.1)).collect()
                     };
                     if rows.is_empty() {
-                        w::put(&p, w::line(&p, "Nothing yet.", w::font(13.0), t.p.ink_faint, rw - 32.0), r.left() + 16.0, r.top() + 62.0);
+                        w::put(&p, w::line(&p, tr("Nothing yet."), w::font(13.0), t.p.ink_faint, rw - 32.0), r.left() + 16.0, r.top() + 62.0);
                     }
                     let top = rows.first().map_or(1.0, |x| x.1.max(1.0));
                     let step = ((half - 52.0) / 5.0).min(40.0);
@@ -410,12 +407,12 @@ impl App {
                 let hours: Vec<(String, String, f64)> = (0..24)
                     .map(|h| {
                         let lab = if h % 6 == 0 { format!("{h}:00") } else { String::new() };
-                        (lab, format!("{h}:00 to {}:00 · {}", (h + 1) % 24, span(s.by_hour[h])), s.by_hour[h])
+                        (lab, format!("{} · {}", fill("{from} to {to}||times of the day", &[("from", &format!("{h}:00")), ("to", &format!("{}:00", (h + 1) % 24))]), span(s.by_hour[h])), s.by_hour[h])
                     })
                     .collect();
-                bar_chart(ui, &p, &t, src, Rect::from_min_size(pos2(x0, y), vec2(cw, 220.0)), "When you listen", &hours, "stats-hours");
-                let days: Vec<(String, String, f64)> = [1, 2, 3, 4, 5, 6, 0].iter().map(|&d| (WEEKDAYS[d][..3].to_string(), format!("{}s · {}", WEEKDAYS[d], span(s.by_weekday[d])), s.by_weekday[d])).collect();
-                bar_chart(ui, &p, &t, src, Rect::from_min_size(pos2(x0 + cw + gap, y), vec2(wd - cw - gap, 220.0)), "Days of the week", &days, "stats-days");
+                bar_chart(ui, &p, &t, src, Rect::from_min_size(pos2(x0, y), vec2(cw, 220.0)), tr("When you listen"), &hours, "stats-hours");
+                let days: Vec<(String, String, f64)> = [1, 2, 3, 4, 5, 6, 0].iter().map(|&d| (weekday_short(d).to_string(), format!("{} · {}", weekday(d), span(s.by_weekday[d])), s.by_weekday[d])).collect();
+                bar_chart(ui, &p, &t, src, Rect::from_min_size(pos2(x0 + cw + gap, y), vec2(wd - cw - gap, 220.0)), tr("Days of the week"), &days, "stats-days");
                 y += 220.0 + 24.0;
 
                 let months: Vec<(String, String, f64)> = s
@@ -423,11 +420,11 @@ impl App {
                     .iter()
                     .map(|(k, secs)| {
                         let m: usize = k.get(5..7).and_then(|m| m.parse().ok()).unwrap_or(1);
-                        let name = MONTHS[(m + 11) % 12];
-                        (name[..3].to_string(), format!("{name} {} · {}", &k[..4], span(*secs)), *secs)
+                        let m = (m + 11) % 12;
+                        (month_short(m), format!("{} · {}", fill("{month} {year}||December 2026", &[("month", &month(m)), ("year", &&k[..4])]), span(*secs)), *secs)
                     })
                     .collect();
-                bar_chart(ui, &p, &t, src, Rect::from_min_size(pos2(x0, y), vec2(wd, 200.0)), "The last twelve months", &months, "stats-months");
+                bar_chart(ui, &p, &t, src, Rect::from_min_size(pos2(x0, y), vec2(wd, 200.0)), tr("The last twelve months"), &months, "stats-months");
                 y += 200.0 + 24.0;
 
                 // A few facts.
@@ -437,12 +434,12 @@ impl App {
                 let late: f64 = [22, 23, 0, 1, 2, 3].iter().map(|&h| s.by_hour[h]).sum();
                 let has = total > 0.0;
                 let facts: [(&str, String, String); 6] = [
-                    ("Streak", count(v.streak.0 as usize, "day", "days"), format!("Longest: {}", count(v.streak.1 as usize, "day", "days"))),
-                    ("Days with music", s.days.len().to_string(), s.since.as_deref().map_or("None yet".into(), |d| format!("since {}", nice_date(d)))),
-                    ("Favourite hour", if has { format!("{fav_hour}:00") } else { "–".into() }, if has { format!("{} in that hour", span(s.by_hour[fav_hour])) } else { String::new() }),
-                    ("Favourite day", if has { WEEKDAYS[fav_day].to_string() } else { "–".into() }, if has { span(s.by_weekday[fav_day]) } else { String::new() }),
-                    ("After dark", if has { format!("{:.0}%", 100.0 * late / total) } else { "–".into() }, "from 10 pm to 4 am".into()),
-                    ("Audiobooks", span(s.book_secs), format!("{} finished", count(s.books_finished as usize, "book", "books"))),
+                    (tr("Streak||days in a row with music"), count("{n} days", v.streak.0 as u64, &[]), count("Longest: {n} days", v.streak.1 as u64, &[])),
+                    (tr("Days with music"), ongaku_words::number(s.days.len() as u64), s.since.as_deref().map_or(tr("None yet||days with music").into(), |d| fill("since {date}", &[("date", &nice_date(d))]))),
+                    (tr("Favourite hour"), if has { format!("{fav_hour}:00") } else { "–".into() }, if has { fill("{time} in that hour", &[("time", &span(s.by_hour[fav_hour]))]) } else { String::new() }),
+                    (tr("Favourite day"), if has { weekday(fav_day).to_string() } else { "–".into() }, if has { span(s.by_weekday[fav_day]) } else { String::new() }),
+                    (tr("After dark"), if has { percent(100.0 * late / total) } else { "–".into() }, tr("from 10 pm to 4 am").into()),
+                    (tr("Audiobooks"), span(s.book_secs), count("{n} books finished", s.books_finished as u64, &[])),
                 ];
                 let fw = (wd - (facts_in - 1) as f32 * gap) / facts_in as f32;
                 for (i, (label, value, note)) in facts.iter().enumerate() {
@@ -460,7 +457,7 @@ impl App {
                     y += 24.0;
                     let r = Rect::from_min_size(pos2(x0, y), vec2(wd, forgotten_h - 24.0));
                     w::glass(&p, src, r, &t, t.c.corner, true);
-                    w::overline(&p, &t, "Loved, not lately", r.left() + 16.0, r.top() + 24.0);
+                    w::overline(&p, &t, tr("Loved, not lately"), r.left() + 16.0, r.top() + 24.0);
                     let list: Vec<usize> = v.forgotten.iter().map(|x| x.0).collect();
                     let colw = (wd - 32.0) / 2.0;
                     for (k, &(i, last)) in v.forgotten.iter().enumerate() {
@@ -473,14 +470,14 @@ impl App {
                         if resp.clicked() {
                             play = Some((list.clone(), k));
                         }
-                        let tr = &self.lib.tracks[i];
+                        let trk = &self.lib.tracks[i];
                         let ago = ((s.now - last) / 86_400 / 30).max(2);
-                        let tail = w::line(&p, &format!("{ago} months ago"), w::mono(12.0), t.p.ink_faint, 160.0);
+                        let tail = w::line(&p, &count("{n} months ago", ago as u64, &[]), w::mono(12.0), t.p.ink_faint, 160.0);
                         let tail_w = tail.size().x;
                         w::put_right(&p, tail, row.right() - 8.0, row.center().y);
                         let text_w = row.width() - tail_w - 32.0;
-                        w::put(&p, w::line(&p, &tr.title, w::font_sb(14.0), t.p.ink, text_w), row.left() + 8.0, row.center().y - 8.0);
-                        w::put(&p, w::line(&p, tr.credited(), w::font(12.0), t.p.ink_muted, text_w), row.left() + 8.0, row.center().y + 9.0);
+                        w::put(&p, w::line(&p, &trk.title, w::font_sb(14.0), t.p.ink, text_w), row.left() + 8.0, row.center().y - 8.0);
+                        w::put(&p, w::line(&p, trk.credited(), w::font(12.0), t.p.ink_muted, text_w), row.left() + 8.0, row.center().y + 9.0);
                     }
                 }
                 let _ = &ctx;
@@ -503,7 +500,7 @@ fn bar_chart(ui: &Ui, p: &egui::Painter, t: &crate::theme::Theme, src: GlassSour
     let max = bars.iter().map(|b| b.2).fold(0.0, f64::max);
     p.line_segment([pos2(plot.left(), plot.bottom() + 0.5), pos2(plot.right(), plot.bottom() + 0.5)], egui::Stroke::new(1.0, t.p.line));
     if max <= 0.0 {
-        w::put(p, w::line(p, "Nothing yet.", w::font(13.0), t.p.ink_faint, plot.width()), plot.left(), plot.center().y);
+        w::put(p, w::line(p, tr("Nothing yet."), w::font(13.0), t.p.ink_faint, plot.width()), plot.left(), plot.center().y);
     }
     let n = bars.len().max(1) as f32;
     let slot = plot.width() / n;

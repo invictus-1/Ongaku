@@ -1,6 +1,7 @@
 //! The Modern layout: sidebar, the view, the player bar. Every library view is a header and a
 //! list; albums are a grid.
 
+use ongaku_words::{count, fill, key, keys, tr};
 use std::sync::Arc;
 
 use egui::{Pos2, Rect, Sense, Ui, UiBuilder, pos2, vec2};
@@ -8,7 +9,7 @@ use ongaku_engine::{OutputConfig, State};
 
 use super::lists::{Columns, Row, Source};
 use super::{App, Repeat, View};
-use crate::library::{clock, count, minutes};
+use crate::library::{clock, minutes};
 use crate::motion;
 use crate::theme::{self, ART_MD, PLAYERBAR_H, SIDEBAR_W, SPACE_3, SPACE_5, Theme, alpha};
 use crate::ui::{self as w, GlassSource};
@@ -56,7 +57,7 @@ impl App {
         y += 28.0 + if short { 8.0 } else { 24.0 };
 
         let sr = Rect::from_min_size(pos2(x, y), vec2(wdt, 36.0));
-        if self.search_field(ui, sr, "Search", "Ctrl K") {
+        if self.search_field(ui, sr, tr("Search"), &keys("Ctrl+K").replace('+', " ")) {
             if self.search.trim().is_empty() {
                 if self.view == View::Search {
                     self.back();
@@ -67,15 +68,15 @@ impl App {
         }
         y += 36.0 + if short { 8.0 } else { 24.0 };
 
-        w::overline(&p, &t, "Library", x + 8.0, y + 7.0);
+        w::overline(&p, &t, tr("Library"), x + 8.0, y + 7.0);
         y += 18.0;
         let items = [
-            ("Songs", "note", View::Songs, Some(self.lib.tracks.len())),
-            ("Albums", "disc", View::Albums, Some(self.lib.albums.len())),
-            ("Artists", "mic", View::Artists, Some(self.lib.artists.len())),
-            ("Folders", "folder", View::Folders(None), None),
-            ("Playlists", "playlist", View::Playlists, Some(self.playlists.len() + 1)),
-            ("Stats", "chart", View::Stats, None),
+            (tr("Songs"), "note", View::Songs, Some(self.lib.tracks.len())),
+            (tr("Albums"), "disc", View::Albums, Some(self.lib.albums.len())),
+            (tr("Artists"), "mic", View::Artists, Some(self.lib.artists.len())),
+            (tr("Folders"), "folder", View::Folders(None), None),
+            (tr("Playlists"), "playlist", View::Playlists, Some(self.playlists.len() + 1)),
+            (tr("Stats"), "chart", View::Stats, None),
         ];
         for (label, icon, view, n) in items {
             let current = match (view, self.view) {
@@ -91,10 +92,10 @@ impl App {
             y += pitch;
         }
         y += if short { 8.0 } else { 16.0 };
-        w::overline(&p, &t, "Audiobooks", x + 8.0, y + 7.0);
+        w::overline(&p, &t, tr("Audiobooks"), x + 8.0, y + 7.0);
         y += 18.0;
         let marks = self.bookmarks.iter().filter(|m| self.lib.books.iter().any(|b| b.id == m.book)).count();
-        for (label, icon, view, n) in [("Shelf", "book", View::Shelf, self.lib.books.len()), ("Bookmarks", "bookmark", View::Bookmarks, marks)] {
+        for (label, icon, view, n) in [(tr("Shelf"), "book", View::Shelf, self.lib.books.len()), (tr("Bookmarks"), "bookmark", View::Bookmarks, marks)] {
             let current = match (view, self.view) {
                 (View::Shelf, View::Book(_)) => true,
                 (a, b) => a == b,
@@ -109,7 +110,7 @@ impl App {
         // Reading the library: quietly, under the list.
         if let Some((done, total)) = self.scanning.filter(|_| self.loaded && y + 34.0 < r.bottom() - 16.0 - 3.0 * pitch) {
             y += 12.0;
-            let msg = if total > 0 { format!("Reading {done} of {total} files") } else { "Looking for new music…".into() };
+            let msg = if total > 0 { count("Reading {done} of {n} files", total as u64, &[("done", &ongaku_words::number(done as u64))]) } else { tr("Looking for new music…").into() };
             w::put(&p, w::line(&p, &msg, w::font(12.0), t.p.ink_faint, wdt - 16.0), x + 8.0, y + 6.0);
             let bar = Rect::from_min_size(pos2(x + 8.0, y + 18.0), vec2(wdt - 16.0, 2.0));
             p.rect_filled(bar, 1.0, t.p.surface_sunken);
@@ -122,7 +123,7 @@ impl App {
         // Themes are left out rather than drawn over the audiobooks. Settings has both of them.
         let room = 1 + ((by - y) / pitch).max(0.0).floor() as usize;
         let waiting = self.update_waiting();
-        if self.nav_item(ui, r, by, "Settings", "tune", None, self.view == View::Settings, false) {
+        if self.nav_item(ui, r, by, tr("Settings"), "tune", None, self.view == View::Settings, false) {
             self.open_settings();
             if waiting {
                 // Straight to the update.
@@ -134,13 +135,13 @@ impl App {
         }
         by -= pitch;
         if room >= 2
-            && self.nav_item(ui, r, by, "Add folder", "plus", None, false, false)
-            && let Some(dir) = rfd::FileDialog::new().set_title("Add a music folder").pick_folder()
+            && self.nav_item(ui, r, by, tr("Add folder"), "plus", None, false, false)
+            && let Some(dir) = rfd::FileDialog::new().set_title(tr("Add a music folder")).pick_folder()
         {
             self.add_folders(ui.ctx(), vec![dir]);
         }
         by -= pitch;
-        if room >= 3 && self.nav_item(ui, r, by, "Themes", "palette", None, self.view == View::Themes, false) {
+        if room >= 3 && self.nav_item(ui, r, by, tr("Themes"), "palette", None, self.view == View::Themes, false) {
             self.go(View::Themes);
         }
 
@@ -292,8 +293,8 @@ impl App {
                 let (sort, reversed) = (self.settings.sort.songs, self.settings.sort.songs_reversed);
                 let rows = self.rows_for(&format!("songs:{sort:?}:{reversed}"), |a| a.song_order().into_iter().map(Row::Track).collect());
                 let total: f64 = self.lib.tracks.iter().map(|t| t.duration).sum();
-                let sub = format!("{} · {}", count(rows.len(), "song", "songs"), minutes(total));
-                let bottom = self.header_with(ui, inner, "Library", "Songs", &sub, true, 230.0);
+                let sub = format!("{} · {}", count("{n} songs", rows.len() as u64, &[]), minutes(total));
+                let bottom = self.header_with(ui, inner, tr("Library"), tr("Songs"), &sub, true, 230.0);
                 use crate::settings::SongSort;
                 let cur = SongSort::ALL.iter().position(|&s| s == sort).unwrap_or(0);
                 if let Some((i, rev)) = self.sort_chip(ui, "songs-sort", &SongSort::LABELS, &SongSort::WAYS, cur, reversed) {
@@ -312,7 +313,7 @@ impl App {
                 self.track_panel(ui, panel, Some(src), "album", rows, Source::Library, Columns::NO_ALBUM);
             }
             View::Album(_) | View::Albums => {
-                let bottom = self.header(ui, inner, "Library", "Albums", &count(self.lib.albums.len(), "album", "albums"), false);
+                let bottom = self.header(ui, inner, tr("Library"), tr("Albums"), &count("{n} albums", self.lib.albums.len() as u64, &[]), false);
                 use crate::settings::AlbumSort;
                 let (sort, reversed) = (self.settings.sort.albums, self.settings.sort.albums_reversed);
                 let cur = AlbumSort::ALL.iter().position(|&s| s == sort).unwrap_or(0);
@@ -329,7 +330,7 @@ impl App {
             }
             View::Artists => {
                 let rows = self.rows_for("artists", |a| (0..a.lib.artists.len()).map(Row::Artist).collect());
-                let bottom = self.header(ui, inner, "Library", "Artists", &count(rows.len(), "artist", "artists"), false);
+                let bottom = self.header(ui, inner, tr("Library"), tr("Artists"), &count("{n} artists", rows.len() as u64, &[]), false);
                 let panel = Self::hug(Rect::from_min_max(pos2(inner.left(), bottom + SPACE_5), inner.max), rows.len(), 0.0);
                 w::glass(ui.painter(), src, panel, &t, t.c.corner, false);
                 self.rows(ui, panel.shrink(SPACE_3), "artists", rows, Source::Library, Columns::MODERN);
@@ -343,8 +344,8 @@ impl App {
             View::Queue => {
                 let rows = self.rows_for("queue", |a| a.queue.iter().map(|&i| Row::Track(i)).collect());
                 let left: f64 = self.qpos.map_or(0.0, |q| self.queue.iter().skip(q).map(|&i| self.lib.tracks[i].duration).sum::<f64>() - self.status.position);
-                let sub = format!("{} · {} left", count(rows.len(), "song", "songs"), minutes(left));
-                let bottom = self.header(ui, inner, "Now playing", "Queue", &sub, true);
+                let sub = format!("{} · {}", count("{n} songs", rows.len() as u64, &[]), fill("{time} left", &[("time", &minutes(left))]));
+                let bottom = self.header(ui, inner, tr("Now playing"), tr("Queue"), &sub, true);
                 let panel = Rect::from_min_max(pos2(inner.left(), bottom + SPACE_5), inner.max);
                 self.track_panel(ui, panel, Some(src), "queue", rows, Source::Queue, Columns::MODERN);
             }
@@ -371,11 +372,11 @@ impl App {
         let t = self.t;
         let p = ui.painter().clone();
         w::overline(&p, &t, over, r.left(), r.top() + 7.0);
-        let tr = w::display(&p, &t, title, 30.0, r.left(), r.top() + 18.0, r.width() * 0.55, t.p.ink);
-        self.header_sub = w::put(&p, w::line(&p, sub, w::font(12.0), t.p.ink_muted, r.width() * 0.55), r.left(), tr.bottom() + 12.0);
+        let trk = w::display(&p, &t, title, 30.0, r.left(), r.top() + 18.0, r.width() * 0.55, t.p.ink);
+        self.header_sub = w::put(&p, w::line(&p, sub, w::font(12.0), t.p.ink_muted, r.width() * 0.55), r.left(), trk.bottom() + 12.0);
         let bottom = r.top() + 84.0;
         if viz {
-            let vr = Rect::from_min_max(pos2((r.right() - 360.0).max(tr.right() + 24.0).max(self.header_sub.right() + room + 24.0), r.top() + 4.0), pos2(r.right(), bottom - 4.0));
+            let vr = Rect::from_min_max(pos2((r.right() - 360.0).max(trk.right() + 24.0).max(self.header_sub.right() + room + 24.0), r.top() + 4.0), pos2(r.right(), bottom - 4.0));
             if vr.width() > 120.0 {
                 self.spectrum.paint(&p, vr, &t);
             }
@@ -385,12 +386,12 @@ impl App {
 
     /// Beside the last header's subtitle: "Sort: Date added, newest first", which opens a menu of
     /// `labels`. Picking the sort already in use turns it around. Returns a new choice.
-    pub(crate) fn sort_chip(&mut self, ui: &mut Ui, id: &str, labels: &[&str], ways: &[(&str, &str)], cur: usize, reversed: bool) -> Option<(usize, bool)> {
+    pub(crate) fn sort_chip(&mut self, ui: &mut Ui, id: &str, labels: &[&'static str], ways: &[(&'static str, &'static str)], cur: usize, reversed: bool) -> Option<(usize, bool)> {
         let t = self.t;
         let p = ui.painter().clone();
         let sub = self.header_sub;
-        let way = if reversed { ways[cur].1 } else { ways[cur].0 };
-        let g = w::line(&p, &format!("Sort: {}, {way}", labels[cur]), w::font(12.0), t.p.ink_muted, 360.0);
+        let way = tr(if reversed { ways[cur].1 } else { ways[cur].0 });
+        let g = w::line(&p, &fill("Sort: {by}, {way}", &[("by", &tr(labels[cur])), ("way", &way)]), w::font(12.0), t.p.ink_muted, 360.0);
         let r = Rect::from_min_size(pos2(sub.right() + 14.0, sub.center().y - 11.0), vec2(g.size().x + 20.0, 22.0));
         let resp = ui.interact(r, ui.scope_id().with(id), Sense::click());
         w::hover_cursor(ui, &resp);
@@ -403,13 +404,13 @@ impl App {
         egui::Popup::menu(&resp).show(|ui| {
             ui.set_min_width(190.0);
             for (i, label) in labels.iter().enumerate() {
-                if ui.selectable_label(i == cur, *label).clicked() {
+                if ui.selectable_label(i == cur, tr(label)).clicked() {
                     pick = Some((i, if i == cur { !reversed } else { false }));
                 }
             }
             ui.separator();
-            let other = if reversed { ways[cur].0 } else { ways[cur].1 };
-            if ui.button(format!("Reverse: {other}")).clicked() {
+            let other = tr(if reversed { ways[cur].0 } else { ways[cur].1 });
+            if ui.button(fill("Reverse: {way}", &[("way", &other)])).clicked() {
                 pick = Some((cur, !reversed));
             }
         });
@@ -422,8 +423,8 @@ impl App {
         use crate::settings::SongSort as S;
         use std::cmp::Reverse;
         let lib = &self.lib;
-        let tr = &lib.tracks;
-        let mut rank = vec![usize::MAX; tr.len()];
+        let trk = &lib.tracks;
+        let mut rank = vec![usize::MAX; trk.len()];
         let mut n = 0;
         for a in &lib.albums {
             for &i in &a.tracks {
@@ -433,17 +434,17 @@ impl App {
                 }
             }
         }
-        let mut v: Vec<usize> = (0..tr.len()).collect();
+        let mut v: Vec<usize> = (0..trk.len()).collect();
         v.sort_by_key(|&i| (rank[i], i));
         match self.settings.sort.songs {
             S::Artist => {}
-            S::Title => v.sort_by_cached_key(|&i| crate::library::sort_name(&tr[i].title)),
-            S::Album => v.sort_by_cached_key(|&i| lib.albums.get(tr[i].album_index).map_or_else(String::new, |a| crate::library::sort_name(&a.title))),
-            S::Added => v.sort_by_key(|&i| Reverse(tr[i].added)),
-            S::Modified => v.sort_by_key(|&i| Reverse(tr[i].mtime)),
-            S::Plays => v.sort_by_key(|&i| Reverse(tr[i].plays)),
-            S::Length => v.sort_by_key(|&i| Reverse((tr[i].duration * 1000.0) as i64)),
-            S::Year => v.sort_by_key(|&i| Reverse(tr[i].year.unwrap_or(0))),
+            S::Title => v.sort_by_cached_key(|&i| crate::library::sort_name(&trk[i].title)),
+            S::Album => v.sort_by_cached_key(|&i| lib.albums.get(trk[i].album_index).map_or_else(String::new, |a| crate::library::sort_name(&a.title))),
+            S::Added => v.sort_by_key(|&i| Reverse(trk[i].added)),
+            S::Modified => v.sort_by_key(|&i| Reverse(trk[i].mtime)),
+            S::Plays => v.sort_by_key(|&i| Reverse(trk[i].plays)),
+            S::Length => v.sort_by_key(|&i| Reverse((trk[i].duration * 1000.0) as i64)),
+            S::Year => v.sort_by_key(|&i| Reverse(trk[i].year.unwrap_or(0))),
         }
         if self.settings.sort.songs_reversed {
             v.reverse();
@@ -478,10 +479,10 @@ impl App {
         w::glass(ui.painter(), src, card, &t, t.c.corner, true);
         let p = ui.painter().clone();
         let x = card.left() + 32.0;
-        w::overline(&p, &t, "Welcome", x, card.top() + 40.0);
+        w::overline(&p, &t, tr("Welcome"), x, card.top() + 40.0);
         if let Some((done, total)) = self.scanning {
-            w::display(&p, &t, "Reading your music", 30.0, x, card.top() + 52.0, card.width() - 64.0, t.p.ink);
-            let msg = if total > 0 { format!("{done} of {total} files") } else { "Looking for files…".into() };
+            w::display(&p, &t, tr("Reading your music"), 30.0, x, card.top() + 52.0, card.width() - 64.0, t.p.ink);
+            let msg = if total > 0 { count("{done} of {n} files", total as u64, &[("done", &ongaku_words::number(done as u64))]) } else { tr("Looking for files…").into() };
             w::put(&p, w::line(&p, &msg, w::font(14.0), t.p.ink_muted, 380.0), x, card.top() + 120.0);
             let bar = Rect::from_min_size(pos2(x, card.top() + 150.0), vec2(card.width() - 64.0, 4.0));
             p.rect_filled(bar, 2.0, t.p.surface_sunken);
@@ -489,11 +490,11 @@ impl App {
             p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * k, 4.0)), 2.0, t.p.accent);
             return;
         }
-        w::display(&p, &t, "Add your music", 30.0, x, card.top() + 52.0, card.width() - 64.0, t.p.ink);
-        w::put(&p, w::line(&p, "Choose a folder, or drop one on this window.", w::font(14.0), t.p.ink_muted, 400.0), x, card.top() + 118.0);
-        let (resp, _) = w::button(ui, &mut self.icons, &t, "empty-add", pos2(x, card.top() + 152.0), "Choose folder", Some("folder"), true);
+        w::display(&p, &t, tr("Add your music"), 30.0, x, card.top() + 52.0, card.width() - 64.0, t.p.ink);
+        w::put(&p, w::line(&p, tr("Choose a folder, or drop one on this window."), w::font(14.0), t.p.ink_muted, 400.0), x, card.top() + 118.0);
+        let (resp, _) = w::button(ui, &mut self.icons, &t, "empty-add", pos2(x, card.top() + 152.0), tr("Choose folder"), Some("folder"), true);
         if resp.clicked()
-            && let Some(dir) = rfd::FileDialog::new().set_title("Add a music folder").pick_folder()
+            && let Some(dir) = rfd::FileDialog::new().set_title(tr("Add a music folder")).pick_folder()
         {
             self.add_folders(ui.ctx(), vec![dir]);
         }
@@ -502,8 +503,8 @@ impl App {
     /// How wide `actions` draws: Play always keeps its fill and label; `compact` turns only Shuffle into an icon.
     fn actions_width(ui: &Ui, compact: bool) -> f32 {
         let p = ui.painter();
-        let shuffle = if compact { 36.0 } else { w::button_width(p, "Shuffle", true) };
-        w::button_width(p, "Play", true) + 8.0 + shuffle + 8.0 + 36.0
+        let shuffle = if compact { 36.0 } else { w::button_width(p, tr("Shuffle"), true) };
+        w::button_width(p, tr("Play"), true) + 8.0 + shuffle + 8.0 + 36.0
     }
 
     /// The header's rect, narrowed so its title (55 % of the width) ends before actions starting at `x`.
@@ -515,15 +516,15 @@ impl App {
     fn actions(&mut self, ui: &mut Ui, id: &str, at: Pos2, tracks: &[usize], compact: bool) -> f32 {
         let t = self.t;
         // Play is the page's main action: filled and labelled at every size.
-        let (play, pr) = w::button(ui, &mut self.icons, &t, &format!("{id}-play"), at, "Play", Some("play"), true);
+        let (play, pr) = w::button(ui, &mut self.icons, &t, &format!("{id}-play"), at, tr("Play"), Some("play"), true);
         let (shuf, sr) = if compact {
             let sr = Rect::from_min_size(pos2(pr.right() + 8.0, at.y), vec2(36.0, 36.0));
-            (w::icon_button(ui, &mut self.icons, &t, &format!("{id}-shuffle"), sr, "shuffle", 18.0, false).on_hover_text("Shuffle"), sr)
+            (w::icon_button(ui, &mut self.icons, &t, &format!("{id}-shuffle"), sr, "shuffle", 18.0, false).on_hover_text(tr("Shuffle")), sr)
         } else {
-            w::button(ui, &mut self.icons, &t, &format!("{id}-shuffle"), pos2(pr.right() + 8.0, at.y), "Shuffle", Some("shuffle"), false)
+            w::button(ui, &mut self.icons, &t, &format!("{id}-shuffle"), pos2(pr.right() + 8.0, at.y), tr("Shuffle"), Some("shuffle"), false)
         };
         let mr = Rect::from_min_size(pos2(sr.right() + 8.0, at.y), vec2(36.0, 36.0));
-        let more = w::icon_button(ui, &mut self.icons, &t, &format!("{id}-more"), mr, "more", 18.0, false).on_hover_text("More");
+        let more = w::icon_button(ui, &mut self.icons, &t, &format!("{id}-more"), mr, "more", 18.0, false).on_hover_text(tr("More"));
         if play.clicked() {
             self.play_list_keep(tracks.to_vec(), 0);
         }
@@ -543,17 +544,17 @@ impl App {
         };
         egui::Popup::menu(&more).show(|ui| {
             ui.set_min_width(200.0);
-            if album_key.is_some() && ui.button("This is an audiobook").clicked() {
+            if album_key.is_some() && ui.button(tr("This is an audiobook")).clicked() {
                 pick = Some(3);
             }
-            if ui.button("Play next").clicked() {
+            if ui.button(tr("Play next")).clicked() {
                 pick = Some(0);
             }
-            if ui.button("Add to queue").clicked() {
+            if ui.button(tr("Add to queue")).clicked() {
                 pick = Some(1);
             }
-            ui.menu_button("Add to playlist", |ui| {
-                if ui.button("New playlist").clicked() {
+            ui.menu_button(tr("Add to playlist"), |ui| {
+                if ui.button(tr("New playlist")).clicked() {
                     pick = Some(2);
                     ui.close();
                 }
@@ -600,12 +601,12 @@ impl App {
         let x = art.right() + 24.0;
         let text_w = (r.width() * 0.5).max(260.0).min(r.right() - x - 12.0);
         let year = year.map(|y| format!(" · {y}")).unwrap_or_default();
-        let who = if artist.is_empty() { "Unknown artist".to_string() } else { artist.to_string() };
-        let sub = format!("{who}{year} · {} · {}", count(n, "song", "songs"), minutes(dur));
+        let who = if artist.is_empty() { tr("Unknown artist").to_string() } else { artist.to_string() };
+        let sub = format!("{who}{year} · {} · {}", count("{n} songs", n as u64, &[]), minutes(dur));
         let actions_y = art.bottom() - 36.0;
         let sub_y = actions_y - 8.0 - 10.0;
         let title_top = sub_y - 10.0 - 8.0 - 48.0;
-        w::overline(&p, &t, "Album", x, title_top - 8.0 - 7.0);
+        w::overline(&p, &t, tr("Album"), x, title_top - 8.0 - 7.0);
         let title_rect = w::display_fit(&p, &t, &title, 44.0, 28.0, x, title_top, text_w, t.p.ink);
         let sub_r = w::put(&p, w::line(&p, &sub, w::font(12.0), t.p.ink_muted, text_w), x, sub_y);
         // The artist's name opens their page.
@@ -623,8 +624,8 @@ impl App {
         }
         let right = self.actions(ui, "hero", pos2(x, actions_y), &tracks, r.right() - x < 410.0);
         if let Some(&first) = tracks.first() {
-            let tr = &self.lib.tracks[first];
-            w::badge(&p, &t, tr.codec, tr.detail().as_deref(), right + 12.0, actions_y + 18.0, tr.lossless());
+            let trk = &self.lib.tracks[first];
+            w::badge(&p, &t, trk.codec, trk.detail().as_deref(), right + 12.0, actions_y + 18.0, trk.lossless());
         }
         let vx = (title_rect.right().max(right + 140.0) + 24.0).max(x + text_w * 0.6);
         let viz = Rect::from_min_max(pos2(vx, r.bottom() - 24.0 - 120.0), pos2(r.right() - 24.0, r.bottom() - 24.0));
@@ -716,8 +717,8 @@ impl App {
         w::put(&p, title, at.x, art.bottom() + 8.0 + 10.0);
         // On an artist's page the artist is already the heading: say when and how much instead.
         let sub = match (al.year, id.starts_with("ar")) {
-            (Some(y), true) => format!("{y} · {}", count(al.tracks.len(), "song", "songs")),
-            (None, true) => count(al.tracks.len(), "song", "songs"),
+            (Some(y), true) => format!("{y} · {}", count("{n} songs", al.tracks.len() as u64, &[])),
+            (None, true) => count("{n} songs", al.tracks.len() as u64, &[]),
             (Some(y), false) => format!("{} · {y}", al.artist),
             (None, false) => al.artist.to_string(),
         };
@@ -734,10 +735,10 @@ impl App {
             let ar = &self.lib.artists[a];
             (ar.name.clone(), ar.albums.clone(), ar.tracks.clone(), ar.duration)
         };
-        let sub = format!("{} · {} · {}", count(albums.len(), "album", "albums"), count(tracks.len(), "song", "songs"), minutes(dur));
+        let sub = format!("{} · {} · {}", count("{n} albums", albums.len() as u64, &[]), count("{n} songs", tracks.len() as u64, &[]), minutes(dur));
         let compact = inner.width() < 670.0;
         let x = inner.right() - if compact { Self::actions_width(ui, true) } else { 290.0 };
-        let bottom = self.header(ui, Self::head_room(inner, x), "Artist", &name, &sub, false);
+        let bottom = self.header(ui, Self::head_room(inner, x), tr("Artist"), &name, &sub, false);
         self.actions(ui, "artist", pos2(x, inner.top() + 30.0), &tracks, compact);
         // Their albums in one scrolling row.
         let tile = (inner.height() - 320.0).clamp(68.0, 136.0);
@@ -781,12 +782,12 @@ impl App {
                     trail.push(self.lib.folders[u].name.clone());
                     up = self.lib.folders[u].parent;
                 }
-                trail.push("Folders".into());
+                trail.push(tr("Folders").into());
                 trail.reverse();
                 let sub = if fo.children.is_empty() {
-                    count(fo.total, "song", "songs")
+                    count("{n} songs", fo.total as u64, &[])
                 } else {
-                    format!("{} · {}", count(fo.children.len(), "folder", "folders"), count(fo.total, "song", "songs"))
+                    format!("{} · {}", count("{n} folders", fo.children.len() as u64, &[]), count("{n} songs", fo.total as u64, &[]))
                 };
                 (fo.name.clone(), trail.join("  /  "), sub, Some(fo.parent.filter(|&p| Some(p) != sole)))
             }
@@ -794,11 +795,11 @@ impl App {
                 let sub = match sole {
                     Some(r) => {
                         let fo = &self.lib.folders[r];
-                        format!("{} · {}", count(fo.children.len(), "folder", "folders"), count(fo.total, "song", "songs"))
+                        format!("{} · {}", count("{n} folders", fo.children.len() as u64, &[]), count("{n} songs", fo.total as u64, &[]))
                     }
-                    None => count(self.lib.top.len(), "folder", "folders"),
+                    None => count("{n} folders", self.lib.top.len() as u64, &[]),
                 };
-                ("Folders".to_string(), "Library".to_string(), sub, None)
+                (tr("Folders").to_string(), tr("Library").to_string(), sub, None)
             }
         };
         let compact = inner.width() < 740.0;
@@ -806,7 +807,7 @@ impl App {
         let x = ur.left() - 12.0 - if compact { Self::actions_width(ui, true) } else { 270.0 };
         let bottom = self.header(ui, if parent.is_some() { Self::head_room(inner, x) } else { inner }, &over, &title, &sub, false);
         if let Some(up) = parent {
-            if w::icon_button(ui, &mut self.icons, &t, "folder-up", ur, "prev", 18.0, false).on_hover_text("Up one folder").clicked() {
+            if w::icon_button(ui, &mut self.icons, &t, "folder-up", ur, "prev", 18.0, false).on_hover_text(tr("Up one folder")).clicked() {
                 self.view = View::Folders(up);
             }
             let all = self.folder_tracks(f.unwrap_or(0));
@@ -840,16 +841,16 @@ impl App {
         let _unplaced = ongaku_problems::unplaced();
         let t = self.t;
         let rows = self.rows_for("playlists", |s| std::iter::once(Row::Playlist(-1)).chain(s.playlists.iter().map(|p| Row::Playlist(p.id))).collect());
-        let bottom = self.header(ui, inner, "Library", "Playlists", &count(rows.len(), "playlist", "playlists"), false);
-        let (resp, nr) = w::button(ui, &mut self.icons, &t, "new-playlist", pos2(inner.right() - 160.0, inner.top() + 24.0), "New playlist", Some("plus"), false);
+        let bottom = self.header(ui, inner, tr("Library"), tr("Playlists"), &count("{n} playlists", rows.len() as u64, &[]), false);
+        let (resp, nr) = w::button(ui, &mut self.icons, &t, "new-playlist", pos2(inner.right() - 160.0, inner.top() + 24.0), tr("New playlist"), Some("plus"), false);
         if resp.clicked() {
             let id = self.new_playlist(&[]);
             self.go(View::Playlist(id));
             self.start_rename(id);
         }
         // Beside it, as wide as its label (w::button's padding and icon).
-        let sw = w::line(ui.painter(), "New smart playlist", w::font_sb(14.0), t.p.ink, 400.0).size().x + 32.0 + 26.0;
-        let (smart, _) = w::button(ui, &mut self.icons, &t, "new-smart", pos2(nr.left() - 8.0 - sw, inner.top() + 24.0), "New smart playlist", Some("tune"), false);
+        let sw = w::line(ui.painter(), tr("New smart playlist"), w::font_sb(14.0), t.p.ink, 400.0).size().x + 32.0 + 26.0;
+        let (smart, _) = w::button(ui, &mut self.icons, &t, "new-smart", pos2(nr.left() - 8.0 - sw, inner.top() + 24.0), tr("New smart playlist"), Some("tune"), false);
         self.smart_menu(&smart);
         let panel = Self::hug(Rect::from_min_max(pos2(inner.left(), bottom + SPACE_5), inner.max), rows.len(), 0.0);
         w::glass(ui.painter(), src, panel, &t, t.c.corner, false);
@@ -876,12 +877,12 @@ impl App {
                     return;
                 }
             },
-            None => "Liked songs".to_string(),
+            None => tr("Liked songs").to_string(),
         };
         let smart = id.filter(|&i| self.is_smart(i));
         let dur: f64 = tracks.iter().map(|&i| self.lib.tracks[i].duration).sum();
-        let sub = format!("{} · {}", count(tracks.len(), "song", "songs"), minutes(dur));
-        let over = if smart.is_some() { "Smart playlist" } else { "Playlist" };
+        let sub = format!("{} · {}", count("{n} songs", tracks.len() as u64, &[]), minutes(dur));
+        let over = if smart.is_some() { tr("Smart playlist") } else { tr("Playlist") };
         let renaming = id.is_some() && self.rename.as_ref().is_some_and(|r| Some(r.0) == id);
         // Play, Shuffle, more, rename and delete sit at the right; the name stops before them.
         let compact = inner.width() < 840.0;
@@ -917,11 +918,11 @@ impl App {
         let right = self.actions(ui, "pl", pos2(x, inner.top() + 24.0), &tracks, compact);
         if let Some(pid) = id {
             let rr = Rect::from_min_size(pos2(right + 4.0, inner.top() + 24.0), vec2(36.0, 36.0));
-            if w::icon_button(ui, &mut self.icons, &t, "pl-rename", rr, "pencil", 18.0, false).on_hover_text("Rename").clicked() {
+            if w::icon_button(ui, &mut self.icons, &t, "pl-rename", rr, "pencil", 18.0, false).on_hover_text(tr("Rename")).clicked() {
                 self.start_rename(pid);
             }
             let dr = rr.translate(vec2(40.0, 0.0));
-            if w::icon_button(ui, &mut self.icons, &t, "pl-delete", dr, "close", 18.0, false).on_hover_text("Delete playlist").clicked() {
+            if w::icon_button(ui, &mut self.icons, &t, "pl-delete", dr, "close", 18.0, false).on_hover_text(tr("Delete playlist")).clicked() {
                 self.delete_playlist(pid);
                 return;
             }
@@ -936,11 +937,11 @@ impl App {
             w::glass(ui.painter(), src, panel, &t, t.c.corner, false);
             let p = ui.painter();
             let msg = if smart.is_some() {
-                "No songs match these rules yet."
+                tr("No songs match these rules yet.")
             } else if id.is_some() {
-                "Right-click any song and choose Add to playlist."
+                tr("Right-click any song and choose Add to playlist.")
             } else {
-                "Press the heart beside a song to keep it here."
+                tr("Press the heart beside a song to keep it here.")
             };
             w::put(p, w::line(p, msg, w::font(14.0), t.p.ink_muted, panel.width() - 48.0), panel.left() + 24.0, panel.top() + 36.0);
             return;
@@ -972,19 +973,19 @@ impl App {
             return;
         }
         let (n_songs, artists, albums) = (self.hits.songs.len(), self.hits.artists.clone(), self.hits.albums.clone());
-        let sub = format!("{} · {} · {}", count(n_songs, "song", "songs"), count(albums.len(), "album", "albums"), count(artists.len(), "artist", "artists"));
-        let mut y = self.header(ui, inner, "Search", &format!("“{q}”"), &sub, false);
+        let sub = format!("{} · {} · {}", count("{n} songs", n_songs as u64, &[]), count("{n} albums", albums.len() as u64, &[]), count("{n} artists", artists.len() as u64, &[]));
+        let mut y = self.header(ui, inner, tr("Search"), &format!("“{q}”"), &sub, false);
         let p = ui.painter().clone();
         if n_songs + albums.len() + artists.len() == 0 {
             let panel = Rect::from_min_max(pos2(inner.left(), y + SPACE_5), pos2(inner.right(), y + SPACE_5 + 96.0));
             w::glass(&p, src, panel, &t, t.c.corner, false);
-            w::put(&p, w::line(&p, &format!("Nothing matches “{q}”. Try fewer words."), w::font(14.0), t.p.ink_muted, panel.width() - 48.0), panel.left() + 24.0, panel.center().y);
+            w::put(&p, w::line(&p, &fill("Nothing matches “{text}”. Try fewer words.", &[("text", &q)]), w::font(14.0), t.p.ink_muted, panel.width() - 48.0), panel.left() + 24.0, panel.center().y);
             return;
         }
         let short = n_songs > 0 && inner.height() < 510.0;
         if !artists.is_empty() {
             y += if short { 4.0 } else { 16.0 };
-            w::scene_label(&p, &t, "Artists", inner.left(), y + 6.0, 0.0);
+            w::scene_label(&p, &t, tr("Artists"), inner.left(), y + 6.0, 0.0);
             y += 20.0;
             let mut x = inner.left();
             for &a in artists.iter().take(12) {
@@ -1009,7 +1010,7 @@ impl App {
         }
         if !albums.is_empty() {
             y += if short { 6.0 } else { 16.0 };
-            w::scene_label(&p, &t, "Albums", inner.left(), y + 6.0, 0.0);
+            w::scene_label(&p, &t, tr("Albums"), inner.left(), y + 6.0, 0.0);
             y += 20.0;
             let tile = if short { (inner.height() - 335.0).clamp(48.0, 112.0) } else { 112.0 };
             let fit = (((inner.width() + SPACE_3) / (tile + SPACE_3)).floor() as usize).max(1);
@@ -1042,12 +1043,12 @@ impl App {
     fn themes(&mut self, ui: &mut Ui, inner: Rect) {
         let t = self.t;
         let p = ui.painter().clone();
-        w::overline(&p, &t, "Appearance", inner.left(), inner.top() + 7.0);
-        let title = w::display(&p, &t, "Themes", 30.0, inner.left(), inner.top() + 18.0, inner.width(), t.p.ink);
+        w::overline(&p, &t, tr("Appearance"), inner.left(), inner.top() + 7.0);
+        let title = w::display(&p, &t, tr("Themes"), 30.0, inner.left(), inner.top() + 18.0, inner.width(), t.p.ink);
         // Layout: Modern or Deck.
         let seg = Rect::from_min_size(pos2(inner.right() - 220.0, inner.top() + 22.0), vec2(220.0, 36.0));
-        w::overline(&p, &t, "Layout", seg.left(), seg.top() - 10.0);
-        if let Some(i) = w::segmented(ui, &t, "layout", seg, &["Modern", "Deck"], usize::from(self.settings.deck)) {
+        w::overline(&p, &t, tr("Layout"), seg.left(), seg.top() - 10.0);
+        if let Some(i) = w::segmented(ui, &t, "layout", seg, &[tr("Modern"), tr("Deck")], usize::from(self.settings.deck)) {
             self.settings.deck = i == 1;
             self.save_settings();
         }
@@ -1087,7 +1088,7 @@ impl App {
                         let x = r.left() + 14.0;
                         let y = picture.bottom() + 8.0;
                         w::display(p, &th, th.name, 17.0, x, y, r.width() - 58.0, th.p.ink);
-                        let sub = w::line(p, THEME_NOTES.get(i).copied().unwrap_or("Your theme"), w::font(12.0), th.p.ink_muted, r.width() - 28.0);
+                        let sub = w::line(p, THEME_NOTES.get(i).map_or(tr("Your theme"), |n| tr(n)), w::font(12.0), th.p.ink_muted, r.width() - 28.0);
                         w::put(p, sub, x, y + 34.0);
                         // The mini transport keeps both media colours visible. Its progress follows hover.
                         let cy = r.bottom() - 17.0;
@@ -1105,7 +1106,7 @@ impl App {
                         let mut closed = pts.clone();
                         closed.push(pts[0]);
                         p.add(egui::Shape::line(closed, edge));
-                        let resp = if i < 10 { resp.on_hover_text(format!("Ctrl {}", (i + 1) % 10)) } else { resp };
+                        let resp = if i < 10 { resp.on_hover_text(keys(&format!("Ctrl+{}", (i + 1) % 10)).replace('+', " ")) } else { resp };
                         if resp.clicked() {
                             pick = Some(i);
                         }
@@ -1139,8 +1140,8 @@ impl App {
             self.book_bar_left(ui, left, cy, b);
         } else if let Some(cur) = self.current() {
             let (title, artist, album, ai, path) = {
-                let tr = &self.lib.tracks[cur];
-                (tr.title.clone(), tr.artist.clone(), tr.album.clone(), tr.album_index, tr.path.clone())
+                let trk = &self.lib.tracks[cur];
+                (trk.title.clone(), trk.artist.clone(), trk.album.clone(), trk.album_index, trk.path.clone())
             };
             let art = Rect::from_min_size(pos2(left.left(), cy - 20.0), vec2(40.0, 40.0));
             // A new track swaps in: art and title rise into place, the title the theme's way.
@@ -1154,7 +1155,7 @@ impl App {
             let cy = cy + 6.0 * (1.0 - e);
             let ar = ui.interact(art, ui.scope_id().with("bar-art"), Sense::click());
             w::hover_cursor(ui, &ar);
-            if ar.on_hover_text("Go to album").clicked() {
+            if ar.on_hover_text(tr("Go to album")).clicked() {
                 self.go(View::Album(ai));
             }
             let tx = art.right() + 12.0;
@@ -1173,10 +1174,10 @@ impl App {
             let has = self.has_lyrics();
             let key = crate::keys::bindings(&self.settings.keys.app, false).into_iter().find(|b| b.0 == "lyrics").and_then(|b| b.1).map(|c| c.label());
             let tip = match (has, key) {
-                (true, Some(k)) => format!("Lyrics ({k})"),
-                (true, None) => "Lyrics".to_string(),
-                (false, Some(k)) => format!("Lyrics ({k}): none found for this song yet"),
-                (false, None) => "Lyrics: none found for this song yet".to_string(),
+                (true, Some(k)) => fill("Lyrics ({key})", &[("key", &keys(&k))]),
+                (true, None) => tr("Lyrics").to_string(),
+                (false, Some(k)) => fill("Lyrics ({key}): none found for this song yet", &[("key", &keys(&k))]),
+                (false, None) => tr("Lyrics: none found for this song yet").to_string(),
             };
             let on = self.view == View::Lyrics;
             if w::icon_button(ui, &mut self.icons, &t, "bar-lyrics", yr, "lyrics", 18.0, on).on_hover_text(tip).clicked() {
@@ -1214,7 +1215,7 @@ impl App {
         if let Some(b) = book {
             // Chapters instead of the queue.
             let here = self.view == View::Book(b) || (self.view == View::Shelf);
-            if w::icon_button(ui, &mut self.icons, &t, "bar-chapters", qr, "list", 18.0, here).on_hover_text("Chapters").clicked() {
+            if w::icon_button(ui, &mut self.icons, &t, "bar-chapters", qr, "list", 18.0, here).on_hover_text(tr("Chapters")).clicked() {
                 if here {
                     self.back();
                 } else {
@@ -1223,7 +1224,7 @@ impl App {
             }
             return;
         }
-        if w::icon_button(ui, &mut self.icons, &t, "bar-queue", qr, "queue", 18.0, self.view == View::Queue).on_hover_text("Queue").clicked() {
+        if w::icon_button(ui, &mut self.icons, &t, "bar-queue", qr, "queue", 18.0, self.view == View::Queue).on_hover_text(tr("Queue")).clicked() {
             if self.view == View::Queue {
                 self.back();
             } else {
@@ -1231,12 +1232,12 @@ impl App {
             }
         }
         if let Some(cur) = self.current() {
-            let tr = &self.lib.tracks[cur];
-            let detail = tr.detail();
-            let g = w::badge(&p, &t, tr.codec, detail.as_deref(), -1000.0, -1000.0, tr.lossless());
+            let trk = &self.lib.tracks[cur];
+            let detail = trk.detail();
+            let g = w::badge(&p, &t, trk.codec, detail.as_deref(), -1000.0, -1000.0, trk.lossless());
             let bx = qr.left() - 8.0 - g.width();
             if bx > right.left() {
-                w::badge(&p, &t, tr.codec, detail.as_deref(), bx, cy, tr.lossless());
+                w::badge(&p, &t, trk.codec, detail.as_deref(), bx, cy, trk.lossless());
             }
         }
     }
@@ -1274,11 +1275,11 @@ impl App {
                 outline_box(ui.painter(), r, &t);
             }
         }
-        if w::icon_button(ui, &mut self.icons, &t, "bar-shuffle", shuf, "shuffle", 18.0, self.shuffle).on_hover_text("Shuffle").clicked() {
+        if w::icon_button(ui, &mut self.icons, &t, "bar-shuffle", shuf, "shuffle", 18.0, self.shuffle).on_hover_text(tr("Shuffle")).clicked() {
             self.set_shuffle(!self.shuffle);
         }
         let rep_icon = if self.repeat == Repeat::One { "repeat-one" } else { "repeat" };
-        if w::icon_button(ui, &mut self.icons, &t, "bar-repeat", rep, rep_icon, 18.0, self.repeat != Repeat::Off).on_hover_text("Repeat").clicked() {
+        if w::icon_button(ui, &mut self.icons, &t, "bar-repeat", rep, rep_icon, 18.0, self.repeat != Repeat::Off).on_hover_text(tr("Repeat")).clicked() {
             self.repeat = match self.repeat {
                 Repeat::Off => Repeat::All,
                 Repeat::All => Repeat::One,
@@ -1365,17 +1366,16 @@ impl App {
         let t = self.t;
         let exclusive = self.settings.playback.exclusive;
         let er = w::icon_button(ui, &mut self.icons, &t, "bar-exclusive", ex, "headphones", 18.0, exclusive);
+        let click = if exclusive { tr("Click for shared mode") } else { tr("Click for exclusive mode") };
         let tip = match &self.output {
             Some(o) => format!(
-                "{} · {} · {} Hz · {}-bit{}\nClick for {} mode",
+                "{} · {} · {} Hz · {}\n{click}",
                 o.device,
-                if o.exclusive { "exclusive (bit-perfect)" } else { "shared" },
+                if o.exclusive { tr("exclusive (bit-perfect)") } else { tr("shared||sound output") },
                 o.rate,
-                o.bits,
-                if o.float { " float" } else { "" },
-                if exclusive { "shared" } else { "exclusive" }
+                super::prefs::bits(o.bits as u64, o.float),
             ),
-            None => format!("Click for {} mode", if exclusive { "shared" } else { "exclusive" }),
+            None => click.to_string(),
         };
         if er.on_hover_text(tip).clicked() {
             self.settings.playback.exclusive = !exclusive;
@@ -1419,9 +1419,9 @@ impl App {
             if let Some(hp) = resp.hover_pos() {
                 let f = ((hp.x - r.left()) / r.width()).clamp(0.0, 1.0);
                 let tip = w::line(p, &clock(f as f64 * dur), w::mono(11.0), t.p.ink, 80.0);
-                let tr = Rect::from_center_size(pos2(hp.x, r.top() - 14.0), tip.size() + vec2(12.0, 4.0));
-                p.rect_filled(tr, theme::RADIUS_XS, t.p.surface_raised);
-                w::put(p, tip, tr.left() + 6.0, tr.center().y);
+                let trk = Rect::from_center_size(pos2(hp.x, r.top() - 14.0), tip.size() + vec2(12.0, 4.0));
+                p.rect_filled(trk, theme::RADIUS_XS, t.p.surface_raised);
+                w::put(p, tip, trk.left() + 6.0, trk.center().y);
             }
         }
         if dur > 0.0 {
@@ -1451,24 +1451,24 @@ fn outline_box(p: &egui::Painter, r: Rect, t: &Theme) {
 }
 
 pub(crate) const THEME_NOTES: [&str; theme::THEME_COUNT] = [
-    "Signal lights after midnight",
-    "Ink, paper and an indigo LP",
-    "A phosphor display warming up",
-    "A sunlit strip of analogue tape",
-    "Lasers in a concrete hall",
-    "Coffee and a jazz record",
-    "Rain below the red signal",
-    "A drive along the neon coast",
-    "Snow outside, firelight within",
-    "A cat asleep above the city",
-    "A lantern-lit ramen counter",
-    "Passing lights on the way home",
-    "Pixel lanterns over the canal",
-    "A pixel summer in rural Japan",
-    "Pixel rooftops at 1 AM",
-    "A pixel station above the rings",
-    "Foam, sails and a red sun",
-    "Morning among the camellias",
+    key("Signal lights after midnight"),
+    key("Ink, paper and an indigo LP"),
+    key("A phosphor display warming up"),
+    key("A sunlit strip of analogue tape"),
+    key("Lasers in a concrete hall"),
+    key("Coffee and a jazz record"),
+    key("Rain below the red signal"),
+    key("A drive along the neon coast"),
+    key("Snow outside, firelight within"),
+    key("A cat asleep above the city"),
+    key("A lantern-lit ramen counter"),
+    key("Passing lights on the way home"),
+    key("Pixel lanterns over the canal"),
+    key("A pixel summer in rural Japan"),
+    key("Pixel rooftops at 1 AM"),
+    key("A pixel station above the rings"),
+    key("Foam, sails and a red sun"),
+    key("Morning among the camellias"),
 ];
 
 /// `.og-hero` glass: solid on the left, fading out over the right half.

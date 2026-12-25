@@ -1,6 +1,7 @@
 //! Settings › Problems: what went wrong lately, as a list for people and as a report to copy. Both hold
 //! only Ongaku's own words and a few numbers; see `ongaku_problems`.
 
+use ongaku_words::{count, fill, key, tr};
 use std::time::{Duration, Instant};
 
 use egui::{Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -25,16 +26,16 @@ struct Seen {
     report: String,
 }
 
-const ABOUT: &str = "When something goes wrong, Ongaku writes down what, when, and in which part of the app, so it's easier to fix. It never writes down songs, artists, books, folders, or anything you typed. Most problems are written down only once in a few days, however often they happen. The list stays on this PC, and entries older than 30 days are removed.";
-const NOT_COPIED: &str = "That didn't work, as another program is using the clipboard. Wait a moment and try again.";
-const STUCK: &str = "That didn't work, so nothing has changed. Another program may be using the file with the list. Wait a moment and try again.";
+const ABOUT: &str = key("When something goes wrong, Ongaku writes down what, when, and in which part of the app, so it's easier to fix. It never writes down songs, artists, books, folders, or anything you typed. Most problems are written down only once in a few days, however often they happen. The list stays on this PC, and entries older than 30 days are removed.");
+const NOT_COPIED: &str = key("That didn't work, as another program is using the clipboard. Wait a moment and try again.");
+const STUCK: &str = key("That didn't work, so nothing has changed. Another program may be using the file with the list. Wait a moment and try again.");
 
 impl App {
     /// The last run ended without closing: says so once, after anything more pressing.
     pub(crate) fn ended_badly_notice(&mut self) {
         if self.ended_badly && self.perf.frames > 60 && self.toast.is_none() {
             self.ended_badly = false;
-            self.toast("Ongaku ended without closing last time. Settings, Problems has a list of what went wrong.", None);
+            self.toast(tr("Ongaku ended without closing last time. Settings, Problems has a list of what went wrong."), None);
         }
     }
 
@@ -53,14 +54,14 @@ impl App {
         let Some(seen) = self.prefs.problems.seen.take() else { return };
         let said = self.prefs.problems.said;
 
-        self.section_title(ui, "Problems");
-        words(ui, &t, ABOUT, 13.0, t.p.ink_muted);
+        self.section_title(ui, tr("Problems"));
+        words(ui, &t, tr(ABOUT), 13.0, t.p.ink_muted);
         ui.add_space(SPACE_3);
         let why = match ongaku_problems::keeper() {
             Keeper::Here => None,
-            Keeper::Another => Some("This Ongaku writes nothing down, as another one was still open when it started. Close both and open Ongaku again."),
-            Keeper::Administrator => Some("This Ongaku writes nothing down, as it runs as administrator."),
-            Keeper::Nobody => Some("This Ongaku writes nothing down, as it can't write to its own folder."),
+            Keeper::Another => Some(tr("This Ongaku writes nothing down, as another one was still open when it started. Close both and open Ongaku again.")),
+            Keeper::Administrator => Some(tr("This Ongaku writes nothing down, as it runs as administrator.")),
+            Keeper::Nobody => Some(tr("This Ongaku writes nothing down, as it can't write to its own folder.")),
         };
         if let Some(why) = why {
             words(ui, &t, why, 14.0, t.p.ink);
@@ -68,45 +69,45 @@ impl App {
             return;
         }
         if seen.list.is_empty() {
-            words(ui, &t, if seen.on { "Nothing has gone wrong lately." } else { "Recording is off." }, 14.0, t.p.ink);
+            words(ui, &t, if seen.on { tr("Nothing has gone wrong lately.") } else { tr("Recording is off.") }, 14.0, t.p.ink);
         }
         for e in &seen.list {
             entry(ui, &t, e);
         }
         let mut again = false;
         if !seen.list.is_empty() {
-            self.section_title(ui, "Report");
-            words(ui, &t, "This is all that gets copied. Ongaku never sends it: paste it wherever you ask for help.", 13.0, t.p.ink_muted);
+            self.section_title(ui, tr("Report"));
+            words(ui, &t, tr("This is all that gets copied. Ongaku never sends it: paste it wherever you ask for help."), 13.0, t.p.ink_muted);
             ui.add_space(SPACE_2);
             card(ui, &t, &[(seen.report.trim_end(), 12.0, false, t.p.ink)]);
         }
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
         let mut x = r.left();
         if !seen.list.is_empty() {
-            let (copy, br) = w::button(ui, &mut self.icons, &t, "copy-report", pos2(x, r.top()), "Copy report", None, true);
+            let (copy, br) = w::button(ui, &mut self.icons, &t, "copy-report", pos2(x, r.top()), tr("Copy report"), None, true);
             if copy.clicked() {
-                self.prefs.problems.said = if crate::shell::copy(&seen.report) { "Copied." } else { NOT_COPIED };
+                self.prefs.problems.said = if crate::shell::copy(&seen.report) { key("Copied.") } else { NOT_COPIED };
             }
-            let (clear, br) = w::button(ui, &mut self.icons, &t, "clear-problems", pos2(br.right() + SPACE_2, r.top()), "Delete all", None, false);
+            let (clear, br) = w::button(ui, &mut self.icons, &t, "clear-problems", pos2(br.right() + SPACE_2, r.top()), tr("Delete all"), None, false);
             if clear.clicked() {
-                self.prefs.problems.said = if ongaku_problems::clear() { "Deleted." } else { STUCK };
+                self.prefs.problems.said = if ongaku_problems::clear() { key("Deleted.") } else { STUCK };
                 again = true;
             }
             x = br.right() + SPACE_4;
         }
         let failed = said == STUCK || said == NOT_COPIED;
         if !said.is_empty() && !failed {
-            w::put(ui.painter(), w::line(ui.painter(), said, w::font_sb(13.0), t.p.ink, 160.0), x, r.top() + 18.0);
+            w::put(ui.painter(), w::line(ui.painter(), tr(said), w::font_sb(13.0), t.p.ink, 160.0), x, r.top() + 18.0);
         }
         if failed {
-            words(ui, &t, said, 13.0, t.p.danger);
+            words(ui, &t, tr(said), 13.0, t.p.danger);
         }
-        self.section_title(ui, "Recording");
-        if self.toggle_row(ui, "keep-problems", "Keep a list of problems", "Turning it off also deletes the list.", seen.on) {
+        self.section_title(ui, tr("Recording"));
+        if self.toggle_row(ui, "keep-problems", tr("Keep a list of problems"), tr("Turning it off also deletes the list."), seen.on) {
             let done = ongaku_problems::set_on(!seen.on);
             self.prefs.problems.said = match (done, seen.on) {
                 (false, _) => STUCK,
-                (true, true) if !seen.list.is_empty() => "Deleted.",
+                (true, true) if !seen.list.is_empty() => key("Deleted."),
                 _ => "",
             };
             again = true;
@@ -147,8 +148,8 @@ fn card(ui: &mut Ui, t: &Theme, lines: &[(&str, f32, bool, egui::Color32)]) {
 }
 
 fn entry(ui: &mut Ui, t: &Theme, e: &Shown) {
-    let when = if e.times > 1 { format!("{}  ·  {} times", e.when, e.times) } else { e.when.clone() };
+    let when = if e.times > 1 { format!("{}  ·  {}", e.when, count("{n} times", e.times as u64, &[])) } else { e.when.clone() };
     let detail = if e.detail.is_empty() { String::new() } else { format!("{}  ·  ", e.detail) };
-    let small = format!("code {}  ·  {detail}{}  ·  Ongaku {}", e.code, e.spot, e.version);
-    card(ui, t, &[(e.place, 14.0, true, t.p.ink), (&when, 12.0, false, t.p.ink_faint), (e.what, 13.0, false, t.p.ink), (e.fix, 13.0, false, t.p.ink_muted), (&small, 12.0, false, t.p.ink_faint)]);
+    let small = format!("{}  ·  {detail}{}  ·  Ongaku {}", fill("code {n}", &[("n", &e.code)]), e.spot, e.version);
+    card(ui, t, &[(tr(e.place), 14.0, true, t.p.ink), (&when, 12.0, false, t.p.ink_faint), (tr(e.what), 13.0, false, t.p.ink), (tr(e.fix), 13.0, false, t.p.ink_muted), (&small, 12.0, false, t.p.ink_faint)]);
 }

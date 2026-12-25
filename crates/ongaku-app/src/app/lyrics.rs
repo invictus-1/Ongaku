@@ -3,6 +3,7 @@
 //! there); plain ones are text to scroll. They're looked for on a worker thread when the song
 //! changes, so the bar's button can show when a song has them.
 
+use ongaku_words::tr;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -95,9 +96,9 @@ impl App {
             self.lyrics.user = None;
         }
         let Some(c) = self.current() else { return };
-        let tr = &self.lib.tracks[c];
+        let trk = &self.lib.tracks[c];
         let online = self.settings.playback.lyrics_online;
-        let want = (tr.path.clone(), online);
+        let want = (trk.path.clone(), online);
         if self.lyrics.for_song.as_ref() == Some(&want) {
             return;
         }
@@ -110,8 +111,8 @@ impl App {
         if !same_song {
             self.lyrics.found = None;
         }
-        let ask = lyrics::Ask { title: tr.title.to_string(), artist: tr.artist.to_string(), album: tr.album.to_string(), duration: tr.duration };
-        let path = tr.path.clone();
+        let ask = lyrics::Ask { title: trk.title.to_string(), artist: trk.artist.to_string(), album: trk.album.to_string(), duration: trk.duration };
+        let path = trk.path.clone();
         let (tx, rx) = crossbeam_channel::bounded(1);
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new().name("ongaku-lyrics".into()).spawn(move || {
@@ -143,11 +144,11 @@ impl App {
     fn lyrics_label(&self) -> Option<String> {
         let Some(Found::Lyrics(l)) = &self.lyrics.found else { return None };
         let from = match l.from {
-            From::File => "from the .lrc file",
-            From::Tag => "from the song's tags",
-            From::Online => "from LRCLIB",
+            From::File => tr("from the .lrc file"),
+            From::Tag => tr("from the song's tags"),
+            From::Online => tr("from LRCLIB"),
         };
-        Some(if l.synced { from.to_string() } else { format!("{from} · not timed") })
+        Some(if l.synced { from.to_string() } else { format!("{from} · {}", tr("not timed||lyrics without times")) })
     }
 
     /// The Lyrics tab, in the Deck's list panel (`inner` is inside its padding).
@@ -155,7 +156,7 @@ impl App {
         let t = self.t;
         let p = ui.painter().clone();
         self.lyrics_poll(ui.ctx());
-        w::overline(&p, &t, "Lyrics", inner.left() + 4.0, inner.top() + 18.0);
+        w::overline(&p, &t, tr("Lyrics"), inner.left() + 4.0, inner.top() + 18.0);
         if let Some(label) = self.lyrics_label() {
             w::put_right(&p, w::line(&p, &label, w::mono(12.0), t.p.ink_faint, 260.0), inner.right() - 4.0, inner.top() + 18.0);
         }
@@ -171,12 +172,12 @@ impl App {
         let cur = if self.book_index().is_some() { None } else { self.current() };
         let (title, sub) = match cur {
             Some(c) => {
-                let tr = &self.lib.tracks[c];
-                (tr.title.to_string(), format!("{} · {}", tr.artist, tr.album))
+                let trk = &self.lib.tracks[c];
+                (trk.title.to_string(), format!("{} · {}", trk.artist, trk.album))
             }
-            None => ("Lyrics".to_string(), "Sing along to the song that's playing".to_string()),
+            None => (tr("Lyrics").to_string(), tr("Sing along to the song that's playing").to_string()),
         };
-        let bottom = self.header(ui, inner, "Lyrics", &title, &sub, false);
+        let bottom = self.header(ui, inner, tr("Lyrics"), &title, &sub, false);
         if let Some(label) = self.lyrics_label() {
             w::put_right(&p, w::line(&p, &label, w::mono(12.0), t.p.ink_faint, 300.0), inner.right(), inner.top() + 7.0);
         }
@@ -193,7 +194,7 @@ impl App {
             self.paint_art(ui.ctx(), &p, a, art, t.c.corner);
             let resp = ui.interact(art, ui.scope_id().with("lyrics-art"), Sense::click());
             w::hover_cursor(ui, &resp);
-            if resp.on_hover_text("Go to album").clicked() {
+            if resp.on_hover_text(tr("Go to album")).clicked() {
                 self.go(View::Album(a));
             }
             body.min.x = art.right() + SPACE_5;
@@ -224,32 +225,32 @@ impl App {
             r
         };
         if self.book_index().is_some() {
-            say("Audiobooks don't have lyrics.", "");
+            say(tr("Audiobooks don't have lyrics."), "");
             return;
         }
         if self.current().is_none() {
-            say("Play a song to see its lyrics here.", "");
+            say(tr("Play a song to see its lyrics here."), "");
             return;
         }
         let found = match &self.lyrics.found {
             None => {
-                say("Looking for lyrics…", "");
+                say(tr("Looking for lyrics…"), "");
                 return;
             }
             Some(Found::Unreached) => {
-                say("No lyrics for this song yet.", "LRCLIB couldn't be reached. Ongaku asks again the next time the song plays.");
+                say(tr("No lyrics for this song yet."), tr("LRCLIB couldn't be reached. Ongaku asks again the next time the song plays."));
                 return;
             }
             Some(Found::None) => {
                 let online = self.settings.playback.lyrics_online;
                 let more = if online {
-                    "LRCLIB doesn't have this one. Put a .lrc file with the song's name beside it (Song.flac → Song.lrc) and it shows here."
+                    tr("LRCLIB doesn't have this one. Put a .lrc file with the song's name beside it (Song.flac → Song.lrc) and it shows here.")
                 } else {
-                    "Put a .lrc file with the song's name beside it (Song.flac → Song.lrc), or let Ongaku look for lyrics online at LRCLIB."
+                    tr("Put a .lrc file with the song's name beside it (Song.flac → Song.lrc), or let Ongaku look for lyrics online at LRCLIB.")
                 };
-                let r = say("No lyrics for this song.", more);
+                let r = say(tr("No lyrics for this song."), more);
                 if !online {
-                    let label = "Find lyrics online";
+                    let label = tr("Find lyrics online");
                     let bw = 16.0 * 2.0 + w::line(&p, label, w::font_sb(14.0), t.p.ink, 400.0).size().x + 26.0;
                     let x = if big { body.center().x - bw / 2.0 } else { r.left() };
                     if w::button(ui, &mut self.icons, &t, "lyrics-online", pos2(x, r.bottom() + 18.0), label, Some("search"), true).0.clicked() {
@@ -261,10 +262,10 @@ impl App {
             }
             Some(Found::Instrumental) => {
                 if big {
-                    let g = w::line(&p, "Instrumental", w::font_sb(30.0), t.p.ink_muted, body.width());
+                    let g = w::line(&p, tr("Instrumental"), w::font_sb(30.0), t.p.ink_muted, body.width());
                     w::put(&p, g.clone(), body.center().x - g.size().x / 2.0, body.top() + body.height() * 0.4);
                 } else {
-                    w::display(&p, &t, "Instrumental", 30.0, body.left() + 12.0, body.top() + 24.0, body.width() - 24.0, t.p.ink_muted);
+                    w::display(&p, &t, tr("Instrumental"), 30.0, body.left() + 12.0, body.top() + 24.0, body.width() - 24.0, t.p.ink_muted);
                 }
                 return;
             }

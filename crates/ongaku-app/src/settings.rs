@@ -4,6 +4,7 @@
 //! Every field has a default, so a file from an older or newer version still loads: missing
 //! fields take their defaults and unknown ones are ignored.
 
+use ongaku_words::{fill, key, tr};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -39,6 +40,8 @@ pub struct Settings {
     pub window: WindowState,
     /// The six extra themes are known here (false in a file from before 0.7.0).
     pub extra_themes: bool,
+    /// "de", "ja" and so on. Empty, or one Ongaku doesn't speak: the same as Windows.
+    pub language: String,
 }
 
 /// The mini player (Ctrl+M).
@@ -99,6 +102,7 @@ impl Default for Settings {
             watch_folders: true,
             mini: MiniPrefs::default(),
             window: WindowState::default(),
+            language: String::new(),
             extra_themes: false,
         }
     }
@@ -121,7 +125,7 @@ pub enum VizPick {
 
 impl VizPick {
     pub const ALL: [VizPick; 8] = [VizPick::Theme, VizPick::Bars, VizPick::Segments, VizPick::Peaks, VizPick::Line, VizPick::Rain, VizPick::Mirror, VizPick::Off];
-    pub const LABELS: [&str; 8] = ["Theme", "Bars", "LED", "Peaks", "Line", "Rain", "Mirror", "Off"];
+    pub const LABELS: [&str; 8] = [key("Theme"), key("Bars||visualizer"), key("LED"), key("Peaks||visualizer"), key("Line||visualizer"), key("Rain||visualizer"), key("Mirror||visualizer"), key("Off")];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -314,17 +318,17 @@ pub enum SongSort {
 
 impl SongSort {
     pub const ALL: [SongSort; 8] = [SongSort::Artist, SongSort::Title, SongSort::Album, SongSort::Added, SongSort::Modified, SongSort::Plays, SongSort::Length, SongSort::Year];
-    pub const LABELS: [&str; 8] = ["Artist", "Title", "Album", "Date added", "Date modified", "Plays", "Length", "Year"];
+    pub const LABELS: [&str; 8] = [key("Artist"), key("Title"), key("Album"), key("Date added"), key("Date modified"), key("Plays"), key("Length"), key("Year")];
     /// The order each sort means first, and reversed.
     pub const WAYS: [(&str, &str); 8] = [
-        ("A to Z", "Z to A"),
-        ("A to Z", "Z to A"),
-        ("A to Z", "Z to A"),
-        ("newest first", "oldest first"),
-        ("newest first", "oldest first"),
-        ("most played first", "least played first"),
-        ("longest first", "shortest first"),
-        ("newest first", "oldest first"),
+        (key("A to Z"), key("Z to A")),
+        (key("A to Z"), key("Z to A")),
+        (key("A to Z"), key("Z to A")),
+        (key("newest first"), key("oldest first")),
+        (key("newest first"), key("oldest first")),
+        (key("most played first"), key("least played first")),
+        (key("longest first"), key("shortest first")),
+        (key("newest first"), key("oldest first")),
     ];
 }
 
@@ -342,14 +346,14 @@ pub enum AlbumSort {
 
 impl AlbumSort {
     pub const ALL: [AlbumSort; 6] = [AlbumSort::Artist, AlbumSort::Title, AlbumSort::Year, AlbumSort::Added, AlbumSort::Plays, AlbumSort::Length];
-    pub const LABELS: [&str; 6] = ["Artist", "Title", "Year", "Date added", "Plays", "Length"];
+    pub const LABELS: [&str; 6] = [key("Artist"), key("Title"), key("Year"), key("Date added"), key("Plays"), key("Length")];
     pub const WAYS: [(&str, &str); 6] = [
-        ("A to Z", "Z to A"),
-        ("A to Z", "Z to A"),
-        ("newest first", "oldest first"),
-        ("newest first", "oldest first"),
-        ("most played first", "least played first"),
-        ("longest first", "shortest first"),
+        (key("A to Z"), key("Z to A")),
+        (key("A to Z"), key("Z to A")),
+        (key("newest first"), key("oldest first")),
+        (key("newest first"), key("oldest first")),
+        (key("most played first"), key("least played first")),
+        (key("longest first"), key("shortest first")),
     ];
 }
 
@@ -392,6 +396,16 @@ fn read_patiently(file: &Path) -> std::io::Result<Vec<u8>> {
             r => return r,
         }
     }
+}
+
+/// Speaks the language that was chosen. Asked before the settings are read, as that may have something to say.
+pub fn speak(dir: Option<&Path>) {
+    let chosen = |file: &str| -> Option<String> {
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(dir?.join(file)).ok()?).ok()?;
+        Some(v.get("language")?.as_str()?.to_string())
+    };
+    let tag = chosen("settings.json").or_else(|| chosen("settings.json.prev"));
+    ongaku_words::speak(tag.as_deref().and_then(ongaku_words::Lang::from_tag));
 }
 
 /// Keeps `msg` to tell the listener once the window is up.
@@ -503,7 +517,7 @@ impl Settings {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if let Some(s) = before() {
-                    note("The settings file was gone, so Ongaku uses the settings from its start before.".into());
+                    note(tr("The settings file was gone, so Ongaku uses the settings from its start before.").into());
                     return s.clean();
                 }
                 return std::fs::read_to_string(dir.join("settings.txt")).map_or_else(|_| Self::default(), |t| Self::from_txt(&t));
@@ -511,7 +525,7 @@ impl Settings {
             Err(e) => {
                 FROZEN.store(true, std::sync::atomic::Ordering::Relaxed);
                 log_problem(Problem::SettingsRead, &e);
-                note(format!("settings.json couldn't be read ({e}), so Ongaku started with its defaults. Nothing you change is saved until it restarts."));
+                note(fill("settings.json couldn't be read ({error}), so Ongaku started with its defaults. Nothing you change is saved until it restarts.", &[("error", &e)]));
                 return Self::default();
             }
         };
@@ -530,15 +544,15 @@ impl Settings {
         log_problem(Problem::SettingsRead, Detail::None);
         match salvage(&text) {
             Some((s, dropped)) => {
-                note(format!("Part of settings.json couldn't be read ({}), so that part is back to its defaults. The file as it was is in settings.json.bad.", dropped.join(", ")));
+                note(fill("Part of settings.json couldn't be read ({what}), so that part is back to its defaults. The file as it was is in settings.json.bad.", &[("what", &dropped.join(", "))]));
                 s.clean()
             }
             None if let Some(s) = before() => {
-                note("settings.json was damaged, so Ongaku uses the settings from its start before. The damaged file is in settings.json.bad.".into());
+                note(tr("settings.json was damaged, so Ongaku uses the settings from its start before. The damaged file is in settings.json.bad.").into());
                 s.clean()
             }
             None => {
-                note("settings.json couldn't be read, so Ongaku started with its defaults. The file as it was is in settings.json.bad.".into());
+                note(tr("settings.json couldn't be read, so Ongaku started with its defaults. The file as it was is in settings.json.bad.").into());
                 Self::default()
             }
         }

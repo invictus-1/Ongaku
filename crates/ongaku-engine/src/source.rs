@@ -1,5 +1,6 @@
 //! One open audio file: demuxer + decoder, producing interleaved f32 at the file's own rate.
 
+use ongaku_words::{fill, tr};
 use std::fs::File;
 use std::path::Path;
 
@@ -39,7 +40,7 @@ pub struct Source {
 
 /// A crafted or damaged file can make a decoder panic. That fails this one file, not the player.
 fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
-    ongaku_problems::caught(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(anyhow!("the file is damaged")))
+    ongaku_problems::caught(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(anyhow!(tr("the file is damaged"))))
 }
 
 /// Symphonia's decoders, and libopus for Opus.
@@ -77,7 +78,7 @@ impl Source {
     }
 
     fn open_file(path: &Path) -> Result<Self> {
-        let file = File::open(path).with_context(|| format!("can't open {}", path.display()))?;
+        let file = File::open(path).with_context(|| fill("can't open {file}", &[("file", &path.display())]))?;
         let mss = MediaSourceStream::new(Box::new(file), Default::default());
         let mut hint = Hint::new();
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
@@ -85,22 +86,22 @@ impl Source {
         }
         let mut reader = symphonia::default::get_probe()
             .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
-            .with_context(|| format!("unsupported format: {}", path.display()))?;
-        let track = reader.default_track(TrackType::Audio).ok_or_else(|| anyhow!("no audio track"))?;
+            .with_context(|| fill("unsupported format: {file}", &[("file", &path.display())]))?;
+        let track = reader.default_track(TrackType::Audio).ok_or_else(|| anyhow!(tr("no audio track")))?;
         let params = track
             .codec_params
             .as_ref()
             .and_then(|p| p.audio())
-            .ok_or_else(|| anyhow!("no audio codec parameters"))?;
-        let rate = params.sample_rate.ok_or_else(|| anyhow!("unknown sample rate"))?;
+            .ok_or_else(|| anyhow!(tr("no audio codec parameters")))?;
+        let rate = params.sample_rate.ok_or_else(|| anyhow!(tr("unknown sample rate")))?;
         let channels = params.channels.as_ref().map(|c| c.count()).unwrap_or(2) as u16;
         // No device opens for a header that says 0 Hz, 4 GHz or no channels: that would stall the output.
         if !(4_000..=768_000).contains(&rate) || !(1..=32).contains(&channels) {
-            return Err(anyhow!("the file says it has {rate} Hz and {channels} channels"));
+            return Err(anyhow!(fill("the file says it has {rate} Hz and {channels} channels", &[("rate", &rate), ("channels", &channels)])));
         }
         let decoder = codecs()
             .make_audio_decoder(params, &AudioDecoderOptions::default())
-            .context("unsupported codec")?;
+            .context(tr("unsupported codec"))?;
         let (track_id, time_base, frames) = (track.id, track.time_base, track.num_frames);
         let loudness = crate::dsp::Loudness::read(reader.as_mut());
         Ok(Self {
@@ -175,7 +176,7 @@ impl Source {
 
     fn seek_frames(&mut self, seconds: f64) -> Result<u64> {
         let seconds = seconds.max(0.0);
-        let time = Time::try_from_secs_f64(seconds).ok_or_else(|| anyhow!("bad seek time"))?;
+        let time = Time::try_from_secs_f64(seconds).ok_or_else(|| anyhow!(tr("bad seek time")))?;
         let seeked = self.reader.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track_id) })?;
         self.decoder.reset();
         let to_frames = |ts: symphonia::core::units::Timestamp| -> u64 {

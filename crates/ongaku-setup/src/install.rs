@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use ongaku_words::{fill, key, sentences, tr};
+
 use crate::licences::{self, LICENCES};
 
 /// The uninstall entry, under HKEY_CURRENT_USER.
@@ -117,12 +119,12 @@ fn report(job: &Shared, frac: f32, step: &str) {
 pub fn payload() -> Result<Vec<u8>, String> {
     static PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.zlib"));
     if !PACKED.is_empty() {
-        return miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(PACKED, 1 << 30).map_err(|_| "This setup is damaged. Download it again.".to_string());
+        return miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(PACKED, 1 << 30).map_err(|_| tr("This setup is damaged. Download it again.").to_string());
     }
     let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(EXE)));
     match beside {
         Some(p) if p.is_file() => std::fs::read(&p).map_err(|e| e.to_string()),
-        _ => Err("This setup has no Ongaku inside it. Download it again from GitHub.".into()),
+        _ => Err(tr("This setup has no Ongaku inside it. Download it again from GitHub.").into()),
     }
 }
 
@@ -167,15 +169,15 @@ pub fn remove_empty(dir: &Path) {
 
 /// Installs (or updates) Ongaku. `exe` is Ongaku's exe as bytes, or None to unpack it here.
 pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Shared) -> Result<(), String> {
-    report(job, 0.02, "Unpacking Ongaku");
+    report(job, 0.02, tr("Unpacking Ongaku"));
     let bytes = match exe {
         Some(b) => b,
         None => payload()?,
     };
-    report(job, 0.3, "Copying Ongaku");
+    report(job, 0.3, tr("Copying Ongaku"));
     let dir = &places.dir;
     if !no_links(&dir.join("licenses").join("check")) {
-        return Err("Choose a local program folder without links.".into());
+        return Err(tr("Choose a local program folder without links.").into());
     }
     std::fs::create_dir_all(dir).map_err(|e| cant_write(dir, &e))?;
     let target = places.exe();
@@ -190,7 +192,7 @@ pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Share
     let old = dir.join("Ongaku.exe.old");
     let had = target.exists();
     if had {
-        patient(|| std::fs::rename(&target, &old)).map_err(|e| format!("The Ongaku that's there couldn't be replaced ({e}). Close it, then try again."))?;
+        patient(|| std::fs::rename(&target, &old)).map_err(|e| fill("The Ongaku that's there couldn't be replaced ({error}). Close it, then try again.", &[("error", &e)]))?;
     }
     if let Err(e) = patient(|| std::fs::rename(new, &target)) {
         if had {
@@ -205,7 +207,7 @@ pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Share
         let _ = remove_files(&old);
     }
 
-    report(job, 0.6, "Adding the licences and the uninstaller");
+    report(job, 0.6, tr("Adding the licences and the uninstaller"));
     licences::write(&dir.join("licenses")).map_err(|e| cant_write(dir, &e))?;
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let uninstaller = dir.join(UNINSTALLER);
@@ -219,7 +221,7 @@ pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Share
         std::fs::rename(part, &uninstaller).map_err(|e| cant_write(dir, &e))?;
     }
 
-    report(job, 0.72, "Registering with Windows");
+    report(job, 0.72, tr("Registering with Windows"));
     let size_kb = (dir_size(dir) / 1024) as u32;
     let d = dir.display().to_string();
     reg::set(
@@ -243,14 +245,14 @@ pub fn install(places: &Places, opts: Options, exe: Option<Vec<u8>>, job: &Share
     // Offered, never taken over: what opens music now stays as it is.
     register_types(places, &target)?;
 
-    report(job, 0.86, "Adding Ongaku to the Start menu");
+    report(job, 0.86, tr("Adding Ongaku to the Start menu"));
     for (on, folder) in [(opts.start_menu, &places.start_menu), (opts.desktop, &places.desktop)] {
         let lnk = folder.join(LINK);
         if !no_links(&lnk) || is_link(&lnk) { continue; }
         if on {
             let _ = std::fs::create_dir_all(folder);
             // Windows may refuse one (Controlled folder access): Ongaku is installed all the same.
-            if let Err(e) = shortcut(&lnk, &target, "Music and audiobooks") {
+            if let Err(e) = shortcut(&lnk, &target, tr("Music and audiobooks")) {
                 report(job, 0.9, &e);
             }
         } else if shortcut_target(&lnk).is_some_and(|t| same_path(&t, &target)) {
@@ -312,17 +314,17 @@ pub fn uninstall(places: &Places, data: bool, job: &Shared) -> Result<(), String
 
 fn uninstall_as(places: &Places, data: bool, admin: bool, job: &Shared) -> Result<(), String> {
     if !removal_root(&places.dir.join("licenses")) || places.data.iter().any(|d| !removal_root(&d.join("Problems")) || !removal_root(&d.join("art"))) {
-        return Err("Ongaku's program or data folder is a link to another place, or can't be read, so nothing was removed. Move the folder back, or remove the link, then try again.".into());
+        return Err(tr("Ongaku's program or data folder is a link to another place, or can't be read, so nothing was removed. Move the folder back, or remove the link, then try again.").into());
     }
-    report(job, 0.05, "Removing Ongaku");
+    report(job, 0.05, tr("Removing Ongaku"));
     let exe = places.exe();
     // Anyone could have put the link there, to lead an administrator's rights to a folder that isn't theirs.
     if !no_links(&exe) {
-        return Err("The program folder could not be checked or leads through a link, so nothing was removed.".into());
+        return Err(tr("The program folder could not be checked or leads through a link, so nothing was removed.").into());
     }
     remove_files(&places.dir)?;
 
-    report(job, 0.4, "Removing the shortcuts");
+    report(job, 0.4, tr("Removing the shortcuts"));
     // Only ones that open this Ongaku: a shortcut of the listener's own stays.
     for folder in [&places.start_menu, &places.desktop] {
         let lnk = folder.join(LINK);
@@ -331,36 +333,38 @@ fn uninstall_as(places: &Places, data: bool, admin: bool, job: &Shared) -> Resul
         }
     }
 
-    report(job, 0.6, "Unregistering from Windows");
+    report(job, 0.6, tr("Unregistering from Windows"));
     reg::delete(&places.key);
     unregister_types(places);
 
-    report(job, 0.75, if data { "Removing your library and settings" } else { "Tidying up" });
+    report(job, 0.75, if data { tr("Removing your library and settings") } else { tr("Tidying up") });
     let ours: Vec<&PathBuf> = places.data.iter().filter(|d| d.is_absolute() && d.file_name().is_some_and(|n| n == "Ongaku")).collect();
     let lists: Vec<List> = ours.iter().map(|d| forget_problems(d, admin)).collect();
-    let (mut left, mut failed) = (String::new(), String::new());
+    let (mut left, mut failed) = (Vec::new(), Vec::new());
     for d in ours.iter().filter(|_| data) {
         match forget(d, admin) {
-            Ok(said) => left += &said,
-            Err(said) => failed += &said,
+            Ok(said) => left.push(said),
+            Err(said) => failed.push(said),
         }
     }
     let there = ours.iter().zip(&lists).any(|(d, l)| matches!(l, List::There) && !list_gone(d));
     for list in lists {
         match list {
-            List::Link => left += "The folder for Ongaku's list of problems was a link to another place. The link is gone, but the files behind it are still there. ",
+            List::Link => left.push(tr("The folder for Ongaku's list of problems was a link to another place. The link is gone, but the files behind it are still there.").into()),
             List::Gone | List::There => {}
         }
     }
     // It may have gone with the rest a moment later.
     if there {
-        left += "The list of problems Ongaku kept (problems.txt) couldn't be deleted. It names no music, only what went wrong and when. ";
+        left.push(tr("The list of problems Ongaku kept (problems.txt) couldn't be deleted. It names no music, only what went wrong and when.").into());
     }
+    let all = |said: &[String]| sentences(&said.iter().map(String::as_str).filter(|s| !s.is_empty()).collect::<Vec<_>>());
     if !failed.is_empty() {
-        return Err(format!("{failed}{left}").trim_end().into());
+        failed.append(&mut left);
+        return Err(all(&failed));
     }
     let mut j = job.lock().unwrap();
-    (j.frac, j.left) = (1.0, left);
+    (j.frac, j.left) = (1.0, all(&left));
     Ok(())
 }
 
@@ -434,7 +438,7 @@ enum List {
 fn forget(d: &Path, admin: bool) -> Result<String, String> {
     let Ok(about) = std::fs::symlink_metadata(d) else { return Ok(String::new()) };
     if !no_links(d) || (admin || !about.is_symlink()) && !no_links(&d.join("x")) {
-        return Ok(format!("{} could not be checked or leads through a link. Its contents were left alone. ", d.display()));
+        return Ok(fill("{folder} could not be checked or leads through a link. Its contents were left alone.", &[("folder", &d.display())]));
     }
     let linked = about.is_symlink() || std::fs::read_dir(d).into_iter().flatten().flatten().any(|e| is_link(&e.path()));
     if about.is_symlink() {
@@ -443,17 +447,17 @@ fn forget(d: &Path, admin: bool) -> Result<String, String> {
     } else {
         std::fs::remove_dir_all(d)
     }
-    .map_err(|e| format!("Some of Ongaku's data couldn't be removed ({e}). It's in {}. ", d.display()))?;
-    Ok(if linked { format!("{} was a link to another place, or had one in it. The link is gone, but the files behind it are still there. ", d.display()) } else { String::new() })
+    .map_err(|e| fill("Some of Ongaku's data couldn't be removed ({error}). It's in {folder}.", &[("error", &e), ("folder", &d.display())]))?;
+    Ok(if linked { fill("{folder} was a link to another place, or had one in it. The link is gone, but the files behind it are still there.", &[("folder", &d.display())]) } else { String::new() })
 }
 
 /// Ongaku's own files in `dir`, and the folder if that leaves it empty (someone may have put
 /// Ongaku in a folder of their own).
 fn remove_files(dir: &Path) -> Result<(), String> {
     let exe = dir.join(EXE);
-    if !no_links(&exe) { return Err("The folder could not be checked. Nothing was removed.".into()); }
+    if !no_links(&exe) { return Err(tr("The folder could not be checked. Nothing was removed.").into()); }
     if exe.exists() {
-        std::fs::remove_file(&exe).map_err(|_| "Ongaku is still open. Close it, then try again.".to_string())?;
+        std::fs::remove_file(&exe).map_err(|_| tr("Ongaku is still open. Close it, then try again.").to_string())?;
     }
     for f in ["Ongaku.exe.old", "Ongaku.exe.new", UNINSTALLER] {
         let _ = std::fs::remove_file(dir.join(f));
@@ -491,11 +495,19 @@ fn same_path(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
+/// Ends what is said when another folder would help.
+const ELSEWHERE: &str = key("Choose another folder in Options.");
+
+/// True when the listener is asked to choose another folder.
+pub fn elsewhere(said: &str) -> bool {
+    said.ends_with(tr(ELSEWHERE))
+}
+
 fn cant_write(dir: &Path, e: &std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::PermissionDenied {
-        format!("Setup can't write to {}. Choose another folder in Options.", dir.display())
+        sentences(&[&fill("Setup can't write to {folder}.", &[("folder", &dir.display())]), tr(ELSEWHERE)])
     } else {
-        format!("Setup couldn't write to {} ({e}).", dir.display())
+        fill("Setup couldn't write to {folder} ({error}).", &[("folder", &dir.display()), ("error", e)])
     }
 }
 
@@ -530,7 +542,7 @@ pub fn shortcut_target(lnk: &Path) -> Option<PathBuf> {
 }
 
 fn shortcut(lnk: &Path, target: &Path, about: &str) -> Result<(), String> {
-    win::make_link(lnk, target, about).map_err(|e| format!("The shortcut {} couldn't be made ({e}).", lnk.display()))
+    win::make_link(lnk, target, about).map_err(|e| fill("The shortcut {file} couldn't be made ({error}).", &[("file", &lnk.display()), ("error", &e)]))
 }
 
 enum Folder {

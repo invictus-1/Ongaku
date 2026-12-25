@@ -3,6 +3,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use ongaku_words::{fill, tr};
+
 /// What went wrong, in words for the listener, and Windows' own number for it (0: none).
 #[derive(Debug)]
 pub struct Failed {
@@ -59,40 +61,40 @@ pub fn get(url: &str, limit: usize, progress: Option<&AtomicU64>) -> Result<(u32
     unsafe {
         let session = Handle(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0));
         if session.0.is_null() {
-            return Err(err("open"));
+            return Err(err(tr("the connection couldn't be made")));
         }
         let _ = WinHttpSetTimeouts(session.0, 8_000, 8_000, 10_000, 20_000);
         let connect = Handle(WinHttpConnect(session.0, &HSTRING::from(host), INTERNET_DEFAULT_HTTPS_PORT, 0));
         if connect.0.is_null() {
-            return Err(err("connect"));
+            return Err(err(tr("the connection couldn't be made")));
         }
         let request = Handle(WinHttpOpenRequest(connect.0, w!("GET"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE));
         if request.0.is_null() {
-            return Err(err("request"));
+            return Err(err(tr("the connection couldn't be made")));
         }
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(|e| failed(&format!("couldn't reach {host}"), e))?;
-        WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(|e| failed(&format!("no answer from {host}"), e))?;
+        WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(|e| failed(&fill("couldn't reach {host}", &[("host", &host)]), e))?;
+        WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(|e| failed(&fill("no answer from {host}", &[("host", &host)]), e))?;
         let mut status: u32 = 0;
         let mut len = 4u32;
         WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut status as *mut u32 as *mut _), &mut len, std::ptr::null_mut())
-            .map_err(|e| failed("status", e))?;
+            .map_err(|e| failed(tr("the answer couldn't be read"), e))?;
         let mut body = Vec::new();
         loop {
             let mut avail = 0u32;
-            WinHttpQueryDataAvailable(request.0, &mut avail).map_err(|e| failed("reading", e))?;
+            WinHttpQueryDataAvailable(request.0, &mut avail).map_err(|e| failed(tr("the answer couldn't be read"), e))?;
             if avail == 0 {
                 break;
             }
             let start = body.len();
             body.resize(start + avail as usize, 0);
             let mut read = 0u32;
-            WinHttpReadData(request.0, body[start..].as_mut_ptr() as *mut _, avail, &mut read).map_err(|e| failed("reading", e))?;
+            WinHttpReadData(request.0, body[start..].as_mut_ptr() as *mut _, avail, &mut read).map_err(|e| failed(tr("the answer couldn't be read"), e))?;
             body.truncate(start + read as usize);
             if let Some(p) = progress {
                 p.store(body.len() as u64, Ordering::Relaxed);
             }
             if body.len() > limit {
-                return Err("the answer was longer than expected".into());
+                return Err(tr("the answer was longer than expected").into());
             }
         }
         Ok((status, body))

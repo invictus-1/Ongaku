@@ -1637,6 +1637,7 @@ dependencies = [
  "ongaku-engine",
  "ongaku-media",
  "ongaku-problems",
+ "ongaku-words",
  "raw-window-handle",
  "resvg",
  "rfd",
@@ -1655,6 +1656,7 @@ dependencies = [
  "log",
  "ongaku-media",
  "ongaku-problems",
+ "ongaku-words",
  "symphonia",
  "symphonia-adapter-libopus",
  "wasapi",
@@ -1682,10 +1684,15 @@ dependencies = [
  "image",
  "miniz_oxide 0.8.9",
  "ongaku-problems",
+ "ongaku-words",
  "raw-window-handle",
  "rfd",
  "windows",
 ]
+
+[[package]]
+name = "ongaku-words"
+version = "0.8.0"
 
 [[package]]
 name = "opusic-sys"
