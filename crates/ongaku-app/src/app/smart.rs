@@ -81,7 +81,11 @@ impl App {
             r.bottom()
         } else {
             // The order and the limit take their own line when there's no room beside Done.
-            let low = if inner.width() < 780.0 { 40.0 } else { 0.0 };
+            let wide = |s: &str| w::line(ui.painter(), s, w::font(13.0), t.p.ink, 260.0).size().x;
+            let limit = if rules.limit == 0 { tr("No limit").to_string() } else { count("Up to {n} songs", rules.limit as u64, &[]) };
+            let left = wide(tr("Songs that match||then all or any, then: of these rules")).min(200.0) + (wide(if rules.all { tr("all||of these rules") } else { tr("any||of these rules") }) + 44.0).max(90.0) + wide(tr("of these rules||after: songs that match all, or any")).min(200.0) + 40.0;
+            let right = w::button_width(ui.painter(), tr("Done"), true).max(92.0) + (wide(&limit) + 44.0).max(150.0) + 170.0 + (wide(tr("Order||of a smart playlist")) + 10.0).max(if rules.sort == Sort::Random { 110.0 } else { 0.0 }) + 46.0;
+            let low = if inner.width() < (left + right + 20.0).max(780.0) { 40.0 } else { 0.0 };
             let h = 20.0 + low + 32.0 + 16.0 + rules.rules.len() as f32 * ROW + 36.0 + 20.0;
             let r = Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), h));
             w::glass(ui.painter(), src, r, &t, t.c.corner, false);

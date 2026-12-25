@@ -394,7 +394,7 @@ impl App {
         };
         let busy = self.updates.checking.is_some();
         let check = if busy { tr("Checking…") } else { tr("Check now") };
-        let room = Self::button_room(ui, check, 136.0);
+        let room = Self::button_room(ui, check);
         let r = self.pref_row(ui, &format!("Ongaku {a}.{b}.{c}"), &status, room + 14.0);
         let (resp, _) = w::button(ui, &mut self.icons, &t, "check-updates", pos2(r.right() - room, r.top()), check, Some("chevron-right"), false);
         if resp.clicked() && !busy {
@@ -410,8 +410,8 @@ impl App {
             self.settings.startup.check_updates = !self.settings.startup.check_updates;
         }
         let about = tr("Free under the GPLv3 with extra terms, from github.com/invictus-1/Ongaku. If you paid someone for it, the money didn't go to the people who made it.");
-        let r = self.pref_row(ui, tr("Licences"), about, Self::button_room(ui, tr("Open licences"), 156.0) + 14.0);
-        let (resp, _) = w::button(ui, &mut self.icons, &t, "licences", pos2(r.right() - Self::button_room(ui, tr("Open licences"), 156.0), r.top()), tr("Open licences"), Some("folder"), false);
+        let r = self.pref_row(ui, tr("Licences"), about, Self::button_room(ui, tr("Open licences")) + 14.0);
+        let (resp, _) = w::button(ui, &mut self.icons, &t, "licences", pos2(r.right() - Self::button_room(ui, tr("Open licences")), r.top()), tr("Open licences"), Some("folder"), false);
         if resp.clicked() {
             let dir = crate::store::data_dir().join("licenses");
             match crate::licences::write(&dir) {
