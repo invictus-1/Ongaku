@@ -37,6 +37,8 @@ it's quick and it looks the part:
 - 📚 **Audiobooks done right.** A separate shelf remembers your place in every book. It has
   chapters, bookmarks with notes, speed control that keeps the pitch, and a sleep timer.
 - 🔒 **Everything stays on your PC.** There's no account and no cloud.
+- 🌏 **English, Deutsch, Español, Русский, 中文, 日本語 and 한국어.** In the language of Windows, or the
+  one you choose in Settings.
 
 ## Eighteen themes
 
