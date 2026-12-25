@@ -197,9 +197,10 @@ impl App {
         Rect::from_min_size(pos2(r.right() - control_w, r.top() + row / 2.0 - 17.0), vec2(control_w, 34.0))
     }
 
-    /// The room a button at the end of a row takes: what it has in English, more where its label is longer.
+    /// The room a button at the end of a row takes: `usual` in English, else what its label needs.
     pub(super) fn button_room(ui: &Ui, label: &str, usual: f32) -> f32 {
-        w::button_width(ui.painter(), label, true).max(usual)
+        let own = w::button_width(ui.painter(), label, true);
+        if ongaku_words::lang() == ongaku_words::Lang::En { own.max(usual) } else { own }
     }
 
     #[allow(clippy::too_many_arguments)]

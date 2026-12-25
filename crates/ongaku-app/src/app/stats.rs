@@ -336,7 +336,10 @@ impl App {
                     w::glass(&p, src, r, &t, t.c.corner, true);
                     w::overline(&p, &t, label, r.left() + 16.0, r.top() + 22.0);
                     w::display_fit(&p, &t, &span(s.music[i]), 28.0, 16.0, r.left() + 16.0, r.top() + 38.0, tw - 32.0, if i == 4 { t.p.accent_ink } else { t.p.ink });
-                    w::put(&p, w::line(&p, &count("{n} plays", s.plays[i], &[]), w::font(12.0), t.p.ink_muted, tw - 32.0), r.left() + 16.0, r.bottom() - 18.0);
+                    let plays = count("{n} plays", s.plays[i], &[]);
+                    let g = [12.0, 11.0, 10.0].map(|size| w::line(&p, &plays, w::font(size), t.p.ink_muted, tw - 32.0));
+                    let g = g.iter().find(|g| !g.elided).unwrap_or(&g[2]).clone();
+                    w::put(&p, g, r.left() + 16.0, r.bottom() - 18.0);
                 }
                 y += 112.0 + 24.0;
 
@@ -365,6 +368,8 @@ impl App {
                     let trk = &self.lib.tracks[i];
                     let tail = format!("{} · {}", count("{n} plays", n as u64, &[]), span(secs));
                     let tg = w::line(&p, &tail, w::mono(12.0), t.p.ink_muted, (row.width() * 0.5).max(200.0));
+                    // In a small window the time alone, rather than a line that breaks off.
+                    let tg = if tg.elided { w::line(&p, &span(secs), w::mono(12.0), t.p.ink_muted, 200.0) } else { tg };
                     let tail_w = tg.size().x;
                     w::put_right(&p, tg, row.right() - 12.0, cy);
                     let text_w = row.width() - 48.0 - tail_w - 24.0;

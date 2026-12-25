@@ -103,7 +103,7 @@ impl App {
             let limits: Vec<String> = smart::LIMITS.iter().map(|&n| if n == 0 { tr("No limit").to_string() } else { count("Up to {n} songs", n as u64, &[]) }).collect();
             let lrefs: Vec<&str> = limits.iter().map(|s| s.as_str()).collect();
             let li = smart::LIMITS.iter().position(|&n| n == rules.limit).unwrap_or(0);
-            let lx = if low > 0.0 { r.right() - 20.0 } else { dr.left() - 16.0 } - 150.0;
+            let lx = if low > 0.0 { r.right() - 20.0 } else { dr.left() - 16.0 } - (w::line(&p, lrefs[li], w::font(13.0), t.p.ink, 260.0).size().x + 44.0).max(150.0);
             y += low;
             let (pick, lr) = chip(ui, &mut self.icons, &t, sid.with("limit"), pos2(lx, y), 150.0, lrefs[li], &lrefs, li);
             if let Some(i) = pick {

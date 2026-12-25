@@ -928,9 +928,10 @@ impl App {
         let lx = card.left() + pad;
         let name = |s: &mut Self, icon: &'static str, name: &str, cy: f32| {
             s.icons.paint(&ctx, &p, icon, Rect::from_center_size(pos2(lx + 8.0, cy), vec2(16.0, 16.0)), 16.0, t.p.ink_muted);
-            w::put(&p, w::line(&p, name, w::font(12.0), t.p.ink_muted, 60.0), lx + 22.0, cy);
+            w::put(&p, w::line(&p, name, w::font(12.0), t.p.ink_muted, 90.0), lx + 22.0, cy);
         };
-        let chips_x = lx + if small { 64.0 } else { 72.0 + 12.0 };
+        let widest = [tr("Speed"), tr("Sleep||sleep timer")].map(|n| w::line(&p, n, w::font(12.0), t.p.ink_muted, 90.0).size().x).into_iter().fold(0.0, f32::max);
+        let chips_x = lx + if small { 64.0_f32 } else { 72.0 + 12.0 }.max(22.0 + widest + 6.0);
         let edge = card.right() - pad;
         name(self, "speed", tr("Speed"), oy);
         let mut labels: Vec<String> = SPEEDS.iter().map(|&s| fmt_speed(s)).collect();
