@@ -65,7 +65,7 @@ impl App {
             w::glass(ui.painter(), src, r, &t, t.c.corner, false);
             let p = ui.painter().clone();
             self.icons.paint(ui.ctx(), &p, "tune", Rect::from_center_size(pos2(r.left() + 26.0, r.center().y), vec2(18.0, 18.0)), 18.0, t.p.accent_ink);
-            let (b, br) = w::button(ui, &mut self.icons, &t, "smart-edit", pos2(r.right() - 150.0, r.center().y - 18.0), tr("Edit rules"), Some("pencil"), false);
+            let (b, br) = w::button(ui, &mut self.icons, &t, "smart-edit", pos2(r.right() - (w::button_width(&p, tr("Edit rules"), true) + 16.0).max(150.0), r.center().y - 18.0), tr("Edit rules"), Some("pencil"), false);
             let mut right = br.left();
             if rules.sort == Sort::Random {
                 let mr = Rect::from_min_size(pos2(br.left() - 44.0, r.center().y - 18.0), vec2(36.0, 36.0));
@@ -96,7 +96,7 @@ impl App {
                 edits.push(Edit::All(i == 0));
             }
             w::put(&p, w::line(&p, tr("of these rules||after: songs that match all, or any"), w::font(13.0), t.p.ink_muted, 200.0), cr.right() + 10.0, y + 16.0);
-            let (done, dr) = w::button(ui, &mut self.icons, &t, "smart-done", pos2(r.right() - 20.0 - 92.0, y - 2.0), tr("Done"), Some("check"), true);
+            let (done, dr) = w::button(ui, &mut self.icons, &t, "smart-done", pos2(r.right() - 20.0 - w::button_width(&p, tr("Done"), true).max(92.0), y - 2.0), tr("Done"), Some("check"), true);
             if done.clicked() {
                 self.smart_edit = None;
             }

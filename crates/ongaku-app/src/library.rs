@@ -433,7 +433,7 @@ fn run_in(mut store: Store, dir: &Path, roots: Vec<PathBuf>, mut spec: BookSpec,
     if (changed > 0 || all_roots.iter().any(|r| disks.gone(r)) || store.uncompared()) && whole && intact {
         let here: Vec<crate::moved::Here> = files.iter().map(|f| crate::moved::Here { path: &f.path, mtime: f.mtime, size: f.size, new: !seen.contains_key(&f.path) }).collect();
         let removed: std::collections::HashSet<i64> = removed.iter().copied().collect();
-        let gone: Vec<(PathBuf, u64)> = seen.iter().filter(|(_, s)| removed.contains(&s.id)).map(|(p, s)| (p.clone(), s.size)).collect();
+        let gone: Vec<(PathBuf, i64, u64)> = seen.iter().filter(|(_, s)| removed.contains(&s.id)).map(|(p, s)| (p.clone(), s.mtime, s.size)).collect();
         let progress = |done, total| {
             let _ = tx.send(LibMsg::Progress { done, total });
             ctx.request_repaint();

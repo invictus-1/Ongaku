@@ -388,7 +388,7 @@ impl App {
                 for (heading, range) in crate::theme::sections(self.themes.len()) {
                     if !heading.is_empty() {
                         ui.separator();
-                        ui.label(egui::RichText::new(heading).font(w::font_sb(11.0)).color(t.p.ink_muted));
+                        ui.label(egui::RichText::new(tr(heading)).font(w::font_sb(11.0)).color(t.p.ink_muted));
                     }
                     for th in &self.themes[range] {
                         let label = if th.index == self.base.index { format!("✓  {}", th.name) } else { format!("    {}", th.name) };

@@ -208,8 +208,12 @@ impl App {
         let more = notes.len() > shown.len();
         let notes_h: f32 = shown.iter().map(|g| g.size().y + 4.0).sum::<f32>() + if more { 20.0 } else { 0.0 };
         let state = self.updates.download.as_ref().map(|d| (d.done.clone(), d.got.load(Ordering::Relaxed), d.size));
+        // "Skip this version" is a quiet link beside the buttons, or under them where the words are longer.
+        let skip_w = w::line(&p0, tr("Skip this version"), w::font(12.0), t.p.ink_faint, inner_w).size().x;
+        let skip_under = w::button_width(&p0, tr("Update now"), true) + SPACE_2 + w::button_width(&p0, tr("Later"), false) + 8.0 + skip_w > inner_w;
         // A line under the buttons while downloading, or for what went wrong.
         let under = match &state {
+            None if skip_under => 26.0,
             Some((None, _, _)) | Some((Some(Err(_)), _, _)) => 26.0,
             _ => 0.0,
         };
@@ -267,13 +271,13 @@ impl App {
                 }
                 let (l, _) = w::button(ui, &mut self.icons, &t, "update-card-later", pos2(gr.right() + SPACE_2, y), tr("Later"), None, false);
                 later |= l.clicked();
-                // Skip: a quiet link at the right.
-                let sg = w::line(&p, tr("Skip this version"), w::font(12.0), t.p.ink_faint, 160.0);
-                let sr = Rect::from_min_size(pos2(card.right() - pad - sg.size().x, y + 18.0 - sg.size().y / 2.0), sg.size()).expand(4.0);
+                let sg = w::line(&p, tr("Skip this version"), w::font(12.0), t.p.ink_faint, inner_w);
+                let at = if skip_under { pos2(x, y + 36.0 + 18.0) } else { pos2(card.right() - pad - sg.size().x, y + 18.0) };
+                let sr = Rect::from_min_size(at - vec2(0.0, sg.size().y / 2.0), sg.size()).expand(4.0);
                 let resp = ui.interact(sr, ui.scope_id().with("update-card-skip"), Sense::click());
                 w::hover_cursor(ui, &resp);
                 let col = if resp.hovered() { t.p.ink } else { t.p.ink_faint };
-                w::put(&p, w::line(&p, tr("Skip this version"), w::font(12.0), col, 160.0), sr.left() + 4.0, sr.center().y);
+                w::put(&p, w::line(&p, tr("Skip this version"), w::font(12.0), col, inner_w), sr.left() + 4.0, sr.center().y);
                 skip = resp.on_hover_text(tr("No card for this version; Settings › Updates still has it")).clicked();
             }
             Some((None, got, size)) => {
@@ -388,9 +392,11 @@ impl App {
             (_, Some((Ok(Some(r)), _))) if r.newer() => fill("Ongaku {version} is out.", &[("version", &r.label())]),
             (_, Some((Ok(Some(_)), _))) => tr("Ongaku is up to date.").to_string(),
         };
-        let r = self.pref_row(ui, &format!("Ongaku {a}.{b}.{c}"), &status, 150.0);
         let busy = self.updates.checking.is_some();
-        let (resp, _) = w::button(ui, &mut self.icons, &t, "check-updates", pos2(r.right() - 136.0, r.top()), if busy { tr("Checking…") } else { tr("Check now") }, Some("chevron-right"), false);
+        let check = if busy { tr("Checking…") } else { tr("Check now") };
+        let room = Self::button_room(ui, check, 136.0);
+        let r = self.pref_row(ui, &format!("Ongaku {a}.{b}.{c}"), &status, room + 14.0);
+        let (resp, _) = w::button(ui, &mut self.icons, &t, "check-updates", pos2(r.right() - room, r.top()), check, Some("chevron-right"), false);
         if resp.clicked() && !busy {
             self.check_updates(&ctx, false);
         }
@@ -404,8 +410,8 @@ impl App {
             self.settings.startup.check_updates = !self.settings.startup.check_updates;
         }
         let about = tr("Free under the GPLv3 with extra terms, from github.com/invictus-1/Ongaku. If you paid someone for it, the money didn't go to the people who made it.");
-        let r = self.pref_row(ui, tr("Licences"), about, 170.0);
-        let (resp, _) = w::button(ui, &mut self.icons, &t, "licences", pos2(r.right() - 156.0, r.top()), tr("Open licences"), Some("folder"), false);
+        let r = self.pref_row(ui, tr("Licences"), about, Self::button_room(ui, tr("Open licences"), 156.0) + 14.0);
+        let (resp, _) = w::button(ui, &mut self.icons, &t, "licences", pos2(r.right() - Self::button_room(ui, tr("Open licences"), 156.0), r.top()), tr("Open licences"), Some("folder"), false);
         if resp.clicked() {
             let dir = crate::store::data_dir().join("licenses");
             match crate::licences::write(&dir) {

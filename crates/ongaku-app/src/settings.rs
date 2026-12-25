@@ -681,6 +681,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The language that was chosen is spoken at the next start; an unknown or damaged one is Windows' own.
+    #[test]
+    fn the_language_is_kept() {
+        let dir = temp("language");
+        std::fs::create_dir_all(&dir).unwrap();
+        let windows = {
+            ongaku_words::speak(None);
+            ongaku_words::lang()
+        };
+        for l in ongaku_words::Lang::ALL {
+            Settings { language: l.tag().into(), ..Settings::default() }.save_to(&dir);
+            assert_eq!(Settings::load_from(&dir).language, l.tag());
+            speak(Some(&dir));
+            assert_eq!(ongaku_words::lang(), l);
+        }
+        for bad in ["\"\"", "\"xx\"", "\"../de\"", "7", "null"] {
+            std::fs::write(dir.join("settings.json"), format!("{{\"language\": {bad}, \"volume\": 0.5}}")).unwrap();
+            let _ = std::fs::remove_file(dir.join("settings.json.prev"));
+            speak(Some(&dir));
+            assert_eq!(ongaku_words::lang(), windows, "{bad}");
+            assert_eq!(Settings::load_from(&dir).volume, 0.5, "{bad}: the rest stays");
+        }
+        // The file is damaged altogether: its copy still knows.
+        Settings { language: "ja".into(), roots: vec![PathBuf::from("D:/Music")], ..Settings::default() }.save_to(&dir);
+        Settings::load_from(&dir);
+        std::fs::write(dir.join("settings.json"), [0u8; 40]).unwrap();
+        speak(Some(&dir));
+        assert_eq!(ongaku_words::lang(), ongaku_words::Lang::Ja);
+        ongaku_words::set(ongaku_words::Lang::En);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_message_is_told_once() {
         let mut said = None;

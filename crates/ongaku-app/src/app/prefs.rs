@@ -197,6 +197,11 @@ impl App {
         Rect::from_min_size(pos2(r.right() - control_w, r.top() + row / 2.0 - 17.0), vec2(control_w, 34.0))
     }
 
+    /// The room a button at the end of a row takes: what it has in English, more where its label is longer.
+    pub(super) fn button_room(ui: &Ui, label: &str, usual: f32) -> f32 {
+        w::button_width(ui.painter(), label, true).max(usual)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn seg_row(&mut self, ui: &mut Ui, id: &str, label: &str, desc: &str, options: &[&str], value: usize, cell: f32) -> Option<usize> {
         let t = self.t;
@@ -214,7 +219,10 @@ impl App {
     /// A drop-down of `options` placed in `r`; returns the index picked.
     fn dropdown(&mut self, ui: &mut Ui, id: &str, r: Rect, options: &[String], value: usize) -> Option<usize> {
         let mut pick = None;
-        ui.scope_builder(UiBuilder::new().max_rect(r), |ui| {
+        // On the row, which has its height already: what follows stays below the row.
+        let mut child = ui.new_child(UiBuilder::new().max_rect(r).id_salt(id));
+        let ui = &mut child;
+        {
             ui.spacing_mut().interact_size.y = r.height();
             egui::ComboBox::from_id_salt(id)
                 .width(r.width() - 8.0)
@@ -226,7 +234,7 @@ impl App {
                         }
                     }
                 });
-        });
+        }
         pick
     }
 
@@ -853,8 +861,8 @@ impl App {
         }
 
         self.section_title(ui, tr("Windows"));
-        let r = self.pref_row(ui, tr("Open music with Ongaku"), tr("Only you can choose default apps. This opens Windows' page for Ongaku."), 160.0);
-        let (resp, _) = w::button(ui, &mut self.icons, &t, "default-apps", pos2(r.right() - 140.0, r.top()), tr("Default apps"), Some("note"), false);
+        let r = self.pref_row(ui, tr("Open music with Ongaku"), tr("Only you can choose default apps. This opens Windows' page for Ongaku."), Self::button_room(ui, tr("Default apps"), 140.0) + 20.0);
+        let (resp, _) = w::button(ui, &mut self.icons, &t, "default-apps", pos2(r.right() - Self::button_room(ui, tr("Default apps"), 140.0), r.top()), tr("Default apps"), Some("note"), false);
         if resp.clicked() {
             crate::shell::open("ms-settings:defaultapps?registeredAppUser=Ongaku");
         }
@@ -880,8 +888,8 @@ impl App {
         ) {
             self.settings.window.remember = !self.settings.window.remember;
         }
-        let r = self.pref_row(ui, tr("Settings file"), tr("Everything on this page, in one settings.json you can back up or edit."), 160.0);
-        let (resp, _) = w::button(ui, &mut self.icons, &t, "open-settings-dir", pos2(r.right() - 140.0, r.top()), tr("Open folder"), Some("folder"), false);
+        let r = self.pref_row(ui, tr("Settings file"), tr("Everything on this page, in one settings.json you can back up or edit."), Self::button_room(ui, tr("Open folder"), 140.0) + 20.0);
+        let (resp, _) = w::button(ui, &mut self.icons, &t, "open-settings-dir", pos2(r.right() - Self::button_room(ui, tr("Open folder"), 140.0), r.top()), tr("Open folder"), Some("folder"), false);
         if resp.clicked()
             && let Some(d) = crate::settings::dir()
         {

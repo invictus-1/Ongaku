@@ -287,7 +287,7 @@ impl App {
         };
         let s = &v.s;
         let sub = match &s.since {
-            Some(d) => format!("{} · {}", fill("Listening since {date}", &[("date", &nice_date(d))]), count("{n} plays", s.plays[4] as u64, &[])),
+            Some(d) => format!("{} · {}", fill("Listening since {date}", &[("date", &nice_date(d))]), count("{n} plays", s.plays[4], &[])),
             None => tr("Ongaku starts counting with the next song you play.").to_string(),
         };
         let bottom = self.header_with(ui, inner, tr("Library"), tr("Stats"), &sub, true, 220.0);
@@ -336,7 +336,7 @@ impl App {
                     w::glass(&p, src, r, &t, t.c.corner, true);
                     w::overline(&p, &t, label, r.left() + 16.0, r.top() + 22.0);
                     w::display_fit(&p, &t, &span(s.music[i]), 28.0, 16.0, r.left() + 16.0, r.top() + 38.0, tw - 32.0, if i == 4 { t.p.accent_ink } else { t.p.ink });
-                    w::put(&p, w::line(&p, &count("{n} plays", s.plays[i] as u64, &[]), w::font(12.0), t.p.ink_muted, tw - 32.0), r.left() + 16.0, r.bottom() - 18.0);
+                    w::put(&p, w::line(&p, &count("{n} plays", s.plays[i], &[]), w::font(12.0), t.p.ink_muted, tw - 32.0), r.left() + 16.0, r.bottom() - 18.0);
                 }
                 y += 112.0 + 24.0;
 
@@ -364,7 +364,7 @@ impl App {
                     w::put_right(&p, rank, row.left() + 28.0, cy);
                     let trk = &self.lib.tracks[i];
                     let tail = format!("{} · {}", count("{n} plays", n as u64, &[]), span(secs));
-                    let tg = w::line(&p, &tail, w::mono(12.0), t.p.ink_muted, 200.0);
+                    let tg = w::line(&p, &tail, w::mono(12.0), t.p.ink_muted, (row.width() * 0.5).max(200.0));
                     let tail_w = tg.size().x;
                     w::put_right(&p, tg, row.right() - 12.0, cy);
                     let text_w = row.width() - 48.0 - tail_w - 24.0;
@@ -448,7 +448,14 @@ impl App {
                     w::overline(&p, &t, label, r.left() + 16.0, r.top() + 22.0);
                     let color = if i == 5 { t.p.book_ink } else { t.p.ink };
                     w::display_fit(&p, &t, value, 22.0, 14.0, r.left() + 16.0, r.top() + 36.0, fw - 32.0, color);
-                    w::put(&p, w::line(&p, note, w::font(12.0), t.p.ink_muted, fw - 32.0), r.left() + 16.0, r.bottom() - 18.0);
+                    let g = w::line(&p, note, w::font(12.0), t.p.ink_muted, fw - 32.0);
+                    if g.elided {
+                        // Too long for one line: two, from the bottom up.
+                        let g = p.layout(note.clone(), w::font(11.0), t.p.ink_muted, fw - 32.0);
+                        p.galley(pos2(r.left() + 16.0, r.bottom() - 9.0 - g.size().y), g, t.p.ink_muted);
+                    } else {
+                        w::put(&p, g, r.left() + 16.0, r.bottom() - 18.0);
+                    }
                 }
                 y += facts_h;
 

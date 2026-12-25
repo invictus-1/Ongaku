@@ -177,7 +177,7 @@ pub fn display(painter: &Painter, t: &Theme, text: &str, size: f32, x: f32, top:
     // Faces disagree on their ascent (DotGothic16 reports a tall one, Newsreader a short one), so
     // every theme's baseline goes where Bricolage puts it and the box is Bricolage's height:
     // layouts stay the same whichever face is set.
-    let baseline = g.rows.first().and_then(|r| r.glyphs.first().map(|gl| r.pos.y + gl.pos.y)).unwrap_or(DISPLAY_ASCENT * size);
+    let baseline = g.rows.first().and_then(|r| r.glyphs.first().map(|gl| r.pos.y + gl.pos.y)).unwrap_or(DISPLAY_ASCENT * size) + t.lowered(painter.ctx(), &s) * size;
     let r = Rect::from_min_size(pos2(x, top + DISPLAY_ASCENT * size - baseline), g.size());
     let boxed = Rect::from_min_size(pos2(x, top), vec2(g.size().x, DISPLAY_HEIGHT * size));
     if let Some(glow) = t.c.glow {

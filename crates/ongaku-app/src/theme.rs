@@ -157,6 +157,14 @@ impl Theme {
         self.display_family()
     }
 
+    /// How far below its place in the line the first letter of `text` is drawn, in em: Japanese that
+    /// comes from Yu Gothic, not from the theme's face.
+    pub fn lowered(&self, ctx: &egui::Context, text: &str) -> f32 {
+        let Some(c) = text.chars().next().filter(|c| matches!(*c as u32, 0x3000..0x3100 | 0x4e00..0xa000 | 0xff00..0xfff0)) else { return 0.0 };
+        let bare = egui::FontId::new(12.0, FontFamily::Name(format!("bare-{}", self.c.display).into()));
+        if matches!(lang(), Lang::Zh | Lang::Ko) || ctx.fonts_mut(|f| f.has_glyph(&bare, c)) { 0.0 } else { LOWERED }
+    }
+
     /// Text as the theme sets display type (Netrunner capitalises).
     pub fn display_text(&self, s: &str) -> String {
         if self.c.upper { s.to_uppercase() } else { s.to_string() }
@@ -309,16 +317,32 @@ pub fn install_fonts(ctx: &egui::Context) {
             let mut fd = FontData::from_static(bytes);
             // Yu Gothic's tall line metrics put its glyphs above the Latin baseline: bring them down.
             if k == "cjk" {
-                fd.tweak.y_offset_factor = 0.3;
+                fd.tweak.y_offset_factor = LOWERED;
             }
             defs.font_data.insert(k.to_string(), fd.into());
             Some(k.to_string())
         })
         .collect();
+    // An interface in one of these scripts has its titles and buttons in a real bold as well.
+    let bold = match lang() {
+        Lang::Ja => Some("YuGothB.ttc"),
+        Lang::Zh => Some("msyhbd.ttc"),
+        Lang::Ko => Some("malgunbd.ttf"),
+        _ => None,
+    }
+    .and_then(|f| map_file(&dir.join(f)));
+    let bold = bold.map(|bytes| {
+        let mut fd = FontData::from_static(bytes);
+        if lang() == Lang::Ja {
+            fd.tweak.y_offset_factor = LOWERED;
+        }
+        defs.font_data.insert("own-bold".into(), fd.into());
+        "own-bold".to_string()
+    });
     let chain = |first: &str| -> Vec<String> {
         // Geist writes Vietnamese and Cyrillic, which the display faces don't.
         let geist = (!first.starts_with("sans")).then(|| if first == "mono" || first == "serif" { "sans" } else { "sans-semibold" }.to_string());
-        std::iter::once(first.to_string()).chain(geist).chain(fallbacks.iter().cloned()).collect()
+        std::iter::once(first.to_string()).chain(geist).chain(bold.clone().filter(|_| !matches!(first, "sans" | "mono" | "serif"))).chain(fallbacks.iter().cloned()).collect()
     };
     defs.families.insert(FontFamily::Proportional, chain("sans"));
     defs.families.insert(FontFamily::Monospace, chain("mono"));
@@ -362,6 +386,9 @@ fn map_file(path: &std::path::Path) -> Option<&'static [u8]> {
 fn map_file(path: &std::path::Path) -> Option<&'static [u8]> {
     Some(std::fs::read(path).ok()?.leak())
 }
+
+/// How far Yu Gothic is brought down, in em.
+const LOWERED: f32 = 0.3;
 
 /// True when `text` has Greek letters.
 pub fn greek(text: &str) -> bool {

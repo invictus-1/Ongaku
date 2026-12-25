@@ -737,7 +737,7 @@ impl App {
         };
         let sub = format!("{} · {} · {}", count("{n} albums", albums.len() as u64, &[]), count("{n} songs", tracks.len() as u64, &[]), minutes(dur));
         let compact = inner.width() < 670.0;
-        let x = inner.right() - if compact { Self::actions_width(ui, true) } else { 290.0 };
+        let x = inner.right() - if compact { Self::actions_width(ui, true) } else { Self::actions_width(ui, false).max(290.0) };
         let bottom = self.header(ui, Self::head_room(inner, x), tr("Artist"), &name, &sub, false);
         self.actions(ui, "artist", pos2(x, inner.top() + 30.0), &tracks, compact);
         // Their albums in one scrolling row.
@@ -804,7 +804,7 @@ impl App {
         };
         let compact = inner.width() < 740.0;
         let ur = Rect::from_min_size(pos2(inner.right() - 36.0, inner.top() + 24.0), vec2(36.0, 36.0));
-        let x = ur.left() - 12.0 - if compact { Self::actions_width(ui, true) } else { 270.0 };
+        let x = ur.left() - 12.0 - if compact { Self::actions_width(ui, true) } else { Self::actions_width(ui, false).max(270.0) };
         let bottom = self.header(ui, if parent.is_some() { Self::head_room(inner, x) } else { inner }, &over, &title, &sub, false);
         if let Some(up) = parent {
             if w::icon_button(ui, &mut self.icons, &t, "folder-up", ur, "prev", 18.0, false).on_hover_text(tr("Up one folder")).clicked() {
@@ -842,7 +842,7 @@ impl App {
         let t = self.t;
         let rows = self.rows_for("playlists", |s| std::iter::once(Row::Playlist(-1)).chain(s.playlists.iter().map(|p| Row::Playlist(p.id))).collect());
         let bottom = self.header(ui, inner, tr("Library"), tr("Playlists"), &count("{n} playlists", rows.len() as u64, &[]), false);
-        let (resp, nr) = w::button(ui, &mut self.icons, &t, "new-playlist", pos2(inner.right() - 160.0, inner.top() + 24.0), tr("New playlist"), Some("plus"), false);
+        let (resp, nr) = w::button(ui, &mut self.icons, &t, "new-playlist", pos2(inner.right() - w::button_width(ui.painter(), tr("New playlist"), true).max(160.0), inner.top() + 24.0), tr("New playlist"), Some("plus"), false);
         if resp.clicked() {
             let id = self.new_playlist(&[]);
             self.go(View::Playlist(id));
@@ -886,7 +886,7 @@ impl App {
         let renaming = id.is_some() && self.rename.as_ref().is_some_and(|r| Some(r.0) == id);
         // Play, Shuffle, more, rename and delete sit at the right; the name stops before them.
         let compact = inner.width() < 840.0;
-        let x = inner.right() - if compact { Self::actions_width(ui, true) + 80.0 } else { 370.0 };
+        let x = inner.right() - if compact { Self::actions_width(ui, true) + 80.0 } else { (Self::actions_width(ui, false) + 80.0).max(370.0) };
         let bottom = if renaming {
             let p = ui.painter().clone();
             w::overline(&p, &t, over, inner.left(), inner.top() + 7.0);
@@ -1065,7 +1065,7 @@ impl App {
                 for (heading, range) in theme::sections(all.len()) {
                     if !heading.is_empty() {
                         let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
-                        w::scene_label(ui.painter(), &t, heading, hr.left() + 1.0, hr.bottom() - 18.0, 194.0);
+                        w::scene_label(ui.painter(), &t, tr(heading), hr.left() + 1.0, hr.bottom() - 18.0, 194.0);
                     }
                     let rows = range.len().div_ceil(per_row) as f32;
                     let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows * (ch + gap)), Sense::hover());

@@ -339,7 +339,7 @@ impl Setup {
         let busy = self.working();
         for (i, what) in ["close", "min"].iter().enumerate() {
             let r = Rect::from_min_size(pos2(full.right() - 46.0 * (i as f32 + 1.0), full.top()), vec2(46.0, 34.0));
-            let resp = ui.interact(r, ui.scope_id().with(what), Sense::click());
+            let resp = ui.interact(r, ui.scope_id().with(("window", what)), Sense::click());
             let hov = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && !(busy && *what == "close"), 0.12);
             let bg = if *what == "close" { Color32::from_rgb(0xC4, 0x2B, 0x1C) } else { INK };
             p.rect_filled(r, 0.0, alpha(bg, if *what == "close" { 0.9 * hov } else { 0.10 * hov }));

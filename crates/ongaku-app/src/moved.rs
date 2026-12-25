@@ -1,8 +1,9 @@
 //! Songs moved or renamed outside Ongaku keep their likes, playlists and play counts.
 //!
 //! Every song file gets a mark from its content. When one song is missing and one new file has exactly
-//! its mark, it is that song in another place. Anything less certain (two that fit, a drive that is
-//! away, a song without a mark) moves nothing.
+//! its mark, it is that song in another place. A song that went before it ever got a mark is known by
+//! its name, size and time together. Anything less certain (two that fit, a drive that is away) moves
+//! nothing.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -103,8 +104,8 @@ impl Disks {
 pub struct Look<'a> {
     /// All that was found.
     pub files: &'a [Here<'a>],
-    /// Songs that just left the library, with their size.
-    pub gone: &'a [(PathBuf, u64)],
+    /// Songs that just left the library, with their time and size.
+    pub gone: &'a [(PathBuf, i64, u64)],
     pub roots: &'a [PathBuf],
     /// Folders that didn't answer.
     pub silent: &'a [PathBuf],
@@ -123,6 +124,29 @@ struct Fit<'a> {
 fn only<'a>(v: &[Vec<&'a Path>; 2]) -> Option<&'a Path> {
     let v = if v[0].is_empty() { &v[1] } else { &v[0] };
     if let [p] = v[..] { Some(p) } else { None }
+}
+
+/// Songs that went before they ever got a mark (moved before a version with marks had read the library):
+/// the one new file with the same name, size and time, if nothing else in the library has these.
+fn unmarked<'a>(look: &Look<'a>, marked: &HashMap<&Path, &Mark>, disks: &mut Disks) -> Vec<(&'a Path, &'a Path)> {
+    type Key<'a> = (&'a std::ffi::OsStr, i64, u64);
+    /// The missing songs, and what is here (new or not).
+    type Both<'a> = (Vec<&'a Path>, Vec<(&'a Path, bool)>);
+    let key = |p: &'a Path, mtime: i64, size: u64| -> Option<Key<'a>> { (mtime > 0 && size > 0).then_some((p.file_name()?, mtime, size)) };
+    let mut fits: HashMap<Key, Both> = HashMap::new();
+    for (p, mtime, size) in look.gone {
+        if let Some(k) = key(p, *mtime, *size) {
+            fits.entry(k).or_default().0.push(p);
+        }
+    }
+    for f in look.files {
+        if let Some(fit) = key(f.path, f.mtime, f.size).and_then(|k| fits.get_mut(&k)) {
+            fit.1.push((f.path, f.new));
+        }
+    }
+    let one = |(lost, here): Both<'a>| if let ([p], [(to, true)]) = (&lost[..], &here[..]) { Some((*p, *to)) } else { None };
+    let there: Vec<&PathBuf> = look.roots.iter().filter(|r| r.is_dir()).collect();
+    fits.into_values().filter_map(one).filter(|(p, _)| !marked.contains_key(p) && there.iter().any(|r| within(p, r)) && disks.gone(p)).collect()
 }
 
 /// Compares what is missing with what is new, and lets everything the listener gave a moved song go
@@ -164,13 +188,14 @@ pub fn follow(store: &mut Store, dir: &Path, look: &Look, disks: &mut Disks, now
         lost.push((m, m.gone == 0 || (0..AWHILE).contains(&(now - m.gone))));
     }
     store.note_marks(&came, &went, now)?;
+    let early: Vec<(PathBuf, PathBuf)> = unmarked(look, &marked, disks).into_iter().map(|(a, b)| (a.to_path_buf(), b.to_path_buf())).collect();
     if lost.is_empty() {
-        return Ok(Vec::new());
+        return moved_on(store, dir, early);
     }
 
     // Sizes for which not everything is known: another one could fit as well.
     let mut unsure: HashSet<u64> = lost.iter().filter(|(m, _)| m.hash.as_ref().is_none_or(|h| h.is_empty())).map(|(m, _)| m.size).collect();
-    unsure.extend(look.gone.iter().filter(|(p, _)| !marked.contains_key(p.as_path())).map(|(_, size)| *size));
+    unsure.extend(look.gone.iter().filter(|(p, ..)| !marked.contains_key(p.as_path())).map(|(.., size)| *size));
     let sizes: HashSet<u64> = lost.iter().map(|(m, _)| m.size).filter(|s| !unsure.contains(s)).collect();
     let mut fits: HashMap<(u64, String), Fit> = HashMap::new();
     for (m, just) in &lost {
@@ -221,8 +246,14 @@ pub fn follow(store: &mut Store, dir: &Path, look: &Look, disks: &mut Disks, now
         }
     }
     store.set_marks(&new_marks)?;
-    let moved: Vec<(PathBuf, PathBuf)> =
+    let mut moved: Vec<(PathBuf, PathBuf)> =
         fits.iter().filter(|((size, _), _)| !unsure.contains(size)).filter_map(|(_, fit)| Some((only(&fit.lost)?.to_path_buf(), only(&fit.here)?.to_path_buf()))).collect();
+    // No size is in both: those of songs without a mark are unsure.
+    moved.extend(early);
+    moved_on(store, dir, moved)
+}
+
+fn moved_on(store: &mut Store, dir: &Path, moved: Vec<(PathBuf, PathBuf)>) -> anyhow::Result<Vec<(PathBuf, PathBuf)>> {
     if !moved.is_empty() {
         store.backup_before_moving(dir)?;
         store.follow(&moved)?;
@@ -318,6 +349,42 @@ mod tests {
 
     const ALL: (bool, u32, f64, bool) = (true, 2, 50.0, true);
     const NONE: (bool, u32, f64, bool) = (false, 0, 0.0, false);
+
+    /// Moved while a version without marks was in use: known by name, size and time, or not at all.
+    #[test]
+    fn moved_before_it_had_a_mark() {
+        let to = |c: &Case| c.roots[1].join("New").join("a.mp3");
+        let go = |c: &Case, to: &Path| {
+            rusqlite::Connection::open(c.dir.join("library.db")).unwrap().execute("DELETE FROM marks", []).unwrap();
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::rename(&c.a, to).unwrap();
+        };
+        let c = Case::new("early");
+        go(&c, &to(&c));
+        assert_eq!(c.read(), [(c.a.clone(), to(&c))]);
+        assert_eq!((c.has(&to(&c)), c.has(&c.a)), (ALL, NONE));
+
+        // Another name, another time, or two that fit: nothing moves, and nothing is lost.
+        for (n, what) in ["name", "time", "two"].into_iter().enumerate() {
+            let c = Case::new(&format!("early-{what}"));
+            let new = if n == 0 { to(&c).with_file_name("z.mp3") } else { to(&c) };
+            go(&c, &new);
+            let file = std::fs::File::options().write(true).open(&new).unwrap();
+            let time = file.metadata().unwrap().modified().unwrap();
+            if n == 1 {
+                file.set_modified(time - std::time::Duration::from_secs(60)).unwrap();
+            }
+            if n == 2 {
+                let second = c.roots[0].join("Second").join("a.mp3");
+                std::fs::create_dir_all(second.parent().unwrap()).unwrap();
+                std::fs::copy(&new, &second).unwrap();
+                std::fs::File::options().write(true).open(&second).unwrap().set_modified(time).unwrap();
+            }
+            drop(file);
+            assert_eq!(c.read(), [], "{what}");
+            assert_eq!((c.has(&new), c.has(&c.a)), (NONE, ALL), "{what}");
+        }
+    }
 
     #[test]
     fn moved_renamed_and_back() {

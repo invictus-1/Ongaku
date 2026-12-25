@@ -185,16 +185,16 @@ impl App {
                 &[("playlists", &count("{n} playlists", found.len() as u64, &[])), ("songs", &count("{n} songs", songs as u64, &[]))],
             )
         };
-        let r = self.pref_row(ui, tr("Playlists from AIMP"), &desc, 130.0);
+        let r = self.pref_row(ui, tr("Playlists from AIMP"), &desc, Self::button_room(ui, tr("Import"), 120.0) + 10.0);
         if !found.is_empty() {
-            let (resp, _) = w::button(ui, &mut self.icons, &t, "import-aimp", pos2(r.right() - 120.0, r.top()), tr("Import"), Some("playlist"), true);
+            let (resp, _) = w::button(ui, &mut self.icons, &t, "import-aimp", pos2(r.right() - Self::button_room(ui, tr("Import"), 120.0), r.top()), tr("Import"), Some("playlist"), true);
             if resp.clicked() {
                 let rep = self.import_playlists(found, "AIMP");
                 self.prefs.import = Some(rep);
             }
         }
-        let r = self.pref_row(ui, tr("A playlist file"), tr("An .m3u or .m3u8 from any player, or an AIMP .aimppl4."), 130.0);
-        let (resp, _) = w::button(ui, &mut self.icons, &t, "import-file", pos2(r.right() - 120.0, r.top()), tr("Choose…"), Some("folder"), false);
+        let r = self.pref_row(ui, tr("A playlist file"), tr("An .m3u or .m3u8 from any player, or an AIMP .aimppl4."), Self::button_room(ui, tr("Choose…"), 120.0) + 10.0);
+        let (resp, _) = w::button(ui, &mut self.icons, &t, "import-file", pos2(r.right() - Self::button_room(ui, tr("Choose…"), 120.0), r.top()), tr("Choose…"), Some("folder"), false);
         if resp.clicked()
             && let Some(files) = rfd::FileDialog::new().set_title(tr("Import playlists")).add_filter(tr("Playlists"), &["m3u", "m3u8", "aimppl4"]).pick_files()
         {

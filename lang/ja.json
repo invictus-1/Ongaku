@@ -9,7 +9,7 @@
   "A book is playing. Double-click a song to switch to music.": "本を再生中です。曲をダブルクリックすると音楽に切り替わります。",
   "A cat asleep above the city": "街を見おろして眠る猫",
   "A drive along the neon coast": "ネオンの海岸線をドライブ",
-  "A lantern-lit ramen counter": "提灯に照らされたラーメン屋のカウンター",
+  "A lantern-lit ramen counter": "提灯がともるラーメン屋台",
   "A newer Ongaku ({old}) is installed. This puts {new} in its place.": "より新しいOngaku ({old}) がインストールされています。これを{new}に置き換えます。",
   "A phosphor display warming up": "じわりと灯る蛍光ディスプレイ",
   "A pixel station above the rings": "環を見おろすドット絵のステーション",
@@ -805,7 +805,7 @@
   ],
   "exclusive (bit-perfect)": "排他（ビットパーフェクト）",
   "exclusive||sound output": "排他",
-  "from 10 pm to 4 am": "午後10時から午前4時まで",
+  "from 10 pm to 4 am": "午後10時〜午前4時",
   "from LRCLIB": "LRCLIBから",
   "from the .lrc file": ".lrcファイルから",
   "from the song's tags": "曲のタグから",
@@ -924,7 +924,7 @@
     "{n}冊"
   ],
   "{n} books finished": [
-    "{n}冊を最後まで聴きました"
+    "聴き終えた本：{n}冊"
   ],
   "{n} brought up to date": [
     "{n}個を更新"
