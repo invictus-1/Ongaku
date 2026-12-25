@@ -1,6 +1,7 @@
 //! A smart playlist's rules on its page: a strip that reads them as a sentence, and the editor
 //! it opens into. Every change is saved at once and the list below picks again.
 
+use ongaku_voice as voice;
 use ongaku_words::{count, fill, tr};
 use egui::{Rect, Response, Sense, Ui, pos2, vec2};
 
@@ -19,6 +20,8 @@ fn chip(ui: &mut Ui, icons: &mut crate::icons::Icons, t: &Theme, id: egui::Id, a
     let g = w::line(&p, label, w::font(13.0), t.p.ink, 260.0);
     let r = Rect::from_min_size(at, vec2((g.size().x + 44.0).max(min_w), 32.0));
     let resp = ui.interact(r, id, Sense::click());
+    let name = voice::named(ui.ctx());
+    voice::chooser(&resp, if name.is_empty() { label } else { &name }, label);
     w::hover_cursor(ui, &resp);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     let hot = resp.hovered() || open;
@@ -115,6 +118,7 @@ impl App {
             }
             let si = Sort::ALL.iter().position(|&s| s == rules.sort).unwrap_or(0);
             let sx = lr.left() - 10.0 - 170.0;
+            voice::about(ui.ctx(), tr("Order||of a smart playlist"));
             let (pick, sr) = chip(ui, &mut self.icons, &t, sid.with("sort"), pos2(sx, y), 170.0, tr(Sort::LABELS[si]), &Sort::LABELS.map(tr), si);
             if let Some(i) = pick {
                 edits.push(Edit::Sort(Sort::ALL[i]));
@@ -170,7 +174,8 @@ impl App {
                             .font(w::font(14.0))
                             .text_color(t.p.ink)
                             .hint_text(egui::RichText::new(hint).color(t.p.ink_faint));
-                        ui.put(vr.shrink2(vec2(10.0, 6.0)), edit);
+                        let field = ui.put(vr.shrink2(vec2(10.0, 6.0)), edit);
+                        voice::name(&field, tr(rule.field.label()));
                         if text != rule.value {
                             edits.push(Edit::Value(i, text));
                         }

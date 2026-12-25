@@ -1,9 +1,11 @@
 //! The Modern layout: sidebar, the view, the player bar. Every library view is a header and a
 //! list; albums are a grid.
 
-use ongaku_words::{count, fill, key, keys, tr};
+use ongaku_voice as voice;
+use ongaku_words::{count, fill, key, keys, percent, tr};
 use std::sync::Arc;
 
+use egui::accesskit::Role;
 use egui::{Pos2, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 use ongaku_engine::{OutputConfig, State};
 
@@ -28,9 +30,15 @@ impl App {
         painter.line_segment([pos2(side.right() - 0.5, side.top()), pos2(side.right() - 0.5, side.bottom())], egui::Stroke::new(1.0, t.p.line));
         w::glass(&painter, src, bar, &flat, 0.0, false);
         painter.line_segment([pos2(bar.left(), bar.top() + 0.5), pos2(bar.right(), bar.top() + 0.5)], egui::Stroke::new(1.0, t.p.line));
+        voice::open(&painter, Role::Navigation, "Ongaku");
         self.sidebar(ui, side);
+        voice::close(&painter);
+        voice::open(&painter, Role::Main, "");
         self.main_view(ui, main, src);
+        voice::close(&painter);
+        voice::open(&painter, Role::Region, if self.book.is_some() { tr("Now reading") } else { tr("Now playing") });
         self.player_bar(ui, bar);
+        voice::close(&painter);
         pos2(main.center().x, bar.top() - 32.0)
     }
 
@@ -68,6 +76,7 @@ impl App {
         }
         y += 36.0 + if short { 8.0 } else { 24.0 };
 
+        voice::open(&p, Role::TabList, tr("Library"));
         w::overline(&p, &t, tr("Library"), x + 8.0, y + 7.0);
         y += 18.0;
         let items = [
@@ -144,6 +153,7 @@ impl App {
         if room >= 3 && self.nav_item(ui, r, by, tr("Themes"), "palette", None, self.view == View::Themes, false) {
             self.go(View::Themes);
         }
+        voice::close(&p);
 
         // One selection that glides to the new item instead of jumping.
         let ctx = ui.ctx().clone();
@@ -204,6 +214,10 @@ impl App {
         let r = Rect::from_min_size(pos2(side.left() + 12.0, y), vec2(side.width() - 24.0, nav_pitch(side) - 2.0));
         let id = ui.scope_id().with(("nav", label));
         let resp = ui.interact(r, id, Sense::click());
+        // Every one of them is a page but this.
+        if icon != "plus" {
+            voice::tab(&resp, current);
+        }
         w::hover_cursor(ui, &resp);
         let h = motion::hover(ui.ctx(), id.with("h"), resp.hovered() && !current);
         let s = motion::press_scale(motion::press(ui.ctx(), id.with("p"), resp.is_pointer_button_down_on()) * 0.5);
@@ -613,6 +627,7 @@ impl App {
         let who_w = w::line(&p, &who, w::font(12.0), t.p.ink_muted, text_w).size().x;
         let wr = Rect::from_min_size(sub_r.min, vec2(who_w, sub_r.height()));
         let wresp = ui.interact(wr, ui.scope_id().with("hero-artist"), Sense::click());
+        voice::name(&wresp, &who);
         if wresp.hovered() {
             w::hover_cursor(ui, &wresp);
             p.line_segment([pos2(wr.left(), wr.bottom()), pos2(wr.right(), wr.bottom())], egui::Stroke::new(1.0, t.p.ink_muted));
@@ -645,6 +660,8 @@ impl App {
         let row_h = tile + 8.0 + 20.0 + 16.0 + gap;
         let mut open: Option<usize> = None;
         let mut play: Option<usize> = None;
+        let marks = ui.painter().clone();
+        voice::list(&marks, tr("Albums"), n, false);
         ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             egui::ScrollArea::vertical().id_salt(("grid", id)).auto_shrink(false).show_rows(ui, row_h, rows, |ui, range| {
@@ -660,7 +677,7 @@ impl App {
                         let arrive = motion::stagger(ui.ctx(), k);
                         let opacity = ui.opacity();
                         ui.multiply_opacity(arrive);
-                        let act = self.album_tile(ui, a, pos2(x, rr.top() + 10.0 * (1.0 - arrive)), tile, &format!("{id}-{a}"));
+                        let act = self.album_tile(ui, a, pos2(x, rr.top() + 10.0 * (1.0 - arrive)), tile, &format!("{id}-{a}"), k);
                         ui.set_opacity(opacity);
                         if let Some(act) = act {
                             match act {
@@ -672,6 +689,7 @@ impl App {
                 }
             });
         });
+        voice::close(&marks);
         if let Some(a) = play {
             let list = self.lib.albums[a].tracks.clone();
             self.play_list_keep(list, 0);
@@ -682,11 +700,12 @@ impl App {
     }
 
     /// One `.og-tile`; Some(true) to play it, Some(false) to open it.
-    fn album_tile(&mut self, ui: &mut Ui, a: usize, at: Pos2, tile: f32, id: &str) -> Option<bool> {
+    fn album_tile(&mut self, ui: &mut Ui, a: usize, at: Pos2, tile: f32, id: &str, place: usize) -> Option<bool> {
         let t = self.t;
         let whole = Rect::from_min_size(at, vec2(tile, tile + 8.0 + 20.0 + 16.0));
         let tid = ui.scope_id().with(("tile", id));
         let resp = ui.interact(whole, tid, Sense::click());
+        voice::row(&resp, place, None);
         w::hover_cursor(ui, &resp);
         // On hover the art lifts, zooms a little inside its frame and glows in its own colour.
         let lift = motion::hover(ui.ctx(), tid.with("lift"), resp.hovered());
@@ -705,7 +724,9 @@ impl App {
             // The play button springs up.
             let k = if motion::on() { motion::spring(lift) } else { 1.0 };
             let br = Rect::from_center_size(art.max - vec2(28.0, 28.0 - 6.0 * (1.0 - lift)), vec2(40.0, 40.0) * k.max(0.3));
-            if w::play_button(ui, &mut self.icons, &t, &format!("tile-play-{id}"), br, false).clicked() {
+            let play = w::play_button(ui, &mut self.icons, &t, &format!("tile-play-{id}"), br, false);
+            voice::also(&play, &self.lib.albums[a].title);
+            if play.clicked() {
                 out = Some(true);
             }
         }
@@ -744,17 +765,20 @@ impl App {
         let tile = (inner.height() - 320.0).clamp(68.0, 136.0);
         let strip = Rect::from_min_size(pos2(inner.left(), bottom + 16.0), vec2(inner.width(), tile + 52.0));
         let mut act: Option<(usize, bool)> = None;
+        let marks = ui.painter().clone();
+        voice::list(&marks, tr("Albums"), albums.len(), false);
         ui.scope_builder(UiBuilder::new().max_rect(strip), |ui| {
             egui::ScrollArea::horizontal().id_salt(("artist-albums", a)).auto_shrink(false).show(ui, |ui| {
                 let (rr, _) = ui.allocate_exact_size(vec2(albums.len() as f32 * (tile + SPACE_5), tile + 44.0), Sense::hover());
                 for (k, &al) in albums.iter().enumerate() {
                     let x = rr.left() + k as f32 * (tile + SPACE_5);
-                    if let Some(play) = self.album_tile(ui, al, pos2(x, rr.top()), tile, &format!("ar{a}-{al}")) {
+                    if let Some(play) = self.album_tile(ui, al, pos2(x, rr.top()), tile, &format!("ar{a}-{al}"), k) {
                         act = Some((al, play));
                     }
                 }
             });
         });
+        voice::close(&marks);
         match act {
             Some((al, true)) => {
                 let list = self.lib.albums[al].tracks.clone();
@@ -896,6 +920,7 @@ impl App {
             let mut text = self.rename.as_ref().map(|r| r.1.clone()).unwrap_or_default();
             let edit = egui::TextEdit::singleline(&mut text).id(egui::Id::unique("rename")).frame(egui::Frame::NONE).font(font).text_color(t.p.ink);
             let resp = ui.put(er, edit);
+            voice::name(&resp, tr("Rename"));
             if let Some(r) = &mut self.rename {
                 r.1 = text;
             }
@@ -1015,12 +1040,14 @@ impl App {
             let tile = if short { (inner.height() - 335.0).clamp(48.0, 112.0) } else { 112.0 };
             let fit = (((inner.width() + SPACE_3) / (tile + SPACE_3)).floor() as usize).max(1);
             let mut act = None;
+            voice::list(&p, tr("Albums"), albums.len().min(fit), false);
             for (k, &a) in albums.iter().take(fit).enumerate() {
                 let x = inner.left() + k as f32 * (tile + SPACE_3);
-                if let Some(play) = self.album_tile(ui, a, pos2(x, y), tile, &format!("s{a}")) {
+                if let Some(play) = self.album_tile(ui, a, pos2(x, y), tile, &format!("s{a}"), k) {
                     act = Some((a, play));
                 }
             }
+            voice::close(&p);
             match act {
                 Some((a, true)) => {
                     let list = self.lib.albums[a].tracks.clone();
@@ -1048,6 +1075,7 @@ impl App {
         // Layout: Modern or Deck.
         let seg = Rect::from_min_size(pos2(inner.right() - 220.0, inner.top() + 22.0), vec2(220.0, 36.0));
         w::overline(&p, &t, tr("Layout"), seg.left(), seg.top() - 10.0);
+        voice::about(ui.ctx(), tr("Layout"));
         if let Some(i) = w::segmented(ui, &t, "layout", seg, &[tr("Modern"), tr("Deck")], usize::from(self.settings.deck)) {
             self.settings.deck = i == 1;
             self.save_settings();
@@ -1074,9 +1102,13 @@ impl App {
                         let (row, col) = (n / per_row, n % per_row);
                         let r = Rect::from_min_size(pos2(area.left() + 1.0 + col as f32 * (cw + gap), area.top() + 1.0 + row as f32 * (ch + gap)), vec2(cw, ch));
                         let resp = ui.interact(r, ui.scope_id().with(("theme", i)), Sense::click());
+                        voice::choice(&resp, th.index == self.base.index);
                         w::hover_cursor(ui, &resp);
                         let p = ui.painter();
-                        if !p.clip_rect().intersects(r) { continue; }
+                        if !p.clip_rect().intersects(r) {
+                            voice::name(&resp, th.name);
+                            continue;
+                        }
                         let hover = motion::hover(ui.ctx(), resp.id.with("art"), resp.hovered());
                         w::fill(p, r, &th, th.c.corner, th.p.surface);
                         let picture = Rect::from_min_max(r.min + vec2(9.0, 9.0), pos2(r.right() - 9.0, r.top() + 100.0));
@@ -1150,7 +1182,9 @@ impl App {
             let mut ap = p.clone();
             ap.multiply_opacity(e);
             self.paint_art(ui.ctx(), &ap, ai, w::scaled(art, 0.9 + 0.1 * e), theme::RADIUS_XS.min(t.c.corner.max(0.0)));
-            let title = motion::fx_text(&title, (k * 1.6).min(1.0), seed);
+            let coming = motion::fx_text(&title, (k * 1.6).min(1.0), seed);
+            voice::meant(ui.ctx(), &coming, &title, false);
+            let title = coming;
             let p = &ap;
             let cy = cy + 6.0 * (1.0 - e);
             let ar = ui.interact(art, ui.scope_id().with("bar-art"), Sense::click());
@@ -1196,11 +1230,14 @@ impl App {
         } else {
             let dur = self.status.duration.unwrap_or(0.0);
             let pos = self.seek_drag.map(|f| f as f64 * dur).unwrap_or(self.status.position);
+            // The bar says both, and they change every second.
+            voice::silent(&p);
             let tl = w::line(&p, &clock(pos), w::mono(12.0), t.p.ink_faint, 60.0);
             let tlw = tl.size().x.max(34.0);
             w::put_right(&p, tl, center.left() + tlw, sy);
             let tr_ = w::line(&p, &clock(dur), w::mono(12.0), t.p.ink_faint, 60.0);
             w::put(&p, tr_, center.right() - tlw, sy);
+            voice::close(&p);
             let seek = Rect::from_min_max(pos2(center.left() + tlw + 12.0, sy - 10.0), pos2(center.right() - tlw - 12.0, sy + 10.0));
             self.seek_bar(ui, seek, pos, dur);
         }
@@ -1279,7 +1316,13 @@ impl App {
             self.set_shuffle(!self.shuffle);
         }
         let rep_icon = if self.repeat == Repeat::One { "repeat-one" } else { "repeat" };
-        if w::icon_button(ui, &mut self.icons, &t, "bar-repeat", rep, rep_icon, 18.0, self.repeat != Repeat::Off).on_hover_text(tr("Repeat")).clicked() {
+        let again = w::icon_button(ui, &mut self.icons, &t, "bar-repeat", rep, rep_icon, 18.0, self.repeat != Repeat::Off).on_hover_text(tr("Repeat"));
+        voice::also(&again, match self.repeat {
+            Repeat::Off => tr("Off"),
+            Repeat::All => tr("All songs"),
+            Repeat::One => tr("One song||what repeats"),
+        });
+        if again.clicked() {
             self.repeat = match self.repeat {
                 Repeat::Off => Repeat::All,
                 Repeat::All => Repeat::One,
@@ -1305,6 +1348,11 @@ impl App {
         let sr = Rect::from_min_max(pos2(vb.right() + 4.0, vol.top()), vol.max);
         let top = self.max_volume();
         let (resp, nv) = w::slider(ui, &t, "bar-volume", sr, v / top, false);
+        let said = voice::Slide { name: tr("Volume"), say: &|v| percent((v * 100.0).round()), value: f64::from(v), range: (0.0, f64::from(top)), step: 0.05, moving: false };
+        if let Some(to) = voice::slide(&resp, &said) {
+            self.set_volume((to * 100.0).round() as f32 / 100.0);
+            self.save_settings();
+        }
         if let Some(nv) = nv {
             // Snap to 100% when dragging past it with the boost on, so it's easy to land on.
             let nv = nv * top;
@@ -1388,6 +1436,10 @@ impl App {
     pub(crate) fn seek_bar(&mut self, ui: &mut Ui, r: Rect, pos: f64, dur: f64) {
         let t = self.t;
         let resp = ui.interact(r, ui.scope_id().with("seek"), Sense::click_and_drag());
+        if let Some(to) = seek_slide(&resp, pos, dur) {
+            self.player.seek(to);
+            self.last_timeline = None;
+        }
         w::hover_cursor(ui, &resp);
         let p = ui.painter();
         let k = if dur > 0.0 { (pos / dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
@@ -1438,6 +1490,13 @@ impl App {
             }
         }
     }
+}
+
+/// The place in a song or a chapter as a slider. Where to go, if the arrow keys or a reader moved it.
+pub(crate) fn seek_slide(resp: &egui::Response, pos: f64, dur: f64) -> Option<f64> {
+    let say = |at: f64| format!("{} / {}", clock(at), clock(dur));
+    let said = voice::Slide { name: tr("Position||in a song"), say: &say, value: pos.clamp(0.0, dur.max(0.0)), range: (0.0, dur.max(0.0)), step: 5.0, moving: true };
+    voice::slide(resp, &said).filter(|_| dur > 0.0)
 }
 
 /// From one sidebar item to the next: closer together when the window is low, so all 11 fit.

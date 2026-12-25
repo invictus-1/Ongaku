@@ -2,9 +2,11 @@
 //! in the middle, playlist tabs on the right, a full-width visualizer strip, then big transport
 //! buttons and the waveform seek bar. The scene's horizon sits above the strip.
 
+use ongaku_voice as voice;
 use ongaku_words::{count, fill, tr};
 use std::sync::Arc;
 
+use egui::accesskit::Role;
 use egui::{Pos2, Rect, Sense, Ui, pos2, vec2};
 
 use super::lists::{Columns, Row, Source};
@@ -33,9 +35,16 @@ impl App {
         let tabs = Rect::from_min_max(pos2(top.right() - TABS_W + 50.0 * (1.0 - k), top.top()), top.max);
         let list = Rect::from_min_max(pos2(now.right() + SPACE_4, top.top()), pos2(tabs.left() - SPACE_4, top.bottom()));
 
+        let p = ui.painter().clone();
+        voice::open(&p, Role::Region, if self.book.is_some() { tr("Now reading") } else { tr("Now playing") });
         self.deck_now(ui, now, src);
+        voice::close(&p);
+        voice::open(&p, Role::Main, "");
         self.deck_list(ui, list, src);
+        voice::close(&p);
+        voice::open(&p, Role::TabList, tr("Playlists"));
         self.deck_tabs(ui, tabs, src);
+        voice::close(&p);
         let t = self.t;
         if self.settings.look.strip {
             // A soft dark (or light) band, so the bars show over busy pictures.
@@ -119,6 +128,7 @@ impl App {
         // The title swaps in with the theme's face, in accent ink.
         let (k, seed) = self.swap_in(ui.ctx(), "deck-title", cur.unwrap_or(usize::MAX));
         let shown = motion::fx_text(&title, (k * 1.6).min(1.0), seed);
+        voice::meant(ui.ctx(), &shown, &title, false);
         let mut tp = p.clone();
         tp.multiply_opacity(motion::ease_out(k));
         let trk = w::display(&tp, &t, &shown, 22.0, x, y + 6.0 * (1.0 - motion::ease_out(k)), width, t.p.accent_ink);
@@ -315,6 +325,7 @@ impl App {
                 for (tab, name) in &tabs {
                     let br = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), 36.0));
                     let resp = ui.interact(br, ui.scope_id().with(("deck-tab", format!("{tab:?}"))), Sense::click());
+                    voice::tab(&resp, self.tab == *tab);
                     w::hover_cursor(ui, &resp);
                     tab_button(ui.painter(), src, br, &t, name, self.tab == *tab, resp.hovered());
                     if resp.clicked() {
@@ -366,10 +377,12 @@ impl App {
             let dur = self.status.duration.unwrap_or(0.0);
             let pos = self.seek_drag.map(|f| f as f64 * dur).unwrap_or(self.status.position);
             let p = ui.painter().clone();
+            voice::silent(&p);
             let tl = w::line(&p, &clock(pos), w::mono(12.0), t.p.ink_faint, 60.0);
             let tw = tl.size().x.max(34.0);
             w::put(&p, tl, wave.left(), cy);
             w::put_right(&p, w::line(&p, &clock(dur), w::mono(12.0), t.p.ink_faint, 60.0), wave.right(), cy);
+            voice::close(&p);
             let seek = Rect::from_min_max(pos2(wave.left() + tw + 12.0, wave.top()), pos2(wave.right() - tw - 12.0, wave.bottom()));
             if seek.width() > 60.0 {
                 self.seek_bar(ui, seek, pos, dur);

@@ -13,6 +13,8 @@ mod smart;
 mod stats;
 mod updates;
 mod views;
+#[cfg(test)]
+mod voice_test;
 mod wrapped;
 
 use ongaku_words::{count, fill, tr};
@@ -378,6 +380,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, open: Vec<PathBuf>, selftest: Option<PathBuf>, t0: Instant, ended_badly: bool) -> Self {
         let ctx = cc.egui_ctx.clone();
         crate::perf::mark("App::new begins (window and GL ready)");
+        ctx.add_plugin(ongaku_voice::Voice::default());
         theme::install_fonts(&ctx);
         crate::perf::mark("fonts installed");
         let mut settings = if selftest.is_some() { Settings { volume: 0.0, ..Settings::default() } } else { Settings::load() };
@@ -420,7 +423,9 @@ impl App {
         lists::set_compact(settings.look.compact);
 
         crate::perf::mark("settings and themes read");
-        let player = Player::new().expect("audio engine");
+        // A unit test makes no sound.
+        let backend = if cfg!(test) { ongaku_engine::Backend::Capture(crossbeam_channel::unbounded().0) } else { ongaku_engine::Backend::Wasapi };
+        let player = Player::with_backend(backend).expect("audio engine");
         crate::perf::mark("audio engine started");
         player.set_output(OutputConfig { device: settings.playback.device.clone(), exclusive: settings.playback.exclusive });
         player.set_volume(if selftest.is_some() { 0.0 } else { settings.volume });
@@ -432,7 +437,11 @@ impl App {
         let (mtx, media_rx) = crossbeam_channel::unbounded();
         let (ready_tx, media_ready) = crossbeam_channel::bounded(1);
         let mctx = ctx.clone();
+        // A unit test stays out of Windows' overlay.
         let _ = std::thread::Builder::new().name("ongaku-media".into()).spawn(move || {
+            if cfg!(test) {
+                return;
+            }
             let rctx = mctx.clone();
             if let Ok(m) = MediaControls::new(move |c| {
                 let _ = mtx.send(c);
@@ -2050,6 +2059,22 @@ impl App {
 
     // ---------- the frame ----------
 
+    /// Says what plays once when it changes, wherever the reader is.
+    fn tell_playing(&self, ui: &Ui, win: Rect) {
+        if !ongaku_voice::listening(ui.ctx()) {
+            return;
+        }
+        let text = if let Some(b) = self.book_index() {
+            format!("{}: {}", tr("Now reading"), self.lib.books[b].title)
+        } else if let Some(trk) = self.current().and_then(|c| self.lib.tracks.get(c)) {
+            let by = if trk.artist.is_empty() { String::new() } else { format!(", {}", trk.artist) };
+            format!("{}: {}{by}", tr("Now playing"), trk.title)
+        } else {
+            return;
+        };
+        ongaku_voice::status(ui.painter(), "playing", Rect::from_min_size(win.left_bottom(), egui::Vec2::ZERO), &text);
+    }
+
     fn toast_ui(&mut self, ui: &mut Ui, anchor: egui::Pos2) {
         let t = self.t;
         let Some(toast) = &self.toast else { return };
@@ -2080,6 +2105,7 @@ impl App {
         let g = p.layout(toast.msg.clone(), w::font(13.0), t.p.ink, (room.width() - 24.0 - undo_w).clamp(160.0, 520.0));
         let mut r = Rect::from_center_size(anchor, g.size() + vec2(24.0 + undo_w, 16.0));
         r = r.translate(vec2((room.left() - r.left()).max(0.0) + (room.right() - r.right()).min(0.0), 0.0));
+        ongaku_voice::loud(&p, egui::accesskit::Role::Group, "");
         w::fill(&p, r, &t, t.c.corner_sm, t.p.surface_raised);
         w::edge(&p, r, &t, t.c.corner_sm, egui::Stroke::new(1.0, t.p.line_strong));
         w::put(&p, g, r.left() + 12.0, r.center().y);
@@ -2095,6 +2121,7 @@ impl App {
                 self.undo(u);
             }
         }
+        ongaku_voice::close(&p);
         ui.ctx().request_repaint_after(Duration::from_millis(500));
     }
 }
@@ -2273,6 +2300,7 @@ impl eframe::App for App {
         if self.mini.is_none() {
             self.update_card(ui, win, toast_at);
         }
+        self.tell_playing(ui, win);
         if let Some(s) = self.switch
             && !crate::motion::paint_switch(&ctx, &s, win)
         {

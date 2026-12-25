@@ -2,6 +2,7 @@
 //! worker thread; the slides step on with ← and →, a click, or the dots along the top, and the
 //! last one is a card that can be saved as a picture or turned into a playlist.
 
+use ongaku_voice as voice;
 use ongaku_words::{count, decimal, fill, key, month, month_short, number, percent, sentences, tr, weekday};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -157,6 +158,7 @@ fn years(ui: &Ui, t: &Theme, v: &WrappedView, at: egui::Pos2) -> Option<i32> {
         let g = w::line(p, &yr.to_string(), w::mono(13.0), if here { t.p.on_accent } else { t.p.ink }, 80.0);
         let r = Rect::from_min_size(pos2(x, y - 14.0), vec2(g.size().x + 24.0, 28.0));
         let hit = ui.interact(r, ui.scope_id().with(("wrapped-year", yr)), Sense::click());
+        voice::choice(&hit, here);
         w::hover_cursor(ui, &hit);
         w::fill(p, r, t, t.c.corner_sm, if here { t.p.accent } else if hit.hovered() { t.p.surface_raised } else { t.p.surface_sunken });
         w::put(p, g, r.left() + 12.0, r.center().y);
@@ -360,7 +362,8 @@ impl App {
         }
 
         // Clicking the right of the card goes on, the left goes back. Buttons drawn later win.
-        let card = ui.interact(inner, id.with("card"), Sense::click());
+        // Only for the mouse: the keyboard has the arrow keys, a reader the bars along the top.
+        let card = ui.interact(inner, id.with("card"), Sense::CLICK);
         if card.clicked()
             && let Some(pos) = card.interact_pointer_pos()
         {
@@ -380,6 +383,8 @@ impl App {
         for i in 0..n {
             let r = Rect::from_min_size(pos2(bar.left() + i as f32 * (seg + gap), bar.top()), vec2(seg, bar.height()));
             let hit = ui.interact(r.expand2(vec2(0.0, 8.0)), id.with(("dot", i)), Sense::click());
+            voice::name(&hit, &format!("{} / {n}", i + 1));
+            voice::choice(&hit, i == at);
             w::hover_cursor(ui, &hit);
             if hit.clicked() {
                 self.wrapped_slide = i;
@@ -553,6 +558,7 @@ impl App {
                     let e = faded(&p, r);
                     let art = Rect::from_min_size(pos2(x0 + n as f32 * (side + gap), y + 24.0 * (1.0 - r)), vec2(side, side));
                     let hit = ui.interact(art, id.with(("album", n)), Sense::click());
+                    voice::name(&hit, &self.lib.albums[a].title);
                     w::hover_cursor(ui, &hit);
                     let zoom = 1.0 + 0.04 * motion::hover(&ctx, id.with(("albumh", n)), hit.hovered());
                     self.paint_art_zoom(&ctx, &e, a, art, t.c.corner, zoom);

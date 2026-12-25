@@ -2,7 +2,8 @@
 //! rows mixed in where a view wants them, keyboard selection, the row menu and, in playlists,
 //! drag to reorder.
 
-use ongaku_words::{count, tr};
+use ongaku_voice as voice;
+use ongaku_words::{count, key, tr};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -182,6 +183,8 @@ impl App {
                 let resp = ui.interact(cell, ui.scope_id().with(("sort-head", i)), Sense::click());
                 w::hover_cursor(ui, &resp);
                 let on = self.settings.sort.songs == s;
+                voice::name(&resp, label);
+                voice::pressed(&resp, on);
                 if on || resp.hovered() {
                     color = if on { t.p.ink } else { t.p.ink_muted };
                 }
@@ -191,7 +194,9 @@ impl App {
                     self.save_settings();
                 }
             }
-            let g = w::spaced(&p, &label.to_uppercase(), w::font_sb(11.0), color, 0.88, wd);
+            let big = label.to_uppercase();
+            voice::meant(ui.ctx(), &big, label, false);
+            let g = w::spaced(&p, &big, w::font_sb(11.0), color, 0.88, wd);
             if i == 5 {
                 w::put_right(&p, g, x + wd, head.center().y);
             } else if i == 0 {
@@ -224,6 +229,8 @@ impl App {
         let dragging: Option<usize> = ui.ctx().data(|d| d.get_temp(drag_id));
         let mut drop_at: Option<usize> = None;
         let mut range = (0, 0);
+        let marks = ui.painter().clone();
+        voice::list(&marks, tr(list_name(&rows)), rows.len(), false);
         ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut area = egui::ScrollArea::vertical().id_salt(("rows", id)).auto_shrink(false);
@@ -245,6 +252,13 @@ impl App {
                     let x = |i: usize| xs[i].0 + dx;
                     let cy = rr.center().y;
                     let hovered = resp.hovered();
+                    let songs = matches!(rows[row], Row::Track(_));
+                    voice::row(&resp, row, songs.then_some(sel == Some(row)));
+                    if sel == Some(row) {
+                        voice::here(ui.ctx(), resp.id);
+                    }
+                    // A reader has no double click: its first press chooses a song, as a click does, the next one plays it.
+                    let again = voice::asked(&resp) && (sel == Some(row) || !songs);
                     match rows[row] {
                         Row::Album(a) => {
                             let al = &self.lib.albums[a];
@@ -255,7 +269,7 @@ impl App {
                             w::put(p, sub, trk.right() + 8.0, cy + 2.0);
                             w::put_right(p, w::line(p, &clock(al.duration), w::mono(12.0), t.p.ink_faint, 80.0), x(5) + xs[5].1, cy + 2.0);
                             p.line_segment([pos2(rr.left(), rr.bottom() - 4.0), pos2(rr.right(), rr.bottom() - 4.0)], egui::Stroke::new(1.0, t.p.line));
-                            if resp.double_clicked() {
+                            if resp.double_clicked() || again {
                                 acts.push(Act::PlayAlbum(a));
                             }
                         }
@@ -275,7 +289,7 @@ impl App {
                                 acts.push(Act::OpenFolder(f));
                             }
                             let path = fo.path.clone();
-                            resp.context_menu(|ui| {
+                            voice::menu(&resp).show(|ui| {
                                 if ui.button(tr("Show in Explorer")).clicked() {
                                     acts.push(Act::Reveal(path.clone()));
                                     ui.close();
@@ -348,6 +362,7 @@ impl App {
                             let num = Rect::from_min_size(pos2(x(0), rr.top()), vec2(xs[0].1, row_h()));
                             if hovered && dragging.is_none() {
                                 let r = ui.interact(Rect::from_center_size(num.center(), vec2(32.0, 32.0)), ui.scope_id().with(("rowplay", id, row)), Sense::click());
+                                voice::name(&r, if is_cur && playing { tr("Pause") } else { tr("Play") });
                                 self.icons.paint(ui.ctx(), ui.painter(), if is_cur && playing { "pause" } else { "play" }, r.rect, 16.0, if r.hovered() { t.p.ink } else { t.p.ink_muted });
                                 if r.clicked() {
                                     acts.push(Act::Play(row));
@@ -357,7 +372,13 @@ impl App {
                             } else {
                                 let n = if matches!(source, Source::Library) && matches!(self.view, View::Album(_)) && trk.number > 0 { trk.number as usize } else { row + 1 - heads };
                                 let g = w::line(ui.painter(), &n.to_string(), w::mono(12.0), t.p.ink_faint, xs[0].1);
+                                // A reader says itself which one it is.
+                                voice::hidden(ui.painter());
                                 w::put(ui.painter(), g, num.left() + 8.0, cy);
+                                voice::close(ui.painter());
+                            }
+                            if is_cur {
+                                voice::also(&resp, tr("Now playing"));
                             }
                             let p = ui.painter();
                             let title_c = if is_cur { t.p.accent_ink } else { t.p.ink };
@@ -372,6 +393,8 @@ impl App {
                             if (hovered || liked) && dragging.is_none() {
                                 let lr = Rect::from_center_size(pos2(x(6) + 16.0, cy), vec2(32.0, 32.0));
                                 let r = ui.interact(lr, ui.scope_id().with(("like", id, row)), Sense::click());
+                                voice::name(&r, tr("Liked||songs you like"));
+                                voice::pressed(&r, liked);
                                 let c = if liked { t.p.accent_ink } else if r.hovered() { t.p.ink } else { t.p.ink_muted };
                                 self.icons.paint(ui.ctx(), ui.painter(), if liked { "heart-filled" } else { "heart" }, lr, 16.0, c);
                                 if r.clicked() {
@@ -394,19 +417,20 @@ impl App {
                                     drop_at = Some(to);
                                 }
                             }
-                            if resp.double_clicked() {
+                            if resp.double_clicked() || again {
                                 acts.push(Act::Play(row));
                             } else if resp.clicked() {
                                 acts.push(Act::Select(row));
                             }
                             let (path, album, artist) = (trk.path.clone(), trk.album_index, trk.credited().clone());
-                            resp.context_menu(|ui| row_menu(ui, ti, row, source, &path, album, &artist, &playlists, &mut acts));
+                            voice::menu(&resp).show(|ui| row_menu(ui, ti, row, source, &path, album, &artist, &playlists, &mut acts));
                         }
                     }
                 }
                 ui.set_opacity(opacity);
             });
         });
+        voice::close(&marks);
         // A drag that ends anywhere ends; over a row it moves the item.
         if let Some(from) = dragging
             && ui.ctx().input(|i| i.pointer.any_released())
@@ -533,6 +557,17 @@ impl App {
             }
             Source::Library => {}
         }
+    }
+}
+
+/// What a list holds, for a reader.
+fn list_name(rows: &[Row]) -> &'static str {
+    match rows.iter().find(|r| !matches!(r, Row::Album(_))).or(rows.first()) {
+        Some(Row::Album(_)) => key("Albums"),
+        Some(Row::Folder(_)) => key("Folders"),
+        Some(Row::Artist(_)) => key("Artists"),
+        Some(Row::Playlist(_)) => key("Playlists"),
+        Some(Row::Track(_)) | None => key("Songs"),
     }
 }
 

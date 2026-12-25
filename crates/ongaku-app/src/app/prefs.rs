@@ -1,6 +1,8 @@
 //! Settings: Appearance, Playback, Equalizer, Audiobooks, Keys, Library, Updates and Problems. Every change applies
 //! in the next frame and is saved at once; nothing needs a restart.
 
+use ongaku_voice as voice;
+use egui::accesskit::Role;
 use ongaku_words::{decimal, fill, key, percent, sentences, tr};
 use egui::{Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use ongaku_engine::{EQ_RANGE, OutputConfig};
@@ -98,6 +100,8 @@ impl App {
                     6 => self.prefs_updates(ui),
                     _ => self.prefs_problems(ui),
                 }
+                // A row's name is only for what is in the row.
+                voice::named(ui.ctx());
                 ui.add_space(SPACE_4);
             });
         });
@@ -184,6 +188,7 @@ impl App {
         let h = h - h.min(ROW) + row;
         let (r, _) = ui.allocate_exact_size(vec2(wide, h + if under { 44.0 } else { 0.0 }), Sense::hover());
         let p = ui.painter();
+        voice::about(ui.ctx(), label);
         let lg = w::line(p, label, w::font_sb(14.0), t.p.ink, text_w);
         let dg = p.layout(desc.to_string(), w::font(12.0), t.p.ink_muted, text_w);
         let total = lg.size().y + if desc.is_empty() { 0.0 } else { 4.0 + dg.size().y };
@@ -221,12 +226,13 @@ impl App {
     /// A drop-down of `options` placed in `r`; returns the index picked.
     fn dropdown(&mut self, ui: &mut Ui, id: &str, r: Rect, options: &[String], value: usize) -> Option<usize> {
         let mut pick = None;
+        let name = voice::named(ui.ctx());
         // On the row, which has its height already: what follows stays below the row.
         let mut child = ui.new_child(UiBuilder::new().max_rect(r).id_salt(id));
         let ui = &mut child;
         {
             ui.spacing_mut().interact_size.y = r.height();
-            egui::ComboBox::from_id_salt(id)
+            let shown = egui::ComboBox::from_id_salt(id)
                 .width(r.width())
                 .selected_text(egui::RichText::new(options.get(value).cloned().unwrap_or_default()).font(w::font(13.0)))
                 .show_ui(ui, |ui| {
@@ -236,6 +242,7 @@ impl App {
                         }
                     }
                 });
+            voice::name(&shown.response, &name);
         }
         pick
     }
@@ -260,6 +267,9 @@ impl App {
                 let th = &themes[i];
                 let r = Rect::from_min_size(pos2(area.left() + (n % cols) as f32 * (176.0 + SPACE_2), area.top() + (n / cols) as f32 * (52.0 + SPACE_2)), vec2(176.0, 52.0));
                 let resp = ui.interact(r, ui.scope_id().with(("theme-card", th.id)), Sense::click());
+                voice::choice(&resp, th.index == self.base.index);
+                // The sign in its corner is only drawn.
+                voice::name(&resp, th.name);
                 w::hover_cursor(ui, &resp);
                 let p = ui.painter();
                 p.rect_filled(r, t.c.corner_sm, th.p.surface);
@@ -356,6 +366,8 @@ impl App {
             let col = theme::rgb(*c);
             let cr = Rect::from_center_size(pos2(x + 12.0, cy), vec2(24.0, 24.0));
             let resp = ui.interact(cr, ui.scope_id().with(("accent", i)), Sense::click());
+            voice::name(&resp, &format!("{} {}", tr("Accent"), theme::hex(col)));
+            voice::choice(&resp, current.is_some_and(|a| a.to_opaque() == col));
             w::hover_cursor(ui, &resp);
             let p = ui.painter();
             p.circle_filled(cr.center(), 10.0, col);
@@ -382,6 +394,7 @@ impl App {
         }
         let edit = egui::TextEdit::singleline(&mut self.prefs.accent_text).id(aid).frame(egui::Frame::NONE).font(w::mono(13.0)).text_color(t.p.ink).char_limit(9);
         let resp = ui.put(er.shrink2(vec2(8.0, 6.0)), edit);
+        voice::name(&resp, &voice::named(ui.ctx()));
         // Only a colour that was typed: clicking in and out again picks nothing.
         let was = self.settings.look.accent.clone().unwrap_or_else(|| theme::hex(self.base.p.accent));
         if resp.lost_focus() && self.prefs.accent_text.trim().eq_ignore_ascii_case(&was) {
@@ -405,7 +418,9 @@ impl App {
         }
         if let Some(e) = &self.prefs.accent_error {
             let g = p.layout(e.clone(), w::font(12.0), t.p.danger, 520.0);
+            voice::loud(p, Role::Group, "");
             p.galley(pos2(r.left() - 220.0, cy + 22.0), g, t.p.danger);
+            voice::close(p);
         }
     }
 
@@ -631,14 +646,18 @@ impl App {
         let preset = EQ_PRESETS.iter().position(|(_, g)| g.iter().zip(&bands).all(|(a, b)| (a - b).abs() < 0.01)).unwrap_or(usize::MAX);
         let names: Vec<&str> = EQ_PRESETS.iter().map(|p| tr(p.0)).collect();
         let sr = Rect::from_min_size(pos2(head.left() + 130.0, head.top()), vec2((head.width() - 130.0 - 100.0).min(320.0), 36.0));
+        voice::about(ui.ctx(), tr("Equalizer"));
         if let Some(i) = w::segmented(ui, &t, "eq-preset", sr, &names, preset) {
             self.settings.playback.bands = EQ_PRESETS[i].1;
             self.settings.playback.eq = true;
         }
         let trk = Rect::from_min_size(pos2(head.right() - 84.0, head.top()), vec2(44.0, 36.0));
+        voice::about(ui.ctx(), tr("Equalizer"));
         if w::toggle(ui, &t, "eq-on", trk, on, t.p.accent, t.p.on_accent) {
             self.settings.playback.eq = !on;
         }
+        // The switch and the bands say what these words do.
+        voice::silent(&p);
         w::put(&p, w::line(&p, tr("On||glow, equalizer"), w::font(13.0), t.p.ink_muted, 40.0), trk.right() + 6.0, trk.center().y);
 
         // .og-eq-field: the scale, ten bands and the curve through them.
@@ -656,6 +675,7 @@ impl App {
         for i in 0..10 {
             let cx = inner.left() + 48.0 + band_w * (i as f32 + 0.5);
             let sr = Rect::from_center_size(pos2(cx, inner.top() + slide_h / 2.0), vec2(20.0, slide_h));
+            voice::about(ui.ctx(), &format!("{} Hz", EQ_LABELS[i]));
             if let Some(v) = w::vslider(ui, &t, &format!("eq-{i}"), sr, bands[i], EQ_RANGE, on) {
                 self.settings.playback.bands[i] = v;
                 self.settings.playback.eq = true;
@@ -664,6 +684,7 @@ impl App {
             let track_h = slide_h - 14.0;
             pts.push(pos2(cx, sr.center().y - bands[i] / EQ_RANGE * track_h / 2.0));
         }
+        voice::close(&p);
         let curve: Vec<egui::Pos2> = smooth(&pts);
         p.add(egui::Shape::line(curve, Stroke::new(2.0, alpha(t.p.accent, if on { 0.6 } else { 0.3 }))));
 
@@ -791,6 +812,7 @@ impl App {
                     }
                 };
                 w::put(p, w::line(p, &text, w::mono(12.0), color, col - 16.0), kr.left() + 10.0, kr.center().y);
+                voice::name(&resp, &format!("{label}, {}: {text}", if global { tr("Everywhere") } else { tr("In Ongaku") }));
                 let resp = resp.on_hover_text(tr("Click, then press the keys. Backspace clears, Esc cancels."));
                 if resp.clicked() {
                     self.prefs.capture = if recording { None } else { Some((*id, global)) };

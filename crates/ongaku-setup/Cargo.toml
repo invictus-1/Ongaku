@@ -12,13 +12,18 @@ path = "src/main.rs"
 
 [dependencies]
 ongaku-problems = { path = "../ongaku-problems" }
+ongaku-voice = { path = "../ongaku-voice" }
 ongaku-words = { path = "../ongaku-words" }
-eframe = { version = "0.37.0", default-features = false, features = ["glow"] }
+eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "glow"] }
 egui = "0.37.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.18"
 miniz_oxide = "0.8"
 raw-window-handle = "0.6"
+
+[dev-dependencies]
+ongaku-voice = { path = "../ongaku-voice", features = ["test"] }
+ongaku-words = { path = "../ongaku-words", features = ["test"] }
 
 [build-dependencies]
 miniz_oxide = "0.8"

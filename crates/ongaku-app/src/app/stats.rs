@@ -4,6 +4,8 @@
 //! time can be totalled by hour, day, month and year in local time. A song counts as played
 //! once it has been heard for 30 seconds (half of a shorter one); seeking past it doesn't count.
 
+use ongaku_voice as voice;
+use egui::accesskit::Role;
 use ongaku_words::{count, fill, month, month_short, percent, tr, weekday, weekday_short};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -333,6 +335,7 @@ impl App {
                 let tw = (wd - 4.0 * gap) / 5.0;
                 for (i, label) in [tr("This hour"), tr("Today"), tr("This month"), tr("This year"), tr("All time")].iter().enumerate() {
                     let r = Rect::from_min_size(pos2(x0 + i as f32 * (tw + gap), y), vec2(tw, 112.0));
+                    voice::open(&p, Role::Group, label);
                     w::glass(&p, src, r, &t, t.c.corner, true);
                     w::overline(&p, &t, label, r.left() + 16.0, r.top() + 22.0);
                     w::display_fit(&p, &t, &span(s.music[i]), 28.0, 16.0, r.left() + 16.0, r.top() + 38.0, tw - 32.0, if i == 4 { t.p.accent_ink } else { t.p.ink });
@@ -340,12 +343,14 @@ impl App {
                     let g = [12.0, 11.0, 10.0].map(|size| w::line(&p, &plays, w::font(size), t.p.ink_muted, tw - 32.0));
                     let g = g.iter().find(|g| !g.elided).unwrap_or(&g[2]).clone();
                     w::put(&p, g, r.left() + 16.0, r.bottom() - 18.0);
+                    voice::close(&p);
                 }
                 y += 112.0 + 24.0;
 
                 // Most played songs, then the artists and albums heard longest.
                 let lw = (wd * 0.56).floor();
                 let left = Rect::from_min_size(pos2(x0, y), vec2(lw, lists_h));
+                voice::open(&p, Role::Group, tr("Most played"));
                 w::glass(&p, src, left, &t, t.c.corner, true);
                 w::overline(&p, &t, tr("Most played"), left.left() + 16.0, left.top() + 24.0);
                 if v.top_songs.is_empty() {
@@ -376,10 +381,12 @@ impl App {
                     w::put(&p, w::line(&p, &trk.title, w::font_sb(14.0), t.p.ink, text_w), row.left() + 44.0, cy - 8.0);
                     w::put(&p, w::line(&p, trk.credited(), w::font(12.0), t.p.ink_muted, text_w), row.left() + 44.0, cy + 9.0);
                 }
+                voice::close(&p);
                 let rw = wd - lw - gap;
                 let half = (lists_h - gap) / 2.0;
                 for (n, title) in [tr("Top artists"), tr("Top albums")].iter().enumerate() {
                     let r = Rect::from_min_size(pos2(x0 + lw + gap, y + n as f32 * (half + gap)), vec2(rw, half));
+                    voice::open(&p, Role::Group, title);
                     w::glass(&p, src, r, &t, t.c.corner, true);
                     w::overline(&p, &t, title, r.left() + 16.0, r.top() + 24.0);
                     let rows: Vec<(String, f64)> = if n == 0 {
@@ -404,6 +411,7 @@ impl App {
                         p.rect_filled(track, 2.0, t.p.surface_sunken);
                         p.rect_filled(Rect::from_min_size(track.min, vec2((bar_w * (*secs / top) as f32).max(4.0), 4.0)), 2.0, t.p.accent);
                     }
+                    voice::close(&p);
                 }
                 y += lists_h + 24.0;
 
@@ -449,6 +457,7 @@ impl App {
                 let fw = (wd - (facts_in - 1) as f32 * gap) / facts_in as f32;
                 for (i, (label, value, note)) in facts.iter().enumerate() {
                     let r = Rect::from_min_size(pos2(x0 + (i % facts_in) as f32 * (fw + gap), y + (i / facts_in) as f32 * (104.0 + gap)), vec2(fw, 104.0));
+                    voice::open(&p, Role::Group, label);
                     w::glass(&p, src, r, &t, t.c.corner, true);
                     w::overline(&p, &t, label, r.left() + 16.0, r.top() + 22.0);
                     let color = if i == 5 { t.p.book_ink } else { t.p.ink };
@@ -461,6 +470,7 @@ impl App {
                     } else {
                         w::put(&p, g, r.left() + 16.0, r.bottom() - 18.0);
                     }
+                    voice::close(&p);
                 }
                 y += facts_h;
 
@@ -506,6 +516,7 @@ impl App {
 /// theme's accent), thin bars with rounded tops on a quiet baseline, a hover note on each.
 #[allow(clippy::too_many_arguments)]
 fn bar_chart(ui: &Ui, p: &egui::Painter, t: &crate::theme::Theme, src: GlassSource, r: Rect, title: &str, bars: &[(String, String, f64)], id: &str) {
+    voice::open(p, Role::Group, title);
     w::glass(p, src, r, t, t.c.corner, true);
     w::overline(p, t, title, r.left() + 16.0, r.top() + 24.0);
     let plot = Rect::from_min_max(pos2(r.left() + 16.0, r.top() + 48.0), pos2(r.right() - 16.0, r.bottom() - 30.0));
@@ -517,6 +528,7 @@ fn bar_chart(ui: &Ui, p: &egui::Painter, t: &crate::theme::Theme, src: GlassSour
     let n = bars.len().max(1) as f32;
     let slot = plot.width() / n;
     let bw = (slot - 2.0).clamp(2.0, 28.0);
+    voice::silent(p);
     for (i, (label, tip, v)) in bars.iter().enumerate() {
         let cx = plot.left() + (i as f32 + 0.5) * slot;
         let col = Rect::from_min_max(pos2(cx - slot / 2.0, plot.top()), pos2(cx + slot / 2.0, plot.bottom() + 24.0));
@@ -528,6 +540,7 @@ fn bar_chart(ui: &Ui, p: &egui::Painter, t: &crate::theme::Theme, src: GlassSour
             let rad = (bw / 2.0).min(4.0) as u8;
             p.rect_filled(bar, CornerRadius { nw: rad, ne: rad, sw: 0, se: 0 }, if hot { t.p.accent_ink } else { t.p.accent });
         }
+        voice::say(p, col, tip, false);
         if hot {
             resp.on_hover_text(tip);
         }
@@ -537,6 +550,8 @@ fn bar_chart(ui: &Ui, p: &egui::Painter, t: &crate::theme::Theme, src: GlassSour
             w::put(p, g, (cx - gw / 2.0).max(plot.left() - 4.0), plot.bottom() + 14.0);
         }
     }
+    voice::close(p);
+    voice::close(p);
 }
 
 #[cfg(test)]

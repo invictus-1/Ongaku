@@ -5,8 +5,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
+use ongaku_voice as voice;
 use ongaku_words::{fill, percent, tr};
+use egui::accesskit::Role;
 use egui::{Color32, Key, Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, Ui, pos2, vec2};
+
+#[cfg(test)]
+#[path = "voice_test.rs"]
+mod voice_test;
 
 use crate::install::{self, Installed, Options, Places, Shared};
 use crate::look::{self, INK, MUTED, FAINT, SUN, WARM, alpha, clamp01, ease_back, ease_out, mix};
@@ -88,6 +94,7 @@ fn explain(p: &egui::Painter, text: &str, a: f32, cx: f32, hz: f32) {
 
 impl Setup {
     pub fn new(cc: &eframe::CreationContext, mode: Mode, places: Places, selftest: Option<PathBuf>) -> Setup {
+        cc.egui_ctx.add_plugin(voice::Voice::default());
         look::install_fonts(&cc.egui_ctx);
         let mut v = egui::Visuals::dark();
         v.panel_fill = Color32::TRANSPARENT;
@@ -142,7 +149,11 @@ impl Setup {
             t.payload_len = e.len() as u64;
         }
         let j = job.clone();
+        // A unit test installs and removes nothing.
         std::thread::spawn(move || {
+            if cfg!(test) {
+                return;
+            }
             let r = match mode {
                 Mode::Install => install::install(&places, opts, exe, &j),
                 Mode::Uninstall => install::uninstall(&places, data, &j),
@@ -201,6 +212,11 @@ impl Setup {
     }
 }
 
+/// Enter does the screen's main thing, unless the keyboard is on another control: then it presses that one.
+fn enter_here(ui: &Ui) -> bool {
+    ui.input(|i| i.key_pressed(Key::Enter)) && ui.memory(|m| m.focused().is_none())
+}
+
 /// "0.2.0" as numbers.
 fn version(v: &str) -> (u32, u32, u32) {
     let mut p = v.trim().trim_start_matches('v').split('.').map(|x| x.parse().unwrap_or(0));
@@ -223,7 +239,7 @@ impl eframe::App for Setup {
 
         let full = ui.max_rect();
         // The whole window drags it (buttons drawn later sit on top).
-        let bg = ui.interact(full, ui.scope_id().with("drag"), Sense::click_and_drag());
+        let bg = ui.interact(full, ui.scope_id().with("drag"), Sense::CLICK | Sense::DRAG);
         if bg.drag_started() {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
@@ -269,6 +285,18 @@ impl eframe::App for Setup {
         let first = self.since <= self.intro_at + 0.01;
         let st = if first { t - 0.9 } else { now - self.since };
         let screen = self.screen.clone();
+        // What happens by itself is said once.
+        let news = match (&screen, self.mode, &self.existing) {
+            (Screen::Working, Mode::Uninstall, _) => tr("Removing Ongaku"),
+            (Screen::Working, _, Some(_)) => tr("Updating Ongaku"),
+            (Screen::Working, ..) => tr("Installing Ongaku"),
+            (Screen::Done, Mode::Uninstall, _) => tr("Ongaku has been removed"),
+            (Screen::Done, ..) => tr("Ongaku is ready"),
+            _ => "",
+        };
+        if !news.is_empty() {
+            voice::status(&p, "news", Rect::from_min_size(full.left_bottom(), egui::Vec2::ZERO), news);
+        }
         match screen {
             Screen::Welcome => self.welcome(ui, full, st),
             Screen::Options => self.options(ui, full, st),
@@ -340,6 +368,7 @@ impl Setup {
         for (i, what) in ["close", "min"].iter().enumerate() {
             let r = Rect::from_min_size(pos2(full.right() - 46.0 * (i as f32 + 1.0), full.top()), vec2(46.0, 34.0));
             let resp = ui.interact(r, ui.scope_id().with(("window", what)), Sense::click());
+            voice::name(&resp, if *what == "close" { tr("Close") } else { tr("Minimize") });
             let hov = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && !(busy && *what == "close"), 0.12);
             let bg = if *what == "close" { Color32::from_rgb(0xC4, 0x2B, 0x1C) } else { INK };
             p.rect_filled(r, 0.0, alpha(bg, if *what == "close" { 0.9 * hov } else { 0.10 * hov }));
@@ -383,7 +412,7 @@ impl Setup {
                 let a = ease_out((st - 0.45) / 0.5);
                 look::text_c(&p, &sub, look::font(15.0), alpha(MUTED, a), cx, hz + 92.0, 560.0);
                 let b = (st - 0.6) / 0.55;
-                let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                let enter = enter_here(ui);
                 if self.button(ui, "go", pos2(cx, hz + 148.0), 188.0, action, true, b) || (enter && b > 1.0) {
                     self.start();
                 }
@@ -465,6 +494,8 @@ impl Setup {
         }
         // The bar, with a glowing head.
         let bar = Rect::from_center_size(pos2(cx, hz + 118.0), vec2(400.0, 6.0));
+        voice::progress(&p, bar, title, self.shown);
+        voice::silent(&p);
         p.rect_filled(bar, 3.0, alpha(INK, 0.10 * a));
         let w = bar.width() * self.shown;
         if w > 1.0 {
@@ -475,6 +506,7 @@ impl Setup {
         }
         let pc = p.layout_no_wrap(percent(self.shown as f64 * 100.0), look::mono(12.0), alpha(FAINT, a));
         p.galley(pos2(cx - pc.size().x / 2.0, hz + 132.0), pc, Color32::PLACEHOLDER);
+        voice::close(&p);
         // A little visualizer dancing along the bottom.
         let n = 44;
         let base = full.bottom() - 22.0;
@@ -503,7 +535,7 @@ impl Setup {
                 if self.button(ui, "close", pos2(cx - 100.0, hz + 150.0), 176.0, tr("Close"), false, b) {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                let enter = enter_here(ui);
                 if self.button(ui, "open", pos2(cx + 100.0, hz + 150.0), 176.0, tr("Open Ongaku"), true, b - 0.1) || (enter && b > 1.0 && self.test.is_none()) {
                     match install::launch(&self.places) {
                         Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
@@ -532,6 +564,7 @@ impl Setup {
         let p = ui.painter().clone();
         let cx = full.center().x;
         let hz = look::horizon(full);
+        voice::loud(&p, Role::Group, "");
         look::title(&p, &[(tr("That didn't work"), fit(&p, tr("That didn't work"), look::display, 34.0, 700.0), INK)], cx, hz + 44.0, st * 1.2);
         let a = ease_out((st - 0.3) / 0.5);
         let long = room(e) > 200;
@@ -540,6 +573,7 @@ impl Setup {
         } else {
             look::text_c(&p, e, look::font(14.5), alpha(MUTED, a), cx, hz + 92.0, 560.0);
         }
+        voice::close(&p);
         let by = hz + if long { 184.0 } else { 160.0 };
         let b = (st - 0.45) / 0.5;
         if self.button(ui, "close", pos2(cx - 100.0, by), 176.0, tr("Close"), false, b) {
@@ -561,6 +595,10 @@ impl Setup {
         let rise = ease_back(appear);
         let r = Rect::from_center_size(center + vec2(0.0, (1.0 - rise) * 14.0), vec2(w, 44.0));
         let resp = ui.interact(r, ui.scope_id().with(id), Sense::click());
+        // A new screen has a reader start on the button that changes nothing.
+        if ["keep", "back", "close"].contains(&id) {
+            voice::first(&resp);
+        }
         let hov = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.15);
         let down = resp.is_pointer_button_down_on();
         let rr = if down { Rect::from_center_size(r.center(), r.size() * 0.97) } else { r.translate(vec2(0.0, -1.5 * hov)) };
@@ -621,6 +659,7 @@ impl Setup {
         if resp.clicked() && a > 0.6 {
             *on = !*on;
         }
+        voice::switch(&resp, label, *on);
         let k = ui.ctx().animate_bool_with_time(resp.id, *on, 0.18);
         let hov = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
         let p = ui.painter();

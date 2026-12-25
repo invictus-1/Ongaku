@@ -47,6 +47,27 @@ pub fn data_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map(|a| PathBuf::from(a).join("Ongaku")).unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// The data folder of the unit tests: one for all of them, away from the real one.
+#[cfg(test)]
+pub fn test_data() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        // The one of the last run goes first, unless another run is still in it.
+        let mut dir = std::env::temp_dir().join("ongaku-tests");
+        if dir.exists() && std::fs::remove_dir_all(&dir).is_err() {
+            dir = std::env::temp_dir().join(format!("ongaku-tests-{}", std::process::id()));
+        }
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        // The only place that sets it, before anything in a test asks for it.
+        unsafe {
+            std::env::set_var("ONGAKU_DATA", dir.join("data"));
+            std::env::set_var("ONGAKU_AIMP_DIR", dir.join("none"));
+        }
+        dir
+    })
+    .clone()
+}
+
 /// Deletes a library and its journal.
 fn remove_library(file: &Path) {
     for end in ["", "-wal", "-shm"] {

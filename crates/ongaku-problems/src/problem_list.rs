@@ -14,7 +14,7 @@ pub const FILES: &[&str] = &[
     "keys.rs", "lib.rs", "library.rs", "licences.rs", "lists.rs", "lyrics.rs", "main.rs", "mini.rs", "motion.rs", "moved.rs", "net.rs",
     "output.rs", "perf.rs", "player.rs", "prefs.rs", "problem_list.rs", "problem_page.rs", "problems.rs", "problems_test.rs",
     "sampler.rs", "scene.rs", "settings.rs", "shell.rs", "single.rs", "smart.rs", "source.rs", "stats.rs", "store.rs",
-    "stretch.rs", "taskbar.rs", "theme.rs", "titlebar.rs", "ui.rs", "update.rs", "updates.rs", "views.rs", "viz.rs",
+    "stretch.rs", "taskbar.rs", "theme.rs", "titlebar.rs", "ui.rs", "update.rs", "updates.rs", "views.rs", "viz.rs", "voice_test.rs",
     "watch.rs", "wrapped.rs",
 ];
 #[cfg(test)]

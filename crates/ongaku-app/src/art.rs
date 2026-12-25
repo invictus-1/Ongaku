@@ -493,8 +493,7 @@ mod tests {
         let (with, without) = (dir.join("with"), dir.join("without"));
         std::fs::create_dir_all(&with).unwrap();
         std::fs::create_dir_all(&without).unwrap();
-        // The only test that touches the data folder, so setting it here races nothing.
-        unsafe { std::env::set_var("ONGAKU_DATA", dir.join("data")) };
+        crate::store::test_data();
         std::fs::create_dir_all(cache_dir()).unwrap();
         image::RgbImage::from_pixel(1200, 1200, image::Rgb([255, 107, 87])).save(with.join("folder.jpg")).unwrap();
         let (song, other) = (with.join("01.flac"), without.join("01.flac"));

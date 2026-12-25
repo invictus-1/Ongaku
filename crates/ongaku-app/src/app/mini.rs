@@ -175,7 +175,7 @@ impl App {
         flat.c.chamfer = 0.0;
         w::glass(&p, src, win, &flat, 0.0, false);
         // Dragging anywhere that isn't a control moves the window.
-        let bg = ui.interact(win, ui.scope_id().with("mini-drag"), Sense::click_and_drag());
+        let bg = ui.interact(win, ui.scope_id().with("mini-drag"), Sense::CLICK | Sense::DRAG);
         if bg.drag_started() {
             ctx.send_viewport_cmd(ViewportCommand::StartDrag);
         }
@@ -228,6 +228,12 @@ impl App {
         let line = Rect::from_min_max(pos2(win.left(), win.bottom() - 6.0), win.max);
         let resp = ui.interact(line.expand2(vec2(0.0, 4.0)), ui.scope_id().with("mini-seek"), Sense::click_and_drag());
         w::hover_cursor(ui, &resp);
+        if let Some(to) = super::views::seek_slide(&resp, pos, dur) {
+            match self.book_index() {
+                Some(b) => self.book_seek(b, to, true),
+                None => self.player.seek(to),
+            }
+        }
         p.rect_filled(line, 0.0, t.p.surface_sunken);
         let k = if dur > 0.0 { (pos / dur).clamp(0.0, 1.0) as f32 } else { 0.0 };
         let tone = if self.book.is_some() { t.p.book } else { t.p.accent };

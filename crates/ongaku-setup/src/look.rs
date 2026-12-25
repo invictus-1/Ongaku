@@ -158,6 +158,10 @@ pub fn title(p: &Painter, parts: &[(&str, FontId, Color32)], cx: f32, cy: f32, t
     let gs: Vec<Arc<Galley>> = chars.iter().map(|(ch, f, c)| p.layout_no_wrap(ch.to_string(), f.clone(), *c)).collect();
     let width: f32 = gs.iter().map(|g| g.size().x).sum();
     let mut x = cx - width / 2.0;
+    // Painted letter by letter, said as one.
+    let whole: String = parts.iter().map(|part| part.0).collect();
+    ongaku_voice::say(p, Rect::from_center_size(pos2(cx, cy), vec2(width, gs.iter().map(|g| g.size().y).fold(0.0, f32::max))), &whole, true);
+    ongaku_voice::silent(p);
     for (i, g) in gs.into_iter().enumerate() {
         let k = ease_out((t - i as f32 * 0.045) / 0.5);
         let w = g.size().x;
@@ -167,6 +171,7 @@ pub fn title(p: &Painter, parts: &[(&str, FontId, Color32)], cx: f32, cy: f32, t
         }
         x += w;
     }
+    ongaku_voice::close(p);
 }
 
 // ---------- shapes ----------

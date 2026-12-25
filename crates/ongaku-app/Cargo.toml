@@ -14,8 +14,9 @@ path = "src/main.rs"
 ongaku-engine = { path = "../ongaku-engine" }
 ongaku-media = { path = "../ongaku-media" }
 ongaku-problems = { path = "../ongaku-problems" }
+ongaku-voice = { path = "../ongaku-voice" }
 ongaku-words = { path = "../ongaku-words" }
-eframe = { version = "0.37.0", default-features = false, features = ["glow", "clipboard"] }
+eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "glow", "clipboard"] }
 egui = "0.37.0"
 resvg = { version = "0.48", default-features = false, features = ["text"] }
 lofty = "0.22.4"
@@ -32,6 +33,7 @@ raw-window-handle = "0.6"
 minisign-verify = "0.2"
 
 [dev-dependencies]
+ongaku-voice = { path = "../ongaku-voice", features = ["test"] }
 ongaku-words = { path = "../ongaku-words", features = ["test"] }
 
 [build-dependencies]

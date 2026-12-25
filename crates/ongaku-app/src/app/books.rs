@@ -2,6 +2,8 @@
 //! its speed and its bookmarks; the sleep timer; the Audiobooks and Bookmarks pages; the player
 //! bar's book mode. Everything here is book-toned and set in the serif.
 
+use ongaku_voice as voice;
+use egui::accesskit::Role;
 use ongaku_words::{count, fill, key, tr};
 use std::time::{Duration, Instant};
 
@@ -648,6 +650,8 @@ impl App {
         let p = ui.painter().clone();
         let (mut x, mut cy) = (x0, cy);
         let mut out = None;
+        let group = voice::named(ui.ctx());
+        voice::open(&p, Role::RadioGroup, &group);
         for (i, label) in labels.iter().enumerate() {
             let on = sel == Some(i);
             let g = w::line(&p, label, if on { w::font_sb(12.0) } else { w::font(12.0) }, t.p.ink, 200.0);
@@ -656,6 +660,11 @@ impl App {
             }
             let r = Rect::from_min_size(pos2(x, cy - 14.0), vec2(g.size().x + 20.0, 28.0));
             let resp = ui.interact(r, ui.scope_id().with((id, i)), Sense::click());
+            if ["−", "+"].contains(&label.as_str()) {
+                voice::name(&resp, &format!("{group} {label}"));
+            } else {
+                voice::choice(&resp, on);
+            }
             w::hover_cursor(ui, &resp);
             let radius = pill(&t, 28.0);
             if on {
@@ -671,6 +680,7 @@ impl App {
             }
             x = r.right() + 4.0;
         }
+        voice::close(&p);
         (out, pos2(x - 4.0, cy))
     }
 
@@ -690,6 +700,7 @@ impl App {
         let gw = g.size().x;
         w::put(p, g, r.center().x - gw / 2.0, r.center().y + size * 0.06);
         let hint = if fwd { count("Forward {n} seconds", secs as u64, &[]) } else { count("Back {n} seconds", secs as u64, &[]) };
+        voice::name(&resp, &hint);
         resp.on_hover_text(hint).clicked()
     }
 
@@ -700,6 +711,9 @@ impl App {
         let t = self.t;
         let span = (hi - lo).max(0.001);
         let resp = ui.interact(r, ui.scope_id().with(("book-seek", id)), Sense::click_and_drag());
+        if let Some(to) = super::views::seek_slide(&resp, pos - lo, hi - lo) {
+            self.book_seek(b, lo + to, true);
+        }
         w::hover_cursor(ui, &resp);
         let shown = match self.book_drag {
             Some((d, f)) if d == id => lo + f as f64 * span,
@@ -942,6 +956,7 @@ impl App {
         labels.push("−".into());
         labels.push("+".into());
         let sel = sel.or(Some(SPEEDS.len()));
+        voice::about(ui.ctx(), tr("Speed"));
         let (hit, end) = self.chips(ui, "bp-speed", chips_x, oy, edge, &labels, sel);
         if let Some(i) = hit {
             let n = labels.len();
@@ -958,6 +973,7 @@ impl App {
         let sel = Some(self.sleep.as_ref().map_or(0, |s| s.choice));
         let sy = end.y + 36.0;
         name(self, "moon", tr("Sleep||sleep timer"), sy);
+        voice::about(ui.ctx(), tr("Sleep||sleep timer"));
         let (hit, mut end) = self.chips(ui, "bp-sleep", chips_x, sy, edge, &labels, sel);
         if let Some(i) = hit {
             if i > 0 && !live {
@@ -1002,6 +1018,7 @@ impl App {
                 let gr = w::put(&p, g, o.right() + 8.0, cy);
                 let trk = Rect::from_min_max(pos2(hr.left(), cy - 10.0), pos2(gr.right() + 28.0, cy + 10.0));
                 let resp = ui.interact(trk, ui.scope_id().with("finished-fold"), Sense::click());
+                voice::folds(&resp, self.finished_open);
                 w::hover_cursor(ui, &resp);
                 let icon = if self.finished_open { "chevron-down" } else { "chevron-right" };
                 self.icons.paint(ui.ctx(), &p, icon, Rect::from_center_size(pos2(gr.right() + 14.0, cy), vec2(14.0, 14.0)), 14.0, t.p.ink_muted);
@@ -1128,6 +1145,8 @@ impl App {
             (bk.chapters.len(), bk.chapter_at(pos), bk.id.clone())
         };
         let mut jump: Option<f64> = None;
+        let marks = ui.painter().clone();
+        voice::list(&marks, tr("Chapters"), n, false);
         let want = (format!("{salt}:{id}"), cur);
         let scroll = self.chapters_shown.as_ref() != Some(&want);
         if scroll {
@@ -1149,6 +1168,15 @@ impl App {
                     };
                     let p = ui.painter();
                     let is_cur = i == cur;
+                    voice::row(&resp, i, Some(is_cur));
+                    if is_cur {
+                        voice::here(ui.ctx(), resp.id);
+                        // What is left of it changes every second.
+                        if self.book_index() == Some(b) {
+                            voice::also(&resp, tr("Now reading"));
+                        }
+                        voice::hidden(p);
+                    }
                     let done = i < cur;
                     if is_cur {
                         w::fill(p, rr, &t, t.c.corner_sm, t.p.book_soft);
@@ -1160,12 +1188,17 @@ impl App {
                     if done {
                         self.icons.paint(ui.ctx(), p, "check", Rect::from_center_size(pos2(nx + 7.0, cy), vec2(14.0, 14.0)), 14.0, t.p.ink_faint);
                     } else {
+                        voice::hidden(p);
                         w::put(p, w::line(p, &format!("{:02}", i + 1), w::mono(11.0), t.p.ink_faint, 28.0), nx, cy);
+                        voice::close(p);
                     }
                     let time = if is_cur { fmt_left(start + dur - pos) } else { clock(dur) };
                     let tg = w::line(p, &time, w::mono(12.0), if done { t.p.ink_faint } else { t.p.ink_muted }, 120.0);
                     let tw = tg.size().x;
                     w::put_right(p, tg, rr.right() - SPACE_3, cy);
+                    if is_cur {
+                        voice::close(p);
+                    }
                     let color = if is_cur { t.p.book_ink } else if done { t.p.ink_faint } else if resp.hovered() { t.p.ink } else { t.p.ink_muted };
                     let font = if is_cur { w::font_sb(14.0) } else { w::font(14.0) };
                     w::put(p, w::line(p, &title, font, color, rr.width() - SPACE_3 * 2.0 - 28.0 - 8.0 - tw - 8.0), nx + 28.0 + 8.0, cy);
@@ -1181,6 +1214,7 @@ impl App {
                 }
             });
         });
+        voice::close(&marks);
         jump
     }
 
@@ -1494,6 +1528,7 @@ impl App {
         let g = w::line(p, &fmt_speed(speed), w::mono(12.0), if on { t.p.book_ink } else if resp.hovered() { t.p.ink } else { t.p.ink_muted }, 60.0);
         let gw = g.size().x;
         w::put(p, g, spd.center().x - gw / 2.0, c.y);
+        voice::name(&resp, &format!("{}: {}", tr("Speed"), fmt_speed(speed)));
         if resp.on_hover_text(tr("Speed")).clicked() {
             let next = SPEEDS.iter().copied().find(|&s| s > speed + 0.001).unwrap_or(SPEEDS[0]);
             self.set_book_speed(b, next);
@@ -1511,10 +1546,12 @@ impl App {
             let c = &bk.chapters[bk.chapter_at(pos)];
             (c.start, c.start + c.duration)
         };
+        voice::silent(&p);
         let tl = w::line(&p, &clock(pos - lo), w::mono(12.0), t.p.ink_faint, 60.0);
         let tlw = tl.size().x.max(34.0);
         w::put_right(&p, tl, center.left() + tlw, sy);
         w::put(&p, w::line(&p, &clock(hi - lo), w::mono(12.0), t.p.ink_faint, 60.0), center.right() - tlw, sy);
+        voice::close(&p);
         let seek = Rect::from_min_max(pos2(center.left() + tlw + 12.0, sy - 10.0), pos2(center.right() - tlw - 12.0, sy + 10.0));
         if seek.width() > 40.0 {
             self.book_seek_bar(ui, id, seek, b, lo, hi, pos);

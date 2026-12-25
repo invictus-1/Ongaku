@@ -121,11 +121,15 @@ impl App {
                 }
             }
             if asked {
+                let marks = ui.painter().clone();
+                ongaku_voice::open(&marks, egui::accesskit::Role::AlertDialog, tr("Use this one"));
                 ui.add_space(SPACE_2);
                 self.backup_words(ui, tr("Go back to this one? Ongaku closes and opens again with it. The library in use now is kept and stays in this list, so you can come back to it. What you liked, listened to or put in playlists since then is only in that one."), t.p.ink);
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
                 let (yes, br) = w::button(ui, &mut self.icons, &t, "backup-yes", r.min, tr("Use it and restart"), None, true);
                 let (no, _) = w::button(ui, &mut self.icons, &t, "backup-no", pos2(br.right() + SPACE_3, r.top()), tr("Cancel"), None, false);
+                ongaku_voice::first(&no);
+                ongaku_voice::close(&marks);
                 if yes.clicked() {
                     chosen = Some(s.name.clone());
                 }

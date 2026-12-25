@@ -229,7 +229,10 @@ impl App {
         let mut p = p0.clone();
         p.multiply_opacity(e);
         // The card takes the pointer: nothing underneath reacts through it.
-        let _ = ui.interact(card, ui.scope_id().with("update-card"), Sense::click_and_drag());
+        let _ = ui.interact(card, ui.scope_id().with("update-card"), Sense::CLICK | Sense::DRAG);
+        ongaku_voice::cover(&p0, card);
+        ongaku_voice::status(&p0, "update", card, tr("Update available"));
+        ongaku_voice::open(&p0, egui::accesskit::Role::Dialog, tr("Update available"));
         p.add(egui::Shape::rect_filled(card.translate(vec2(0.0, 6.0)).expand(2.0), t.c.corner, crate::theme::alpha(egui::Color32::BLACK, 0.18)));
         w::fill(&p, card, &t, t.c.corner, t.p.surface_raised);
         w::edge(&p, card, &t, t.c.corner, Stroke::new(1.0, t.p.line_strong));
@@ -312,6 +315,7 @@ impl App {
                 w::put(&p, w::line(&p, &fill("Couldn't update: {why}", &[("why", &e)]), w::font(12.0), t.p.danger, inner_w), x, y + 36.0 + 14.0);
             }
         }
+        ongaku_voice::close(&p0);
         if later {
             if let Some(s) = &self.store {
                 s.set("update-later", &format!("{label} {}", now() + LATER));

@@ -3,8 +3,12 @@
 
 use std::sync::Arc;
 
+use egui::accesskit::Role;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Color32, CornerRadius, FontFamily, FontId, Galley, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+
+use ongaku_voice as voice;
+use ongaku_words::tr;
 
 use crate::icons::Icons;
 use crate::motion;
@@ -152,14 +156,18 @@ pub fn put_right(painter: &Painter, g: Arc<Galley>, right: f32, cy: f32) -> Rect
 
 /// The overline style: 11 px capitals, spaced.
 pub fn overline(painter: &Painter, t: &Theme, text: &str, x: f32, cy: f32) -> Rect {
-    let g = spaced(painter, &text.to_uppercase(), font_sb(11.0), t.p.ink_faint, 11.0 * 0.08, 400.0);
+    let big = text.to_uppercase();
+    voice::meant(painter.ctx(), &big, text, true);
+    let g = spaced(painter, &big, font_sb(11.0), t.p.ink_faint, 11.0 * 0.08, 400.0);
     put(painter, g, x, cy)
 }
 
 /// An overline standing on the scene itself, on a strip of the theme's surface so the art behind
 /// never runs through it.
 pub fn scene_label(painter: &Painter, t: &Theme, text: &str, x: f32, cy: f32, min_w: f32) -> Rect {
-    let g = spaced(painter, &text.to_uppercase(), font_sb(11.0), t.p.ink_muted, 11.0 * 0.08, 400.0);
+    let big = text.to_uppercase();
+    voice::meant(painter.ctx(), &big, text, true);
+    let g = spaced(painter, &big, font_sb(11.0), t.p.ink_muted, 11.0 * 0.08, 400.0);
     let band = Rect::from_min_size(pos2(x, cy - 12.0), vec2((g.size().x + 18.0).max(min_w), 24.0));
     fill(painter, band, t, t.c.corner_sm, alpha(t.p.surface, 0.95));
     put(painter, g, x + 9.0, cy)
@@ -172,6 +180,7 @@ const DISPLAY_HEIGHT: f32 = 1.2;
 
 pub fn display(painter: &Painter, t: &Theme, text: &str, size: f32, x: f32, top: f32, max_w: f32, color: Color32) -> Rect {
     let s = t.display_text(text);
+    voice::meant(painter.ctx(), &s, text, size >= 20.0 && text.starts_with(|c: char| !c.is_ascii_digit() && c != '–'));
     let font = FontId::new(size, t.display_family_for(painter.ctx(), &s));
     let g = spaced(painter, &s, font.clone(), color, t.c.track * size, max_w);
     // Faces disagree on their ascent (DotGothic16 reports a tall one, Newsreader a short one), so
@@ -202,6 +211,26 @@ pub fn display_fit(painter: &Painter, t: &Theme, text: &str, size: f32, least: f
 
 // ---------- controls ----------
 
+/// What a reader is told of a button that is only a picture and has no words under the mouse, and whether it's a switch.
+fn picture(resp: &Response, id: &str, on: bool) {
+    let name = match id {
+        "bar-prev" => tr("Previous||song"),
+        "bar-next" => tr("Next||song"),
+        "bar-like" => tr("Liked||songs you like"),
+        "bar-mute" => tr("Mute"),
+        "bar-exclusive" => tr("Exclusive mode"),
+        "wrapped-close" => tr("Close"),
+        "search-clear" | "deck-filter-clear" | "mark-search-clear" => tr("Clear||what was typed"),
+        _ if id.starts_with("mark-more") => tr("More"),
+        _ => "",
+    };
+    voice::name(resp, name);
+    let switch = ["bar-shuffle", "bar-repeat", "bar-like", "bar-mute", "bar-lyrics", "bar-exclusive", "bar-queue", "bar-chapters", "bar-sleep", "mini-pin"];
+    if switch.contains(&id) {
+        voice::pressed(resp, on);
+    }
+}
+
 pub fn hover_cursor(ui: &Ui, r: &Response) {
     if r.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -211,8 +240,10 @@ pub fn hover_cursor(ui: &Ui, r: &Response) {
 /// `.og-iconbtn`: a square button with an icon; `on` shows the pressed dot.
 #[allow(clippy::too_many_arguments)]
 pub fn icon_button(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, rect: Rect, icon: &'static str, icon_size: f32, on: bool) -> Response {
+    let what = id;
     let id = ui.scope_id().with(id);
     let resp = ui.interact(rect, id, Sense::click());
+    picture(&resp, what, on || icon == "mute");
     hover_cursor(ui, &resp);
     let ctx = ui.ctx().clone();
     let h = motion::hover(&ctx, id.with("h"), resp.hovered());
@@ -253,6 +284,7 @@ pub fn play_button(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, rect: Re
 pub fn play_button_tone(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, rect: Rect, playing: bool, tone: Color32, on: Color32) -> Response {
     let id = ui.scope_id().with(id);
     let resp = ui.interact(rect, id, Sense::click());
+    voice::name(&resp, if playing { tr("Pause") } else { tr("Play") });
     hover_cursor(ui, &resp);
     let ctx = ui.ctx().clone();
     let h = motion::hover(&ctx, id.with("h"), resp.hovered());
@@ -313,6 +345,8 @@ pub fn button(ui: &mut Ui, icons: &mut Icons, t: &Theme, id: &str, pos: Pos2, la
     let full = Rect::from_min_size(pos, vec2(w, 36.0));
     let id = ui.scope_id().with(id);
     let resp = ui.interact(full, id, Sense::click());
+    voice::name(&resp, label);
+    voice::describe(&resp, &voice::named(ui.ctx()));
     hover_cursor(ui, &resp);
     let ctx = ui.ctx().clone();
     let h = motion::hover(&ctx, id.with("h"), resp.hovered());
@@ -348,6 +382,7 @@ pub fn badge(painter: &Painter, t: &Theme, codec: &str, detail: Option<&str>, x:
     job.append(codec, 0.0, fmt.clone());
     if let Some(d) = detail {
         job.append(d, 4.0, fmt);
+        voice::meant(painter.ctx(), &format!("{codec}{d}"), &format!("{codec} {d}"), false);
     }
     let g = painter.layout_job(job);
     let r = Rect::from_min_size(pos2(x, cy - 10.0), vec2(g.size().x + 12.0, 20.0));
@@ -426,10 +461,13 @@ pub fn segmented(ui: &mut Ui, t: &Theme, id: &str, r: Rect, options: &[&str], va
         let cell = Rect::from_min_size(pos2(x, r.top()), vec2(w, r.height()));
         fill(&p, cell.shrink(3.0), t, (t.c.corner_sm - 2.0).max(0.0), t.p.surface_raised);
     }
+    let tabs = id.starts_with("prefs-tabs");
+    voice::open(&p, if tabs { Role::TabList } else { Role::RadioGroup }, &voice::named(ui.ctx()));
     for (i, label) in options.iter().enumerate() {
         let cell = Rect::from_min_size(pos2(r.left() + i as f32 * w, r.top()), vec2(w, r.height()));
         let cid = ui.scope_id().with((id, i));
         let resp = ui.interact(cell, cid, Sense::click());
+        if tabs { voice::tab(&resp, i == value) } else { voice::choice(&resp, i == value) }
         hover_cursor(ui, &resp);
         let on = i == value;
         let h = motion::hover(ui.ctx(), cid.with("h"), resp.hovered());
@@ -441,12 +479,14 @@ pub fn segmented(ui: &mut Ui, t: &Theme, id: &str, r: Rect, options: &[&str], va
             out = Some(i);
         }
     }
+    voice::close(&p);
     out
 }
 
 /// `.og-switch`: a 40×22 pill; on, it fills with `tone` and the knob slides right.
 pub fn toggle(ui: &mut Ui, t: &Theme, id: &str, r: Rect, on: bool, tone: Color32, on_tone: Color32) -> bool {
     let resp = ui.interact(r, ui.scope_id().with(id), Sense::click());
+    voice::switch(&resp, &voice::named(ui.ctx()), on);
     hover_cursor(ui, &resp);
     let p = ui.painter();
     let pill = Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(40.0, 22.0));
@@ -466,6 +506,9 @@ pub fn toggle(ui: &mut Ui, t: &Theme, id: &str, r: Rect, on: bool, tone: Color32
 /// from the zero line. Returns the new value while dragged or clicked.
 pub fn vslider(ui: &mut Ui, t: &Theme, id: &str, r: Rect, value: f32, range: f32, enabled: bool) -> Option<f32> {
     let resp = ui.interact(r, ui.scope_id().with(id), Sense::click_and_drag());
+    let name = voice::named(ui.ctx());
+    let said = voice::Slide { name: &name, say: &|v| if v == 0.0 { "0 dB".into() } else { format!("{v:+} dB") }, value: f64::from(value), range: (f64::from(-range), f64::from(range)), step: 0.5, moving: false };
+    let told = voice::slide(&resp, &said);
     hover_cursor(ui, &resp);
     let p = ui.painter();
     let track = Rect::from_center_size(r.center(), vec2(4.0, r.height() - 14.0));
@@ -484,5 +527,5 @@ pub fn vslider(ui: &mut Ui, t: &Theme, id: &str, r: Rect, value: f32, range: f32
         let v = (v * 2.0).round() / 2.0;
         return Some(if v.abs() < 0.6 { 0.0 } else { v });
     }
-    None
+    told.map(|v| (v * 2.0).round() as f32 / 2.0)
 }
