@@ -112,7 +112,7 @@
   "Chapters": "Kapitel",
   "Check for updates": "Nach Updates suchen",
   "Check now": "Jetzt nachsehen",
-  "Check that the disk isn't full, and that you may write to that folder.": "Prüf, ob der Datenträger nicht voll ist und ob du in diesen Ordner schreiben darfst.",
+  "Check that the disk isn't full, and that you may write to that folder.": "Prüf, ob der Datenträger voll ist und ob du in diesen Ordner schreiben darfst.",
   "Check that the disk isn't full, or run Ongaku Setup from its GitHub page.": "Prüf, ob der Datenträger voll ist, oder starte das Ongaku-Setup von seiner GitHub-Seite.",
   "Check that the disk isn't full.": "Prüf, ob der Datenträger voll ist.",
   "Check that the disk isn't full. An antivirus or a backup program may have been using the file.": "Prüfe, ob der Datenträger voll ist. Vielleicht hat auch ein Virenschutz oder ein Backup-Programm die Datei gerade benutzt.",
@@ -567,7 +567,7 @@
   "Save as picture": "Als Bild speichern",
   "Saved to Pictures as {name}": "Unter „Bilder“ gespeichert als {name}",
   "Saving to the library": "Beim Speichern in der Bibliothek",
-  "Saving your settings": "Deine Einstellungen speichern",
+  "Saving your settings": "Beim Speichern deiner Einstellungen",
   "Scene": "Szene",
   "Scene follows the album": "Szene folgt dem Album",
   "Search": "Suche",
@@ -786,12 +786,12 @@
   "Your {year} Wrapped": "Dein Wrapped {year}",
   "Z to A": "Z bis A",
   "accent and book are too alike ({have}:1, needs {need}:1): music and audiobooks must look different.": "accent und book sind sich zu ähnlich ({have}:1, nötig sind {need}:1): Musik und Hörbücher müssen verschieden aussehen.",
-  "all||of these rules": "jeder",
+  "all||of these rules": "allen",
   "and {n} more": [
     "und {n} weiteres",
     "und {n} weitere"
   ],
-  "any||of these rules": "einer",
+  "any||of these rules": "mindestens einer",
   "at least": "mindestens",
   "at least {n} plays": [
     "mindestens {n} Wiedergabe",
