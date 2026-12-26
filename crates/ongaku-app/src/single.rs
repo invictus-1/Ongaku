@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::Duration;
 
-use crossbeam_channel::Sender;
+use crossbeam_channel::{Receiver, Sender};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -123,6 +123,44 @@ fn files_come_here_again_if_the_next_one_cannot_start() {
         crate::shell::start(&missing)
     });
     assert!(r.is_err() && !CLOSED.load(Ordering::Relaxed));
+}
+
+/// What later starts asked for is opened one turn of the window after it came. Windows tells of a
+/// click on the X between two turns, so one made before a start is known by then, however long the
+/// window was busy, and the start goes to the next Ongaku instead of closing with this one.
+#[derive(Default)]
+pub struct Arrived(Vec<PathBuf>);
+
+impl Arrived {
+    /// What came before the last turn, to be opened now.
+    pub fn turn(&mut self, inbox: &Receiver<PathBuf>) -> Vec<PathBuf> {
+        std::mem::replace(&mut self.0, inbox.try_iter().collect())
+    }
+
+    pub fn waiting(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    /// What this one no longer opens (see `pass_on`).
+    pub fn left(&mut self, inbox: &Receiver<PathBuf>) -> Vec<PathBuf> {
+        std::mem::take(&mut self.0).into_iter().chain(inbox.try_iter()).collect()
+    }
+}
+
+#[test]
+fn a_start_made_while_a_busy_window_closes_goes_to_the_next_one() {
+    let (to, inbox) = crossbeam_channel::unbounded();
+    let mut arrived = Arrived::default();
+    to.send(PathBuf::from(SHOW)).unwrap();
+    // The turn that was busy when the X was clicked takes it in, and opens nothing yet.
+    assert!(arrived.turn(&inbox).is_empty() && arrived.waiting());
+    to.send(PathBuf::from("song.flac")).unwrap();
+    assert_eq!(arrived.left(&inbox), [PathBuf::from(SHOW), PathBuf::from("song.flac")]);
+    // Not closed: opened one turn later, and only once.
+    to.send(PathBuf::from("song.flac")).unwrap();
+    assert!(arrived.turn(&inbox).is_empty());
+    assert_eq!(arrived.turn(&inbox), [PathBuf::from("song.flac")]);
+    assert!(!arrived.waiting() && arrived.left(&inbox).is_empty());
 }
 
 /// What arrived while this Ongaku was closing goes to a new one, which waits until this one has

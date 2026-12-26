@@ -179,6 +179,7 @@ pub struct App {
     ctx: egui::Context,
     /// What later Ongakus were asked to open, and what waits for the library to load.
     inbox: Receiver<PathBuf>,
+    arrived: crate::single::Arrived,
     to_open: Vec<PathBuf>,
     /// Opened songs that are being read into the library, to play once they are in it.
     play_when_loaded: Vec<PathBuf>,
@@ -504,6 +505,7 @@ impl App {
         let mut app = Self {
             ctx: ctx.clone(),
             inbox,
+            arrived: Default::default(),
             to_open,
             play_when_loaded: Vec::new(),
             unsaved: Default::default(),
@@ -1520,7 +1522,10 @@ impl App {
             crate::single::close();
             return;
         }
-        self.to_open.extend(self.inbox.try_iter());
+        self.to_open.extend(self.arrived.turn(&self.inbox));
+        if self.arrived.waiting() {
+            ctx.request_repaint();
+        }
         if self.loaded && !self.to_open.is_empty() {
             let open = std::mem::take(&mut self.to_open);
             self.open_paths(ctx, open);
@@ -2414,7 +2419,7 @@ impl eframe::App for App {
         // The window's last size and place are in the settings, changed or not.
         self.save_settings();
         crate::single::close();
-        let arrived: Vec<PathBuf> = self.inbox.try_iter().collect();
+        let arrived = self.arrived.left(&self.inbox);
         self.save_all();
         if !self.testing {
             crate::single::pass_on(arrived);
