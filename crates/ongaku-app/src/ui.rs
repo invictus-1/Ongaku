@@ -446,6 +446,11 @@ pub fn image_zoom(painter: &Painter, tex: egui::TextureId, r: Rect, radius: f32,
 }
 
 
+/// One of the options of `segmented`.
+pub fn segment(ui: &Ui, id: &str, i: usize) -> egui::Id {
+    ui.scope_id().with((id, i))
+}
+
 /// `.og-seg`: a few mutually exclusive options; returns the one clicked.
 pub fn segmented(ui: &mut Ui, t: &Theme, id: &str, r: Rect, options: &[&str], value: usize) -> Option<usize> {
     let p = ui.painter().clone();
@@ -465,7 +470,7 @@ pub fn segmented(ui: &mut Ui, t: &Theme, id: &str, r: Rect, options: &[&str], va
     voice::open(&p, if tabs { Role::TabList } else { Role::RadioGroup }, &voice::named(ui.ctx()));
     for (i, label) in options.iter().enumerate() {
         let cell = Rect::from_min_size(pos2(r.left() + i as f32 * w, r.top()), vec2(w, r.height()));
-        let cid = ui.scope_id().with((id, i));
+        let cid = segment(ui, id, i);
         let resp = ui.interact(cell, cid, Sense::click());
         if tabs { voice::tab(&resp, i == value) } else { voice::choice(&resp, i == value) }
         hover_cursor(ui, &resp);

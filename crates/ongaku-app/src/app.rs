@@ -790,6 +790,7 @@ impl App {
                     self.toggle_mini(ctx);
                 }
                 self.open_settings();
+                self.prefs.arrived = true;
             }
             _ => {}
         }

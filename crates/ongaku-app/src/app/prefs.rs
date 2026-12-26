@@ -34,6 +34,8 @@ const STARTS: [(&str, &str); 4] = [("last", key("Where I left off")), ("songs", 
 #[derive(Default)]
 pub(crate) struct Prefs {
     pub section: usize,
+    /// Opened with its key: a reader's keyboard goes to the chosen tab, or nothing would be said.
+    pub arrived: bool,
     pub accent_text: String,
     pub accent_error: Option<String>,
     /// Recording keys for an action: its id, and whether it is the everywhere binding.
@@ -74,9 +76,16 @@ impl App {
             vec![(tabs, 0..half), (tabs.translate(vec2(0.0, tabs.height() + SPACE_2)), half..SECTIONS.len())]
         };
         let tabs = rows.last().map_or(tabs, |(r, _)| *r);
+        let arrived = std::mem::take(&mut self.prefs.arrived) && voice::listening(ui.ctx());
         for (n, (r, range)) in rows.into_iter().enumerate() {
             let on = self.prefs.section.checked_sub(range.start).filter(|i| *i < range.len()).unwrap_or(usize::MAX);
-            if let Some(i) = w::segmented(ui, &t, &format!("prefs-tabs-{n}"), r, &names[range.clone()], on) {
+            let id = format!("prefs-tabs-{n}");
+            if arrived && on != usize::MAX {
+                let tab = w::segment(ui, &id, on);
+                ui.memory_mut(|m| m.request_focus(tab));
+            }
+            voice::about(ui.ctx(), tr("Settings"));
+            if let Some(i) = w::segmented(ui, &t, &id, r, &names[range.clone()], on) {
                 self.prefs.section = range.start + i;
                 self.prefs.capture = None;
                 self.prefs.problems = Default::default();

@@ -283,6 +283,34 @@ fn a_book_says_its_place_and_its_speed() {
     assert!(t.live(Live::Polite).contains(&format!("{}: A long story", tr("Now reading")).as_str()));
 }
 
+/// The key for the settings: a reader hears "Settings" and the tab it's on. Without a reader the keyboard goes nowhere.
+#[test]
+fn the_key_for_the_settings_says_where_it_leads() {
+    let press = |pressed| {
+        let modifiers = if pressed { Modifiers::COMMAND } else { Modifiers::NONE };
+        vec![Event::ModifiersChanged(modifiers), Event::Key { key: Key::Comma, physical_key: None, pressed, repeat: false, modifiers }]
+    };
+    let mut d = Desk::new();
+    d.run(press(true));
+    d.run(press(false));
+    assert!(d.app.view == View::Settings && d.ctx.memory(|m| m.focused()).is_none());
+    d.app.go(View::Songs);
+    d.told();
+    for section in [0, 2] {
+        d.app.prefs.section = section;
+        d.told_after(press(true));
+        d.told_after(press(false));
+        let t = d.told();
+        assert!(d.app.view == View::Settings);
+        assert_eq!((t.focus().role(), Told::name(t.focus()), t.focus().is_selected()), (Role::Tab, tr(["Appearance", "", "Equalizer"][section]), Some(true)));
+        let tabs = &t.get(Role::TabList, tr("Settings")).1;
+        assert!(tabs.children().contains(&t.0.focus), "{}", t.all_of_it());
+        // Tab goes on from there.
+        let next = d.key(Key::Tab);
+        assert!(next.focus().role() == Role::Tab && next.0.focus != t.0.focus);
+    }
+}
+
 #[test]
 fn settings_say_what_they_are_for() {
     let mut d = Desk::new();
