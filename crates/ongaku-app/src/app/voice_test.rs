@@ -283,6 +283,17 @@ fn a_book_says_its_place_and_its_speed() {
     assert!(t.live(Live::Polite).contains(&format!("{}: A long story", tr("Now reading")).as_str()));
 }
 
+/// Without our copy of its Windows part a reader says typed letters twice. After an update of AccessKit cargo would leave
+/// that copy out with no more than a warning.
+#[test]
+fn each_part_says_which_program_it_belongs_to() {
+    let lock = include_str!("../../../../Cargo.lock");
+    let used = lock.split("[[package]]").find(|p| p.contains("name = \"accesskit_windows\"")).unwrap();
+    assert!(!used.contains("source = "), "not the one in vendor: {used}");
+    let copy = include_str!("../../../../vendor/accesskit_windows/src/node.rs");
+    assert!(copy.contains("UIA_ProcessIdPropertyId => {"));
+}
+
 /// The key for the settings: a reader hears "Settings" and the tab it's on. Without a reader the keyboard goes nowhere.
 #[test]
 fn the_key_for_the_settings_says_where_it_leads() {

@@ -1,12 +1,17 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.9.0"
 edition = "2024"
 license = "GPL-3.0-only"
 repository = "https://github.com/invictus-1/Ongaku"
+
+# Says which program each element belongs to, or a screen reader says typed letters twice. See its README.md.
+[patch.crates-io]
+accesskit_windows = { path = "vendor/accesskit_windows" }
 
 [profile.release]
 lto = "thin"
