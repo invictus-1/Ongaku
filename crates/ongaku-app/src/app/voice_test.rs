@@ -105,6 +105,22 @@ fn row<'a>(t: &'a Told, name: &str) -> &'a (NodeId, Node) {
     t.starts(Role::ListBoxOption, name).unwrap_or_else(|| panic!("no row {name}:\n{}", t.all_of_it()))
 }
 
+/// Until 0.9.1 Play ignored a lit shuffle button and went through the list in its order.
+#[test]
+fn play_mixes_while_shuffle_is_on() {
+    let mut d = Desk::new();
+    let list: Vec<usize> = (0..60).map(|i| i % d.app.lib.tracks.len()).collect();
+    d.app.play_all(list.clone());
+    assert_eq!((d.app.queue.clone(), d.app.qpos), (list.clone(), Some(0)), "shuffle is off");
+    d.app.shuffle = true;
+    d.app.play_all(list.clone());
+    assert_ne!(d.app.queue, list, "shuffle is on");
+    let (mut a, mut b) = (d.app.queue.clone(), list);
+    a.sort_unstable();
+    b.sort_unstable();
+    assert_eq!((a, d.app.qpos), (b, Some(0)), "every song, once each");
+}
+
 #[test]
 fn the_player_says_what_it_does() {
     let mut d = Desk::new();

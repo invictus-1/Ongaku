@@ -540,7 +540,7 @@ impl App {
         let mr = Rect::from_min_size(pos2(sr.right() + 8.0, at.y), vec2(36.0, 36.0));
         let more = w::icon_button(ui, &mut self.icons, &t, &format!("{id}-more"), mr, "more", 18.0, false).on_hover_text(tr("More"));
         if play.clicked() {
-            self.play_list_keep(tracks.to_vec(), 0);
+            self.play_all(tracks.to_vec());
         }
         if shuf.clicked() && !tracks.is_empty() {
             let was = self.shuffle;
@@ -692,7 +692,7 @@ impl App {
         voice::close(&marks);
         if let Some(a) = play {
             let list = self.lib.albums[a].tracks.clone();
-            self.play_list_keep(list, 0);
+            self.play_all(list);
         } else if let Some(a) = open {
             self.go(View::Album(a));
         }
@@ -782,7 +782,7 @@ impl App {
         match act {
             Some((al, true)) => {
                 let list = self.lib.albums[al].tracks.clone();
-                self.play_list_keep(list, 0);
+                self.play_all(list);
             }
             Some((al, false)) => self.go(View::Album(al)),
             None => {}
@@ -1051,7 +1051,7 @@ impl App {
             match act {
                 Some((a, true)) => {
                     let list = self.lib.albums[a].tracks.clone();
-                    self.play_list_keep(list, 0);
+                    self.play_all(list);
                 }
                 Some((a, false)) => self.go(View::Album(a)),
                 None => {}

@@ -462,7 +462,7 @@ impl App {
             Act::OpenFolder(f) => self.go(View::Folders(Some(f))),
             Act::PlayAlbum(a) => {
                 let list = self.lib.albums[a].tracks.clone();
-                self.play_list(list, 0);
+                self.play_all(list);
             }
             Act::PlayNext(t) => self.play_next(t),
             Act::AddToQueue(t) => self.add_to_queue(t),
@@ -502,7 +502,7 @@ impl App {
             Some(Row::Playlist(p)) => return self.go(if p < 0 { View::Liked } else { View::Playlist(p) }),
             Some(Row::Album(a)) => {
                 let list = self.lib.albums[a].tracks.clone();
-                return self.play_list(list, 0);
+                return self.play_all(list);
             }
             None => return,
         };

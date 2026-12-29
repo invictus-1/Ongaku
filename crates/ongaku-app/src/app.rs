@@ -1165,7 +1165,7 @@ impl App {
         }
         if self.status.state == State::Stopped && self.current().is_none() {
             let list: Vec<usize> = (0..self.lib.tracks.len()).collect();
-            self.play_list(list, 0);
+            self.play_all(list);
         } else if self.status.state == State::Stopped {
             // The queue ended: start it again from the track shown.
             let q = self.queue.clone();
@@ -1175,7 +1175,13 @@ impl App {
         }
     }
 
-    /// Like `play_list` but never shuffles (restarting a queue that ended).
+    /// Play for a whole list: from the top, or anywhere in it while shuffle is on.
+    pub(crate) fn play_all(&mut self, list: Vec<usize>) {
+        let start = if self.shuffle { random(list.len()) } else { 0 };
+        self.play_list(list, start);
+    }
+
+    /// Like `play_list` but never shuffles (restarting a queue that ended, songs opened from a folder).
     fn play_list_keep(&mut self, list: Vec<usize>, start: usize) {
         let was = self.shuffle;
         self.shuffle = false;
